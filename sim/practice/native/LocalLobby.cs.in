@@ -9,7 +9,7 @@ using UnityEngine;
 
 // Standalone adapter for the installed SoloStone build. Its normal home route,
 // login, matchmaking, profile and entitlement checks remain unmodified.
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.4")]
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.5")]
 [BepInDependency("solostone.plugin")]
 public sealed class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
@@ -146,27 +146,23 @@ public sealed class LocalLobby : BaseUnityPlugin {
     }
     // Run the generic loader until the local lobby has its own widgets.
     // The offline preview has no party, collection badges or online stats.
-    static string Probe(BaconDisplay display,string field){
-        var value=AccessTools.Field(typeof(BaconDisplay),field).GetValue(display) as Hearthstone.UI.AsyncReference;
-        if(value==null)return "absent";
-        return value.IsReady ? "ready" : "pending";
-    }
-    static void Trace(BaconDisplay display){
-        var list=display.GetComponentsInChildren<Transform>(true);
-        var names=new System.Collections.Generic.List<string>();
-        foreach(var t in list){
-            string n=t.gameObject.name;
-            if(names.Count<15 && (n.Contains("Lobby") || n.Contains("Bacon") || n.Contains("PlayButton") || n.Contains("BackButton")))
-                names.Add(n+(t.gameObject.activeInHierarchy?"+":"-"));
+    static bool ActivateDesktop(BaconDisplay display){
+        // The stock prefab contains both layouts. Resolve the desktop instance
+        // before its child references can complete. Do not activate phone or stats.
+        foreach(var child in display.GetComponentsInChildren<Transform>(true)){
+            if(child.gameObject.name!="BaconLobby_PC")continue;
+            var root=child.gameObject;
+            if(!root.activeSelf)root.SetActive(true);
+            host.Logger.LogInfo("Desktop lobby active="+root.activeInHierarchy+" parent="+
+                (child.parent!=null ? child.parent.gameObject.name : "(root)"));
+            return root.activeInHierarchy;
         }
-        host.Logger.LogInfo("Lobby tree "+list.Length+" "+String.Join(",",names.ToArray())+" references "+
-            Probe(display,"m_sceneDisplayWidgetReference")+" "+Probe(display,"m_PlayButtonReference")+" "+
-            Probe(display,"m_BackButtonReference")+" "+Probe(display,"m_LobbyReference"));
+        return false;
     }
     static IEnumerator Display(BaconScene scene){
         IEnumerator load=LoadDisplay(scene);
         float nextLog=0,firstReady=-1;
-        bool retried=false;
+        bool desktop=false;int attempts=0;float retryAt=began+0.5f;
         while(requested && scene!=null){
             bool more=load.MoveNext();
             if(!more){host.Logger.LogInfo("Lobby display loader completed");yield break;}
@@ -177,18 +173,14 @@ public sealed class LocalLobby : BaseUnityPlugin {
                 bool panel=WidgetReady(display,"m_lobbyFinishedLoading");
                 if(Time.realtimeSinceStartup>=nextLog){
                     host.Logger.LogInfo("Lobby widgets back="+back+" play="+play+" panel="+panel);
-                    try{Trace(display);}catch(Exception e){host.Logger.LogWarning(e.Message);}
+                    host.Logger.LogInfo("Lobby components="+display.GetComponentsInChildren<Transform>(true).Length);
                     nextLog=Time.realtimeSinceStartup+3;
                 }
-                if(!retried && Time.realtimeSinceStartup-began>3 && !back && !play && !panel){
-                    retried=true;
-                    try{
-                        foreach(string name in new[]{"m_LobbyReference","m_BackButtonReference","m_PlayButtonReference","m_StatsButtonReference","m_PartyReference"}){
-                            var reference=AccessTools.Field(typeof(BaconDisplay),name).GetValue(display) as Hearthstone.UI.AsyncReference;
-                            if(reference!=null && !reference.IsReady)
-                                Need(typeof(Hearthstone.UI.AsyncReference),"Resolve").MakeGenericMethod(name.Contains("Button")?typeof(Hearthstone.UI.VisualController):typeof(Hearthstone.UI.Widget)).Invoke(reference,new object[]{null});
-                        }
-                    }catch(Exception e){host.Logger.LogWarning(e);}
+                if(!panel && attempts<3 && Time.realtimeSinceStartup>=retryAt){
+                    try{desktop=ActivateDesktop(display);}
+                    catch(Exception e){host.Logger.LogWarning(e);}
+                    attempts++;
+                    retryAt=Time.realtimeSinceStartup+(desktop?2f:0.5f);
                 }
                 if(back && play && panel && display.gameObject.activeInHierarchy){
                     if(firstReady<0)firstReady=Time.realtimeSinceStartup;
@@ -234,8 +226,26 @@ public sealed class LocalLobby : BaseUnityPlugin {
         if(!Offline())return true;
         ReturnHome();return false;
     }
+    // Optional one-shot smoke test scoped to the process launched for it.
+    bool previewOnce=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_PREVIEW_ONCE")=="1";
+    float readySince=-1;
     void Update(){
         if(!enabledHere || !SceneMgr.IsInitialized())return;
+        if(previewOnce){
+            if(requested || clicked || Input.GetKeyDown(KeyCode.F10))previewOnce=false;
+            else if(bound!=null && bound.gameObject.activeInHierarchy && SceneMgr.Get()!=null &&
+                SceneMgr.Get().GetMode()==SceneMgr.Mode.HUB && !SceneMgr.Get().IsTransitionNowOrPending()){
+                if(readySince<0)readySince=Time.realtimeSinceStartup;
+                if(Time.realtimeSinceStartup-readySince>2.5f){
+                    previewOnce=false;
+                    if(GameObject.Find("OfflineBoardInput")==null){
+                        Logger.LogInfo("Lobby startup test");
+                        Open();
+                    }
+                    return;
+                }
+            }else readySince=-1;
+        }
         if(!requested && hover && bound!=null){
             if(Input.GetMouseButtonDown(0))down=true;
             if(Input.GetMouseButtonUp(0)){clicked|=down;down=false;}
