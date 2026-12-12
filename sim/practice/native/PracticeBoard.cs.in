@@ -1,0 +1,275 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using BepInEx;
+using UnityEngine;
+
+[BepInPlugin("practice.tavern.board","Practice Board","0.2.1")]
+[BepInDependency("solostone.plugin")]
+public sealed class PracticeBoard : BaseUnityPlugin {
+    const string FileName = @"__LAB_FILE__";
+    const string Expected = "__HASH__";
+    [DllImport(FileName, CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
+    static extern int board_step(ulong seed,int move,IntPtr buffer,UIntPtr capacity);
+    ulong seed=722;
+    bool ready,verified,confirm;
+    GameObject blocker;
+    int queued=-9;
+    string sel="",error="",hint="";
+    readonly Dictionary<string,int> moves=new Dictionary<string,int>();
+    readonly Dictionary<string,List<string[]>> rows=new Dictionary<string,List<string[]>>();
+    readonly Dictionary<string,string> descriptions=new Dictionary<string,string>();
+    GUIStyle label,button;
+    readonly Dictionary<string,string> subjects=new Dictionary<string,string>();
+    string preview="",selectedId="",resumeSelection="";
+    bool resume;
+    float resumeTime;
+    void Inspect(string id){
+        string subject;
+        if(!subjects.TryGetValue(id,out subject))subject=id;
+        int dbid=GameUtils.TranslateCardIdToDbId(subject);
+        if(dbid<=0){error="当前客户端没有这张卡的预览。";return;}
+        var info=new CardListPopup.Info{
+            m_description="卡牌详情",m_cards=new List<int>{dbid},
+            m_changes=new Dictionary<int,List<CardChangeDbfRecord>>{{dbid,new List<CardChangeDbfRecord>()}},
+            m_useMultiLineDescription=true,
+            m_callbackOnHide=(dialog,userData)=>{resume=true;resumeTime=Time.unscaledTime+0.35f;}
+        };
+        resumeSelection=sel;
+        Close();
+        DialogManager.Get().ShowCardListPopup(UserAttentionBlocker.NONE,info);
+    }
+
+    void Awake(){
+        ready=string.Equals(Path.GetFullPath(Paths.GameRootPath).TrimEnd('\\'),@"__OFFLINE_ROOT__",StringComparison.OrdinalIgnoreCase);
+        Logger.LogInfo("Practice board F9 ready="+ready);
+    }
+    bool Home(){
+        if(!SceneMgr.IsInitialized())return false;
+        var scene=SceneMgr.Get();var dialog=DialogManager.Get();var input=UniversalInputManager.Get();
+        return scene!=null && scene.GetMode()==SceneMgr.Mode.HUB && !scene.IsTransitionNowOrPending()
+            && dialog!=null && !dialog.ShowingDialog() && input!=null && !input.IsDialogActive();
+    }
+    void Close(){
+        if(blocker!=null)UnityEngine.Object.Destroy(blocker);
+        blocker=null;preview="";queued=-9;confirm=false;sel="";
+    }
+    void OnDisable(){ Close(); }
+    void OnDestroy(){Close();}
+    void Update(){
+        if(!ready)return;
+        try{
+            if(blocker!=null){
+                if(!Home() || Input.GetKeyDown(KeyCode.F9)){Close();return;}
+                if(preview!=""){string id=preview;preview="";Inspect(id);return;}
+                if(queued!=-9){
+                    int a=queued;queued=-9;
+                    Step(a);
+                }
+                return;
+            }
+            if(resume && Time.unscaledTime>resumeTime+4f)resume=false;
+            if(!(Input.GetKeyDown(KeyCode.F9)||(resume && Time.unscaledTime>=resumeTime))||!Home())return;
+            bool returning=resume;resume=false;
+            var box=Box.Get();if(box==null)return;
+            Camera cam=CameraUtils.FindFirstByLayerMask(1<<box.gameObject.layer);
+            if(cam==null)return;
+            blocker=CameraUtils.CreateInputBlocker(cam,"OfflineBoardInput",box,box,10f);
+            if(blocker==null)return;
+            blocker.layer=box.gameObject.layer;
+            Step(rows.Count==0?-1:-2);
+            if(returning)sel=resumeSelection;
+        }catch(Exception e){Close();Logger.LogError(e);}
+    }
+    List<string[]> Group(string k){
+        List<string[]> result;
+        if(!rows.TryGetValue(k,out result))rows[k]=result=new List<string[]>();
+        return result;
+    }
+    void Localize(string[] t){
+        if(t[2].Length==0)return;
+        try{
+            var def=DefLoader.Get().GetEntityDef(t[2]);
+            if(def==null)return;
+            string name=def.GetName();
+            if(!string.IsNullOrEmpty(name))t[3]=name;
+            if(!descriptions.ContainsKey(t[2])){
+                string text=CardTextBuilder.GetRawCardTextInHand(t[2])??"";
+                descriptions[t[2]]=Regex.Replace(text,"<[^>]+>|[\\r\\n]"," ").Replace("$","").Trim();
+            }
+        }catch(Exception){ /* Use the simulator's short label on unsupported client builds. */ }
+    }
+    void Step(int move){
+        if(!verified){
+            using(var sha=SHA256.Create())using(var stream=File.OpenRead(FileName)){
+                if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")!=Expected)
+                    throw new InvalidDataException("Practice board version mismatch");
+            }
+            verified=true;
+        }
+        const int cap=65536;
+        var ptr=Marshal.AllocHGlobal(cap);
+        string data;
+        try{
+            int n=board_step(seed,move,ptr,(UIntPtr)cap);
+            if(n<=0||n>cap){
+                if(rows.Count==0)throw new InvalidDataException("Session failed");
+                error="操作未完成，已保留原局面。请换一步或重新开局。";return;
+            }
+            byte[] bytes=new byte[n];Marshal.Copy(ptr,bytes,0,n);data=Encoding.UTF8.GetString(bytes);
+        }finally{Marshal.FreeHGlobal(ptr);}
+        moves.Clear();rows.Clear();sel="";error="";confirm=false;
+        foreach(string line in data.Split('\n')){
+            if(line.Length==0)continue;
+            string[] t=line.Split('|');
+            if(t[0]=="D" && t.Length==4){
+                subjects[t[1]]=t[2];
+                if(!string.IsNullOrWhiteSpace(t[3]))descriptions[t[1]]=t[3].Replace("[x]","").Trim();
+                continue;
+            }
+            if(t[0]=="A"){moves[t[2]+t[3]+"."+t[4]]=int.Parse(t[1]);continue;}
+            if(t.Length==7)Localize(t);
+            Group(t[0]).Add(t);
+        }
+        Logger.LogInfo("Board seed "+seed+" action "+move+" turn "+Group("M")[0][1]+" shop "+Group("S").Count+" units "+Group("B").Count);
+    }
+    static Color C(int hex){return new Color(((hex>>16)&255)/255f,((hex>>8)&255)/255f,(hex&255)/255f);}
+    static void Fill(Rect r,int color){GUI.color=C(color);GUI.DrawTexture(r,Texture2D.whiteTexture);GUI.color=Color.white;}
+    void Text(Rect r,string str,int size,int color,bool left=false){
+        label.fontSize=size;label.normal.textColor=C(color);
+        label.alignment=left?TextAnchor.MiddleLeft:TextAnchor.MiddleCenter;
+        GUI.Label(r,str,label);
+    }
+    const int Gold=0xffd589,White=0xf0f5f8,Mint=0x79dfc2,Dim=0x9ab4c5;
+    bool Btn(Rect r,string str,bool active=true,int color=0x21475a,int size=18){
+        bool hover=r.Contains(Event.current.mousePosition);
+        Fill(r,!active?0x172838:hover?0x35667b:color);
+        Text(r,str,size,active?White:0x7991a4);
+        return active && GUI.Button(r,"",button);
+    }
+    int Id(string key,string a="0",int b=0){
+        int n;return moves.TryGetValue(key+a+"."+b,out n)?n:-9;
+    }
+    void Act(Rect r,string text,int id,int color=0x21475a){
+        if(Btn(r,text,id>=0,color))queued=id;
+    }
+    void Line(string k,string title,int y,int min){
+        var all=Group(k);int n=Math.Max(min,all.Count);
+        Text(new Rect(38,y,150,28),title+"    "+all.Count,18,Dim,true);
+        float width=1206f/n;
+        for(int j=0;j<n;j++){
+            Rect r=new Rect(38+j*width,y+34,width-9,106);
+            if(j>=all.Count){Fill(r,0x142734);Text(r,"·",26,0x365364);continue;}
+            var t=all[j];string key=k+t[1];bool hover=r.Contains(Event.current.mousePosition);
+            bool active=sel==key;
+            Fill(r,active?0x20514f:hover?0x274458:0x1d3548);
+            Fill(new Rect(r.x,r.y,r.width,3),active?Mint:hover?Gold:0x34576e);
+            string note=(t[4]=="0"?"":t[4]+" 星   ")+t[6];
+            Text(new Rect(r.x,r.y+6,r.width,24),note,16,Gold);
+            Text(new Rect(r.x+4,r.y+28,r.width-8,48),t[3],r.width<138?15:18,White);
+            Text(new Rect(r.x,r.y+76,r.width,26),t[5],19,Mint);
+            string desc;
+            if(active)selectedId=t[2];
+            if(hover || (active && hint=="")){
+                if(!descriptions.TryGetValue(t[2],out desc) || string.IsNullOrWhiteSpace(desc))desc="无额外说明";
+                hint=t[3]+"   "+desc;
+            }
+            if(hover && Event.current.type==EventType.MouseDown && Event.current.button==1 && t[2]!=""){
+                preview=t[2];Event.current.Use();
+            }
+            if(GUI.Button(r,"",button)){sel=active?"":key;confirm=false;}
+        }
+    }
+    void Tools(int y){
+        var choices=Group("T");
+        if(choices.Count>0)Act(new Rect(38,y,132,50),"取消选择",Id("cancel"));
+        else {
+            var m=Group("M")[0];
+            Act(new Rect(38,y,119,50),"刷新 "+m[7]+" 金",Id("roll"));
+            Act(new Rect(165,y,108,50),"冻结 / 解冻",Id("ice"));
+            Act(new Rect(281,y,120,50),"升星 "+m[6]+" 金",Id("up"));
+            Act(new Rect(409,y,158,50),"黑暗之赐 "+m[8]+" 金",Id("gift"));
+            int x=575;
+            foreach(var p in Group("P")){
+                var rect=new Rect(x,y,160,50);
+                Act(rect,p[3]+" "+p[6],Id("power",p[1]));
+                string desc;
+                if(rect.Contains(Event.current.mousePosition)&&descriptions.TryGetValue(p[2],out desc))hint=p[3]+"  "+desc;
+                x+=168;
+            }
+        }
+        if(Btn(new Rect(940,y,130,50),"AI 走一步",moves.Count>0))queued=-3;
+        Act(new Rect(1078,y,157,50),"结束回合",Id("end"),0x147462);
+    }
+    void Context(int y){
+        if(sel.Length==0){
+            Text(new Rect(38,y,1196,50),Group("T").Count>0?"点选上方选项，再确认选择":"点击商店、阵容或手牌查看可用操作",19,Dim);return;
+        }
+        string k=sel.Substring(0,1),i=sel.Substring(1);
+        if(k=="S" || k=="C"){
+            int id=Id(k=="S"?"buy":"pick",i);
+            Act(new Rect(480,y,320,50),id<0?"当前不可用":k=="S"?"购买":"确认选择",id,0x147462);return;
+        }
+        int x=38;
+        if(k=="B"){
+            Act(new Rect(x,y,132,50),"出售",Id("sell",i),0x89444a);x+=140;
+            if(Id("use",i)>=0){Act(new Rect(x,y,105,50),"激活",Id("use",i));x+=113;}
+        }
+        for(int j=0;j<8;j++){
+            int id=Id(k=="B"?"move":"play",i,j);if(id<0)continue;
+            Act(new Rect(x,y,100,50),(k=="B"?"移到 ":"打出 ")+(j+1),id,0x176358);x+=108;
+        }
+        for(int j=0;j<7;j++)if(Id("mag",i,j)>=0){
+            Act(new Rect(x,y,92,50),"磁力 "+(j+1),Id("mag",i,j));x+=98;
+        }
+        if(x==38)Text(new Rect(38,y,1196,50),"当前不可用",18,Dim);
+    }
+    void Draw(){
+        if(label==null){
+
+            label=new GUIStyle();button=new GUIStyle();label.wordWrap=true;label.clipping=TextClipping.Clip;
+
+        }
+        hint="";selectedId="";
+        var m=Group("M")[0];var hero=Group("I");var t=Group("T");var l=Group("L");
+        bool done=m[11]=="1";
+        Fill(new Rect(0,0,1280,820),0x0d1b26);Fill(new Rect(0,0,1280,4),0x57c9aa);
+        Text(new Rect(38,14,323,48),"练习棋盘   /   "+(hero.Count==0?"选将":hero[0][3]),23,Mint,true);
+        Text(new Rect(345,14,596,48),"回合 "+m[1]+"     "+m[3]+" 星     金币 "+m[2]+"     血甲 "+m[4]+" + "+m[5]+"     存活 "+m[10],21,Gold);
+        if(Btn(new Rect(968,18,130,42),confirm?"确认重开":"新一局",true,confirm?0x89444a:0x21475a)){
+            if(confirm || done){seed++;queued=-1;}else confirm=true;
+        }
+        if(Btn(new Rect(1107,18,128,42),"收起  F9")){Close();return;}
+        foreach(var r in Group("R")){
+            int i=int.Parse(r[1]);Rect a=new Rect(38+i*151,72,142,39);
+            Fill(a,i==0?0x18524e:0x192f3e);
+            Text(a,(i==0?"我":"席 "+(i+1))+"   "+(r[4]=="0"?r[2]+" 血甲":"第 "+r[4]+" 名"),16,r[4]=="0"?White:Dim);
+        }
+        Line(t.Count==0?"S":"C",t.Count==0?"商店":t[0][1],124,t.Count==0?5:Math.Max(2,Group("C").Count));
+        Line("B","阵容",282,7);Line("H","手牌",440,8);
+        if(done)Text(new Rect(38,594,1196,100),"本局结束     第 "+m[9]+" 名",28,Gold);
+        else {Context(594);Tools(656);}
+        Fill(new Rect(38,713,1196,57),0x172e3c);
+        Text(new Rect(50,713,1032,57),error!=""?error:hint!=""?hint:"悬停查看说明，单击保留，右键打开原生卡牌详情",18,error!=""?Gold:White,true);
+        if(Btn(new Rect(1095,718,130,46),"卡牌详情",selectedId!=""))preview=selectedId;
+        Fill(new Rect(38,773,1196,1),0x294558);
+        Text(new Rect(38,777,736,37),l.Count==0?"等待首次交战":"回合 "+l[0][1]+"    对阵 "+l[0][2]+"    "+l[0][3]+"    伤害 "+l[0][4],17,Mint,true);
+        Text(new Rect(791,777,455,37),"本地模拟    /    37.0.2    /    局号 "+seed,16,Dim);
+    }
+    void OnGUI(){
+        if(blocker==null)return;
+        var old=GUI.matrix;var tint=GUI.color;
+        try{
+            GUI.depth=-3000;
+            float s=Mathf.Min(Screen.width/1280f,Screen.height/820f);
+            Fill(new Rect(0,0,Screen.width,Screen.height),0x08121b);
+            GUI.matrix=Matrix4x4.TRS(new Vector3((Screen.width-1280*s)/2,(Screen.height-820*s)/2,0),Quaternion.identity,new Vector3(s,s,1));
+            Draw();
+        }catch(Exception ex){Close();Logger.LogError(ex);}
+        finally{GUI.color=tint;GUI.matrix=old;GUI.depth=0;}
+    }
+}
