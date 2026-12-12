@@ -1,0 +1,75 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Runtime.InteropServices;
+using BepInEx;
+using UnityEngine;
+
+[BepInPlugin("practice.tavern.decisions","Tavern Decisions","0.1.0")]
+[BepInDependency("solostone.plugin")]
+public sealed class DecisionLab : BaseUnityPlugin {
+    const string FileName = @"__LAB_FILE__";
+    const string Expected = "__HASH__";
+    [DllImport(FileName, CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
+    static extern int lab_decision(ulong seed, uint action, [Out,MarshalAs(UnmanagedType.LPArray, SizeConst=16)] int[] output);
+    ulong seed=722;
+    bool ready, checkedBinary;
+    float showAfter;
+    string report;
+    void Awake(){
+        ready=string.Equals(Path.GetFullPath(Paths.GameRootPath).TrimEnd('\\'),@"__OFFLINE_ROOT__",StringComparison.OrdinalIgnoreCase);
+        Logger.LogInfo("Practice sandbox, F8 ready="+ready);
+    }
+    bool Home(){
+        if (!SceneMgr.IsInitialized())return false;
+        var scene=SceneMgr.Get();var dialog=DialogManager.Get();var input=UniversalInputManager.Get();
+        return scene!=null && scene.GetMode()==SceneMgr.Mode.HUB && !scene.IsTransitionNowOrPending()
+            && dialog!=null && !dialog.ShowingDialog() && input!=null && !input.IsDialogActive();
+    }
+    int[] Read(ulong key,uint choice){
+        if(!checkedBinary){
+            using(var sha=SHA256.Create())using(var stream=File.OpenRead(FileName)){
+                if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")!=Expected)
+                    throw new InvalidDataException("Decision library mismatch");
+            }
+            checkedBinary=true;
+        }
+        int[] row=new int[16];
+        return lab_decision(key,choice,row)==1 ? row : null;
+    }
+    void Update(){
+        if(!ready)return;
+        try{
+            if(report!=null && Time.unscaledTime>showAfter && Home()){
+                string msg=report;report=null;
+                DialogManager.Get().ShowUniquePopup(new AlertPopup.PopupInfo{
+                    m_id="PRACTICE_REVIEW",m_headerText="战棋练习 · 路线对比",m_text=msg,m_showAlertIcon=false,
+                    m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,m_cancelText="返回",m_keyboardEscIsCancel=true});
+                Logger.LogInfo("Practice review displayed");return;
+            }
+            if(!UnityEngine.Input.GetKeyDown(KeyCode.F8)||!Home())return;
+            ulong id=seed++;
+            var row=Read(id,0);
+            if(row==null){ Logger.LogWarning("No comparable decision");return; }
+            string text=string.Format("第 {0} 回合　酒馆 {1} 星　金币 {2}　血甲 {3}\n场上 {4} 个随从，总攻击 {5}，总生命 {6}。\n升本需 {7} 金，黑暗之赐需 {8} 金。\n选一步，AI 推演两条路线至终局。",row[0],row[1],row[2],row[5],row[6],row[7],row[8],row[3],row[4]);
+            DialogManager.Get().ShowUniquePopup(new AlertPopup.PopupInfo{
+                m_id="PRACTICE_CHOICE",m_headerText="战棋练习 · "+id,m_text=text,m_showAlertIcon=false,
+                m_responseDisplay=AlertPopup.ResponseDisplay.CONFIRM_CANCEL,m_confirmText="升本",m_cancelText="黑暗之赐",m_keyboardEscIsCancel=false,
+                m_responseCallback=(r,data)=>{
+                    if(r!=AlertPopup.Response.CONFIRM && r!=AlertPopup.Response.CANCEL)return;
+                    try{
+                        var a=Read(id,1);var b=Read(id,2);
+                        report=a==null || b==null?"模拟未正常结束，本次不计结果。":
+                            "你的选择："+(r==AlertPopup.Response.CONFIRM?"升本":"黑暗之赐")+"　局面 "+id+"\n"+
+                            "升本：剩余 "+a[9]+" 金，最终第 "+a[12]+" 名\n黑暗之赐：剩余 "+b[9]+" 金，最终第 "+b[12]+" 名\n单局推演，按 F8 可换题。";
+                        Logger.LogInfo("Practice result "+id+" "+r+" "+(a==null?0:a[12])+"/"+(b==null?0:b[12]));
+                        showAfter=Time.unscaledTime+0.6f;
+                    }catch(Exception e){Fail(e);}
+                }});
+            Logger.LogInfo("Practice decision "+id);
+        }catch(Exception e){Fail(e);}
+    }
+    void Fail(Exception e){ready=false;Logger.LogError(e);}
+}
+
+
