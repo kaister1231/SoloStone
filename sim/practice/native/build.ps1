@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$OfflineRoot,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [string]$BoardLibrary
+    [Parameter(Mandatory)][string]$BoardLibrary
 )
 # Build only. Deployment remains separate from source and from the original client.
 $ErrorActionPreference = "Stop"
@@ -14,9 +14,11 @@ $refs = @('Blizzard.T5.UI.Core','Blizzard.T5.ServiceLocator','Assembly-CSharp','
     'UnityEngine','UnityEngine.CoreModule','UnityEngine.TextRenderingModule','UnityEngine.IMGUIModule',
     'UnityEngine.InputLegacyModule','UnityEngine.PhysicsModule') | ForEach-Object {"/r:$managed\$_.dll"}
 foreach ($name in 'LocalLobby','PracticeBoard') {
-    if ($name -eq 'PracticeBoard' -and !$BoardLibrary) {continue}
     $source = (Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8).Replace('__OFFLINE_ROOT__',$root)
-    if ($name -eq 'PracticeBoard') {
+    if ($name -eq 'LocalLobby') {
+        $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\LobbySession.cs.in" -Raw -Encoding UTF8)
+    }
+    if ($BoardLibrary) {
         $lib = (Resolve-Path -LiteralPath $BoardLibrary).Path
         $source = $source.Replace('__LAB_FILE__',$lib).Replace('__HASH__',(Get-FileHash -LiteralPath $lib).Hash)
     }

@@ -1,0 +1,305 @@
+// Client card browser for the local simulator. No account calls, rewards, or live-match state.
+public sealed partial class LocalLobby {
+    const string EnginePath=@"__LAB_FILE__";
+    const string EngineHash="__HASH__";
+    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
+    static extern int lobby_step(ulong seed,int move,IntPtr output,UIntPtr capacity);
+    const int PageSize=4;
+    bool sessionOpen, verified, changing, attached, loggedActors;
+    ulong seed=722;
+    int offset,serial;
+    string zone="C",notice="",moveFrom=null;
+    string[] meta;
+    float showAt,requestedAt;
+    CardListPopup cardWindow;
+    CardListPopup.Info pageInfo;
+    readonly Dictionary<string,List<string[]>> groups=new Dictionary<string,List<string[]>>();
+    readonly Dictionary<string,int> actions=new Dictionary<string,int>();
+    readonly Dictionary<string,string[]> notes=new Dictionary<string,string[]>();
+    readonly List<string[]> pageRows=new List<string[]>();
+    readonly List<int> pageSlots=new List<int>();
+    static readonly FieldInfo CurrentInfo=AccessTools.Field(typeof(CardListPopup),"m_info");
+    List<string[]> Rows(string key){
+        List<string[]> list;
+        if(!groups.TryGetValue(key,out list))groups[key]=list=new List<string[]>();
+        return list;
+    }
+    int ActionId(string key,string index="0",int dest=0){
+        int id;
+        return actions.TryGetValue(key+":"+index+":"+dest,out id)?id:-99;
+    }
+    bool Done {get{return meta!=null && meta[11]=="1";}}
+    bool Pending {get{return Rows("T").Count!=0;}}
+    void ReadStep(int move){
+        if(!verified){
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+            using(var stream=File.OpenRead(EnginePath))
+                if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")!=EngineHash)
+                    throw new InvalidDataException("Local session engine version mismatch");
+            verified=true;
+        }
+        const int cap=65536;
+        IntPtr output=Marshal.AllocHGlobal(cap);
+        string text;
+        try{
+            int n=lobby_step(seed,move,output,(UIntPtr)cap);
+            if(n<1 || n>cap)throw new InvalidOperationException("Engine rejected step "+move);
+            byte[] bytes=new byte[n];Marshal.Copy(output,bytes,0,n);
+            text=System.Text.Encoding.UTF8.GetString(bytes);
+        }finally{Marshal.FreeHGlobal(output);}
+        groups.Clear();actions.Clear();notes.Clear();
+        foreach(var line in text.Split('\n')){
+            if(line.Length==0)continue;
+            var row=line.Split('|');
+            if(row[0]=="A")actions[row[2]+":"+row[3]+":"+row[4]]=int.Parse(row[1]);
+            else if(row[0]=="D")notes[row[1]]=row;
+            else Rows(row[0]).Add(row);
+        }
+        meta=Rows("M")[0];
+        Logger.LogInfo("Session "+seed+" action="+move+" turn="+meta[1]+" choices="+Rows("C").Count+
+            " shop="+Rows("S").Count+" hand="+Rows("H").Count+" board="+Rows("B").Count+" place="+meta[9]);
+    }
+    void LaunchSession(){
+        if(sessionOpen || !Offline() || !requested || began>=0)return;
+        var dm=DialogManager.Get();
+        if(dm==null||dm.ShowingDialog())return;
+        try{
+            if(Done){seed++;meta=null;}
+            ReadStep(meta==null?-1:-2);
+            sessionOpen=true;notice="";moveFrom=null;
+            QueuePage(Pending?"C":"S",0);
+        }catch(Exception error){SessionFailure(error);}
+    }
+    bool PauseSession(){
+        if(!sessionOpen)return false;
+        probe=-1;sessionOpen=false;serial++;pageInfo=null;changing=false;
+        var old=cardWindow;cardWindow=null;
+        if(old!=null)old.Hide();
+        Logger.LogInfo("Local session paused");
+        return true;
+    }
+    void SessionFailure(Exception error){
+        Logger.LogError(error);
+        PauseSession();
+        var dm=DialogManager.Get();
+        if(dm!=null && !dm.ShowingDialog())dm.ShowUniquePopup(new AlertPopup.PopupInfo{
+            m_id="LOBBY_SESSION_ERROR",m_headerText="本地对局",m_text="当前步骤未能显示。关闭提示后点开始继续。",
+            m_showAlertIcon=false,m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,m_cancelText="返回",m_keyboardEscIsCancel=true});
+    }
+    void QueuePage(string group,int at){
+        zone=Pending?"C":group;
+        if(Rows(zone).Count==0)zone=Pending?"C":Rows("S").Count>0?"S":Rows("B").Count>0?"B":"H";
+        offset=at<Rows(zone).Count?Math.Max(0,at):0;
+        var old=cardWindow;
+        serial++;cardWindow=null;pageInfo=null;attached=false;loggedActors=false;
+        changing=true;showAt=Time.unscaledTime+(old==null?0.14f:0.38f);
+        if(old!=null)old.Hide();
+    }
+    void TurnPage(){
+        if(Done){PauseSession();return;}
+        if(offset+PageSize<Rows(zone).Count){QueuePage(zone,offset+PageSize);return;}
+        if(Pending){if(offset>0)QueuePage(zone,0);else PauseSession();return;}
+        moveFrom=null;
+        string next=zone=="S" && Rows("H").Count!=0?"H":zone!="B" && Rows("B").Count!=0?"B":"S";
+        QueuePage(next,0);
+    }
+    void Submit(int id,string prefer){
+        if(id==-99){notice="此操作当前不可用";QueuePage(zone,offset);return;}
+        int oldTurn=int.Parse(meta[1]);
+        ReadStep(id);moveFrom=null;notice="";
+        if(oldTurn!=int.Parse(meta[1]) && Rows("L").Count!=0){
+            var last=Rows("L")[0];
+            notice=last[2]+"  "+last[3]+"  伤害 "+last[4];
+            prefer="S";
+        }
+        QueuePage(prefer,0);
+    }
+    void SelectSlot(int index){
+        if(index<0 || index>=pageRows.Count || Done)return;
+        string slot=pageRows[index][1];
+        if(zone=="C")Submit(ActionId("pick",slot),"S");
+        else if(zone=="S")Submit(ActionId("buy",slot),"H");
+        else if(zone=="H"){
+            int play=ActionId("play",slot,Rows("B").Count);
+            if(play==-99)play=ActionId("play",slot);
+            Submit(play,"B");
+        }else if(zone=="B"){
+            if(moveFrom==null){moveFrom=slot;notice="再选一个位置换位，S 出售，A 激活";QueuePage("B",offset);}
+            else if(moveFrom==slot){moveFrom=null;notice="";QueuePage("B",offset);}
+            else Submit(ActionId("move",moveFrom,int.Parse(slot)),"B");
+        }
+    }
+    string PageTitle(){
+        return zone=="C"?Rows("T")[0][1]:zone=="S"?"商店":zone=="H"?"手牌":"阵容";
+    }
+    string Caption(){
+        if(Done)return "本局结束     第 "+meta[9]+" 名\n关闭后点开始可再开一局";
+        var header=PageTitle()+"     第 "+meta[1]+" 回合     "+meta[3]+" 星     "+meta[2]+" 金     血甲 "+meta[4]+" + "+meta[5];
+        if(meta[1]=="0")header="本地对局     选择英雄     点击卡牌或按数字键";
+        var labels=new List<string>();
+        for(int i=0;i<pageRows.Count;i++){
+            var r=pageRows[i];
+            labels.Add((i+1)+" "+r[3]+(r[6]!=""?" "+r[6]:"")+(zone=="B"?" "+r[5]:""));
+        }
+        var keys=Pending?"数字键选择    C 取消    T 暂停":"Q 商店    W 手牌    E 阵容    R 刷新    U 升星    F 冻结    空格结束";
+        if(!Pending && zone=="B")keys="选随从后按 S 出售或选新位置    Q 商店    W 手牌    空格结束";
+        return header+"\n"+String.Join("    ",labels.ToArray())+"\n"+keys+"\n"+
+            (notice!=""?notice:Pending?"":"G 黑暗之赐    P 技能    I 托管一步    T 暂停");
+    }
+    void ShowPage(){
+        var dm=DialogManager.Get();
+        if(dm==null||dm.ShowingDialog()){
+            if(Time.unscaledTime>showAt+6)PauseSession();
+            return;
+        }
+        var ids=new List<int>();var changes=new Dictionary<int,List<CardChangeDbfRecord>>();
+        pageRows.Clear();pageSlots.Clear();
+        foreach(var r in Rows(zone).Skip(offset).Take(PageSize)){
+            int number=pageRows.Count;pageRows.Add(r);
+            string id=r[2];string[] note;
+            if(notes.TryGetValue(id,out note) && note[2]!=id)id=note[2];
+            int db=String.IsNullOrEmpty(id)?0:GameUtils.TranslateCardIdToDbId(id);
+            if(db<=0)continue;
+            ids.Add(db);pageSlots.Add(number);
+            if(!changes.ContainsKey(db))changes[db]=new List<CardChangeDbfRecord>();
+        }
+        if(ids.Count==0 && !Done){
+            // Some choices represent an exit or a non-card effect.
+            if(pageRows.Count==1 && ActionId("pick",pageRows[0][1])>=0){
+                int chosen=ActionId("pick",pageRows[0][1]);int version=serial;
+                changing=false;
+                dm.ShowUniquePopup(new AlertPopup.PopupInfo{
+                    m_id="LOCAL_CHOICE",m_headerText=PageTitle(),m_text=pageRows[0][3],
+                    m_responseDisplay=AlertPopup.ResponseDisplay.CONFIRM_CANCEL,m_confirmText="选择",m_cancelText="暂停",
+                    m_responseCallback=(res,data)=>{if(version!=serial)return;try{
+                        if(res==AlertPopup.Response.CONFIRM)Submit(chosen,"S");else PauseSession();
+                    }catch(Exception e){SessionFailure(e);}}});
+                return;
+            }
+            throw new InvalidDataException("No local card definitions for "+zone);
+        }
+        changing=false;
+        if(Done){
+            var msg=Caption();PauseSession();
+            dm.ShowUniquePopup(new AlertPopup.PopupInfo{m_id="LOCAL_DONE",m_headerText="本地对局",m_text=msg,
+                m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,m_cancelText="返回",m_keyboardEscIsCancel=true});return;
+        }
+        int ticket=serial;
+        var info=new CardListPopup.Info{m_cards=ids,m_changes=changes,m_description=Caption(),
+            m_useMultiLineDescription=true,m_callbackOnHide=(dialog,data)=>{
+                if(ticket!=serial || !sessionOpen)return;
+                cardWindow=null;
+                try{TurnPage();}catch(Exception error){SessionFailure(error);}
+            }};
+        requestedAt=Time.unscaledTime;pageInfo=info;
+        dm.ShowCardListPopup(UserAttentionBlocker.NONE,info);
+        Logger.LogInfo("Native page "+zone+" cards="+ids.Count+" offset="+offset);
+    }
+    void FitPanel(Transform panel){
+        var camera=CameraUtils.FindFirstByLayerMask(1<<cardWindow.gameObject.layer);
+        if(camera==null)return;
+        var forward=camera.transform.forward;
+        Vector3[] axes={panel.right,panel.up,panel.forward};
+        int depth=0;
+        for(int i=1;i<3;i++)if(Mathf.Abs(Vector3.Dot(axes[i],forward))>Mathf.Abs(Vector3.Dot(axes[depth],forward)))depth=i;
+        Vector3 scale=panel.localScale;
+        for(int i=0;i<3;i++)if(i!=depth)scale[i]*=0.78f;
+        panel.localScale=scale;
+    }
+    void ObservePage(){
+        if(!attached){
+            var popup=UnityEngine.Object.FindFirstObjectByType<CardListPopup>();
+            if(popup==null || CurrentInfo==null || !System.Object.ReferenceEquals(CurrentInfo.GetValue(popup),pageInfo)){
+                if(Time.unscaledTime-requestedAt>6)throw new TimeoutException("Card browser not attached");
+                return;
+            }
+            cardWindow=popup;attached=true;
+            popup.m_okayButton.SetText(offset+PageSize<Rows(zone).Count?"下一页":Pending?(offset>0?"第一页":"暂停"):"切换区域");
+            foreach(var panel in popup.GetComponentsInChildren<CardListPanel>(true))
+                if(panel.gameObject.activeInHierarchy)FitPanel(panel.transform);
+        }
+        if(cardWindow==null){PauseSession();return;}
+        if(Time.unscaledTime-requestedAt<0.25f)return;
+        bool click=Input.GetMouseButtonUp(0);
+        if(!loggedActors || click){
+            var actors=cardWindow.GetComponentsInChildren<Actor>(true).Where(a=>a!=null&&a.gameObject.activeInHierarchy&&a.GetEntityDef()!=null)
+                .OrderBy(a=>a.transform.position.x).ToArray();
+            if(actors.Length==pageSlots.Count){
+                if(!loggedActors && Time.unscaledTime-requestedAt>0.9f){
+                    loggedActors=true;
+                    Logger.LogInfo("Card browser "+zone+" actors="+actors.Length+" visible="+actors.Count(a=>a.GetComponentsInChildren<Renderer>().Any(r=>r.isVisible)));
+                }
+                if(click){
+                    var cam=CameraUtils.FindFirstByLayerMask(1<<cardWindow.gameObject.layer);
+                    if(cam!=null){
+                        Ray ray=cam.ScreenPointToRay(Input.mousePosition);
+                        for(int i=0;i<actors.Length;i++){
+                            var a=actors[i];
+                            var faces=a.m_cardMesh!=null?a.m_cardMesh.GetComponentsInChildren<Renderer>():a.GetComponentsInChildren<Renderer>();
+                            if(faces.Any(r=>r.enabled&&r.bounds.IntersectRay(ray))){SelectSlot(pageSlots[i]);return;}
+                        }
+                    }
+                }
+            }
+        }
+        for(int i=0;i<pageRows.Count;i++)if(Input.GetKeyDown((KeyCode)((int)KeyCode.Alpha1+i))){SelectSlot(i);return;}
+        if(Input.GetKeyDown(KeyCode.I)){Submit(-3,"S");return;}
+        if(Pending){if(Input.GetKeyDown(KeyCode.C))Submit(ActionId("cancel"),"S");return;}
+        if(Input.GetKeyDown(KeyCode.Q)){moveFrom=null;QueuePage("S",0);}
+        else if(Input.GetKeyDown(KeyCode.W)){moveFrom=null;QueuePage("H",0);}
+        else if(Input.GetKeyDown(KeyCode.E)){moveFrom=null;QueuePage("B",0);}
+        else if(Input.GetKeyDown(KeyCode.Space))Submit(ActionId("end"),"S");
+        else if(Input.GetKeyDown(KeyCode.R))Submit(ActionId("roll"),"S");
+        else if(Input.GetKeyDown(KeyCode.F))Submit(ActionId("ice"),"S");
+        else if(Input.GetKeyDown(KeyCode.U))Submit(ActionId("up"),"S");
+        else if(Input.GetKeyDown(KeyCode.G))Submit(ActionId("gift"),"S");
+        else if(Input.GetKeyDown(KeyCode.P))Submit(ActionId("power"),"S");
+        else if(moveFrom!=null && Input.GetKeyDown(KeyCode.S))Submit(ActionId("sell",moveFrom),"B");
+        else if(moveFrom!=null && Input.GetKeyDown(KeyCode.A))Submit(ActionId("use",moveFrom),"B");
+    }
+    // Opt-in integration probe for a fresh process. Reuses the same input handlers
+    // and only the in-memory practice table; normal launches leave it disabled.
+    int probe=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_TEST")=="1"?0:-1;
+    float stableAt=-1;
+    void ProbeSession(){
+        if(probe<0)return;
+        if(stableAt<0)stableAt=Time.unscaledTime;
+        if(Time.unscaledTime-stableAt<2f)return;
+        if(probe==0){
+            probe=1;
+            Logger.LogInfo("Session probe starting");
+            Play();
+            return;
+        }
+        if(!sessionOpen || !attached || cardWindow==null || !loggedActors || Time.unscaledTime-requestedAt<1.6f)return;
+        if(Input.anyKeyDown){probe=-1;return;}
+        if(probe==1 && zone=="C" || probe==2 && zone=="S" || probe==3 && zone=="H"){
+            probe++;
+            SelectSlot(0);
+        }else if(probe==4 && zone=="B"){
+            probe++;
+            Submit(ActionId("end"),"S");
+        }else if(probe==5 && zone=="S" && meta[1]=="2"){
+            probe=-1;
+            Logger.LogInfo("Session probe passed: turn 2");
+            ReadStep(-1);
+            notice="";
+            QueuePage("C",0);
+        }else {
+            Logger.LogWarning("Session probe paused "+probe+" "+zone);
+            probe=-1;
+        }
+    }
+    bool SessionFrame(){
+        if(probe>=0){
+            try{ProbeSession();}catch(Exception e){probe=-1;SessionFailure(e);return true;}
+        }
+        if(!sessionOpen)return false;
+        try{
+            if(Input.GetKeyDown(KeyCode.T)||Input.GetKeyDown(KeyCode.F10)||Input.GetKeyDown(KeyCode.Escape))return PauseSession();
+            if(changing){if(Time.unscaledTime>=showAt)ShowPage();}
+            else if(pageInfo!=null)ObservePage();
+        }catch(Exception e){SessionFailure(e);}
+        return true;
+    }
+}

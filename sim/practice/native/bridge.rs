@@ -2,7 +2,10 @@ use std::{cell::RefCell,fmt::Write};
 use taverngym::{Action,Game,RulesConfig,bot,cards::{db,CardId},state::{Item,Pending,Minion}};
 include!("policy.inc");
 
-thread_local! {static TABLE: RefCell<Option<Game>> = const { RefCell::new(None) };}
+thread_local! {
+    static TABLE: RefCell<Option<Game>> = const { RefCell::new(None) };
+    static LOBBY: RefCell<Option<Game>> = const { RefCell::new(None) };
+}
 fn ai(g:&mut Game,p:usize)->Action {
     let base=bot::choose_action(g,p);
     intervene(g,p,base,47)
@@ -110,8 +113,18 @@ fn view(g:&Game)->Option<String> {
 // Only commit a move after generating its complete display state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn board_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
+    unsafe {step(&TABLE,seed,action,out,cap)}
+}
+
+// Separate native session. Starting or resuming one view must not reset the other.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
+    unsafe {step(&LOBBY,seed,action,out,cap)}
+}
+
+unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
     if out.is_null() || cap==0 {return -1}
-    std::panic::catch_unwind(|| TABLE.with(|cell|{
+    std::panic::catch_unwind(|| slot.with(|cell|{
         let mut table=cell.borrow_mut();
         let mut g=if action == -1 {Game::new(seed,RulesConfig::from_json(include_str!("preset.json")).ok()?)}else{table.as_ref()?.clone()};
         if action == -3 || action>=0 {

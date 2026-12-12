@@ -1,3 +1,6 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
 using System;
 using System.Collections;
 using System.IO;
@@ -9,9 +12,9 @@ using UnityEngine;
 
 // Standalone adapter for the installed SoloStone build. Its normal home route,
 // login, matchmaking, profile and entitlement checks remain unmodified.
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.9")]
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.2.0")]
 [BepInDependency("solostone.plugin")]
-public sealed class LocalLobby : BaseUnityPlugin {
+public sealed partial class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
     static LocalLobby host;
     static bool enabledHere, requested;
@@ -105,7 +108,7 @@ public sealed class LocalLobby : BaseUnityPlugin {
         if(!Offline() || __0==null || __1==null || __1!=__0.m_BattleGroundsButton)return true;
         hover=true;
         TooltipZone zone=__1.GetComponent<TooltipZone>();
-        if(zone!=null && __0.IsInStateWithButtons())zone.ShowBoxTooltip("酒馆战棋","本地大厅预览");
+        if(zone!=null && __0.IsInStateWithButtons())zone.ShowBoxTooltip("酒馆战棋","本地模拟对局");
         __result=false;
         return false;
     }
@@ -233,10 +236,7 @@ public sealed class LocalLobby : BaseUnityPlugin {
     static bool NoRemoteAction(){return !Offline();}
     static bool Play(){
         if(!Offline())return true;
-        var dialogs=DialogManager.Get();
-        if(dialogs!=null && !dialogs.ShowingDialog())dialogs.ShowUniquePopup(new AlertPopup.PopupInfo{
-            m_id="LOCAL_LOBBY_PREVIEW",m_headerText="酒馆战棋",m_text="当前为离线大厅预览。尚未连接本地对局。",
-            m_showAlertIcon=false,m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,m_cancelText="返回",m_keyboardEscIsCancel=true});
+        if(requested && began<0 && host!=null)host.LaunchSession();
         return false;
     }
     static void ReturnHome(){
@@ -246,6 +246,7 @@ public sealed class LocalLobby : BaseUnityPlugin {
     }
     static bool Back(){
         if(!Offline())return true;
+        if(host!=null && host.PauseSession())return false;
         ReturnHome();return false;
     }
     // Optional one-shot smoke test scoped to the process launched for it.
@@ -257,6 +258,7 @@ public sealed class LocalLobby : BaseUnityPlugin {
     }
     void Update(){
         if(!enabledHere || !SceneMgr.IsInitialized())return;
+        if(sessionOpen && (!requested || SceneMgr.Get()==null || SceneMgr.Get().GetMode()!=SceneMgr.Mode.BACON))PauseSession();
         if(previewOnce){
             if(requested || clicked || Input.GetKeyDown(KeyCode.F10))previewOnce=false;
             else if(bound!=null && bound.gameObject.activeInHierarchy && SceneMgr.Get()!=null &&
@@ -292,6 +294,7 @@ public sealed class LocalLobby : BaseUnityPlugin {
                 began=-1;Logger.LogInfo("Offline lobby scene loaded");
                 try{Report(BaconDisplay.Get());StartCoroutine(CheckDraw());}catch(Exception e){Logger.LogWarning(e.Message);}
             }
+            if(began<0 && SessionFrame())return;
             if((began>=0 && Time.realtimeSinceStartup-began>20) || Input.GetKeyDown(KeyCode.F10))ReturnHome();
         }else if(scene.GetMode()==SceneMgr.Mode.HUB && !scene.IsTransitionNowOrPending() &&
                 (began<0 || Time.realtimeSinceStartup-began>1f))requested=false;
