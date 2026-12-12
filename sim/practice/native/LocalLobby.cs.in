@@ -9,7 +9,7 @@ using UnityEngine;
 
 // Standalone adapter for the installed SoloStone build. Its normal home route,
 // login, matchmaking, profile and entitlement checks remain unmodified.
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.5")]
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.9")]
 [BepInDependency("solostone.plugin")]
 public sealed class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
@@ -47,6 +47,8 @@ public sealed class LocalLobby : BaseUnityPlugin {
             h.CreateReversePatcher(Need(typeof(BasicScene),"NotifySceneLoadedWhenReady"),
                 new HarmonyMethod(Need(typeof(LocalLobby),"LoadDisplay"))).Patch();
             Hook(h,typeof(BaconScene),"Start","StartDisplay");
+            h.Patch(Need(typeof(BaconDisplay),"IsFinishedLoading"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"LoadedCheck")));
+            Hook(h,typeof(BaconDisplay),"Awake","BeforeDisplay");
             Hook(h,typeof(BaconDisplay),"BackButtonRelease","Back");
             Hook(h,typeof(BaconDisplay),"PlayButtonRelease","Play");
             foreach(string name in new[]{"OnNetCacheReady","OpenBattlegroundsShop","OpenBattlegroundsCollection",
@@ -159,9 +161,39 @@ public sealed class LocalLobby : BaseUnityPlugin {
         }
         return false;
     }
+    static string waiting;
+    static void LoadedCheck(bool __result,string __0){
+        if(requested)waiting=__result ? "finished" : (__0??"unspecified");
+    }
+    static void Report(BaconDisplay display){
+        var all=display.GetComponentsInChildren<Renderer>(true);
+        int activeCount=0,visible=0;
+        foreach(var r in all){
+            if(!r.enabled || !r.gameObject.activeInHierarchy)continue;
+            activeCount++;
+            if(r.isVisible)visible++;
+        }
+        host.Logger.LogInfo("Renderers total/active/visible "+all.Length+"/"+activeCount+"/"+visible+" waiting="+waiting);
+        foreach(var c in display.GetComponentsInChildren<Hearthstone.UI.WidgetInstance>(true)){
+            if(c.IsActive && !c.IsReady)host.Logger.LogInfo("Unready "+c.name);
+        }
+    }
+    // SoloStone hides the draw's contents. Leave its optional wrapper inactive
+    // too so the lobby doesn't wait for a child which cannot initialize.
+    static void BeforeDisplay(BaconDisplay __instance){
+        if(requested && Offline())HideDrawSlot(__instance);
+    }
+    static void HideDrawSlot(BaconDisplay display){
+        foreach(var child in display.GetComponentsInChildren<Hearthstone.UI.WidgetInstance>(true)){
+            if(child.name!="LuckyDrawButton" || !child.gameObject.activeSelf)continue;
+            child.gameObject.SetActive(false);
+            host.Logger.LogInfo("Hidden offline draw slot");
+        }
+    }
     static IEnumerator Display(BaconScene scene){
+        waiting="not checked";
         IEnumerator load=LoadDisplay(scene);
-        float nextLog=0,firstReady=-1;
+        float nextLog=0;
         bool desktop=false;int attempts=0;float retryAt=began+0.5f;
         while(requested && scene!=null){
             bool more=load.MoveNext();
@@ -174,26 +206,16 @@ public sealed class LocalLobby : BaseUnityPlugin {
                 if(Time.realtimeSinceStartup>=nextLog){
                     host.Logger.LogInfo("Lobby widgets back="+back+" play="+play+" panel="+panel);
                     host.Logger.LogInfo("Lobby components="+display.GetComponentsInChildren<Transform>(true).Length);
-                    nextLog=Time.realtimeSinceStartup+3;
+                    if(Time.realtimeSinceStartup-began>2)try{Report(display);}catch(Exception e){host.Logger.LogWarning(e.Message);}
+                    nextLog=Time.realtimeSinceStartup+4;
                 }
+                if(Time.realtimeSinceStartup>=retryAt && !panel && attempts<3)HideDrawSlot(display);
                 if(!panel && attempts<3 && Time.realtimeSinceStartup>=retryAt){
                     try{desktop=ActivateDesktop(display);}
                     catch(Exception e){host.Logger.LogWarning(e);}
                     attempts++;
                     retryAt=Time.realtimeSinceStartup+(desktop?2f:0.5f);
                 }
-                if(back && play && panel && display.gameObject.activeInHierarchy){
-                    if(firstReady<0)firstReady=Time.realtimeSinceStartup;
-                    if(Time.realtimeSinceStartup-firstReady>1.5f){
-                        var mgr=SceneMgr.Get();
-                        if(mgr!=null && mgr.GetMode()==SceneMgr.Mode.BACON && mgr.IsTransitioning()
-                            && mgr.GetNextMode()==SceneMgr.Mode.INVALID){
-                            host.Logger.LogInfo("Local widgets ready, finishing preview");
-                            mgr.NotifySceneLoaded();
-                        }
-                        yield break;
-                    }
-                }else firstReady=-1;
             }
             yield return load.Current;
         }
@@ -229,6 +251,10 @@ public sealed class LocalLobby : BaseUnityPlugin {
     // Optional one-shot smoke test scoped to the process launched for it.
     bool previewOnce=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_PREVIEW_ONCE")=="1";
     float readySince=-1;
+    IEnumerator CheckDraw(){
+        yield return new WaitForSeconds(2f);
+        if(requested && BaconDisplay.Get()!=null)Report(BaconDisplay.Get());
+    }
     void Update(){
         if(!enabledHere || !SceneMgr.IsInitialized())return;
         if(previewOnce){
@@ -264,6 +290,7 @@ public sealed class LocalLobby : BaseUnityPlugin {
         if(scene.GetMode()==SceneMgr.Mode.BACON){
             if(began>=0 && !scene.IsTransitionNowOrPending()){
                 began=-1;Logger.LogInfo("Offline lobby scene loaded");
+                try{Report(BaconDisplay.Get());StartCoroutine(CheckDraw());}catch(Exception e){Logger.LogWarning(e.Message);}
             }
             if((began>=0 && Time.realtimeSinceStartup-began>20) || Input.GetKeyDown(KeyCode.F10))ReturnHome();
         }else if(scene.GetMode()==SceneMgr.Mode.HUB && !scene.IsTransitionNowOrPending() &&

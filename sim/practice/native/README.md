@@ -17,6 +17,6 @@
 
 可选环境变量 SOLOSTONE_LOBBY_PREVIEW_ONCE 只对启动器的当前子进程设置为 1。主菜单就绪后自动尝试一次本地预览，常规启动不需要这个变量。测试前请确认使用的是离线副本。
 
-- 检查本次日志里的 Local Lobby Preview 版本，然后查看大厅加载记录。成功时桌面布局已激活，返回、开始和大厅面板三个控件都已就绪，最后出现 Offline lobby scene loaded。单独出现 Lobby button bound 或 Offline lobby display started 不代表成功。
+- 检查本次日志里的 Local Lobby Preview 版本，然后查看大厅加载记录。客户端自行完成加载后会记录 Lobby display loader completed 和 Offline lobby scene loaded。在场景稳定两秒后执行 python check_lobby.py 加上 BepInEx 日志路径，确认已完成加载且有渲染组件对相机可见。仍需目视核实画面，遮挡和黑屏不能只靠计数排除。单独出现 Lobby button bound 或 Offline lobby display started 不代表成功。
 - 保持 20 秒以上，确认没有自动返回主菜单。手动按 F10 返回并再次点击酒馆战棋，验证重新进入。若此前处于加载状态且鼠标无响应，等待保护超时后再尝试。
 - 这个入口只加载本地原生大厅。开始按钮仅提示当前预览状态，不能启动本地战棋对局。
