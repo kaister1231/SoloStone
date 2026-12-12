@@ -9,7 +9,7 @@ using UnityEngine;
 
 // Standalone adapter for the installed SoloStone build. Its normal home route,
 // login, matchmaking, profile and entitlement checks remain unmodified.
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.3")]
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.1.4")]
 [BepInDependency("solostone.plugin")]
 public sealed class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
@@ -146,9 +146,27 @@ public sealed class LocalLobby : BaseUnityPlugin {
     }
     // Run the generic loader until the local lobby has its own widgets.
     // The offline preview has no party, collection badges or online stats.
+    static string Probe(BaconDisplay display,string field){
+        var value=AccessTools.Field(typeof(BaconDisplay),field).GetValue(display) as Hearthstone.UI.AsyncReference;
+        if(value==null)return "absent";
+        return value.IsReady ? "ready" : "pending";
+    }
+    static void Trace(BaconDisplay display){
+        var list=display.GetComponentsInChildren<Transform>(true);
+        var names=new System.Collections.Generic.List<string>();
+        foreach(var t in list){
+            string n=t.gameObject.name;
+            if(names.Count<15 && (n.Contains("Lobby") || n.Contains("Bacon") || n.Contains("PlayButton") || n.Contains("BackButton")))
+                names.Add(n+(t.gameObject.activeInHierarchy?"+":"-"));
+        }
+        host.Logger.LogInfo("Lobby tree "+list.Length+" "+String.Join(",",names.ToArray())+" references "+
+            Probe(display,"m_sceneDisplayWidgetReference")+" "+Probe(display,"m_PlayButtonReference")+" "+
+            Probe(display,"m_BackButtonReference")+" "+Probe(display,"m_LobbyReference"));
+    }
     static IEnumerator Display(BaconScene scene){
         IEnumerator load=LoadDisplay(scene);
         float nextLog=0,firstReady=-1;
+        bool retried=false;
         while(requested && scene!=null){
             bool more=load.MoveNext();
             if(!more){host.Logger.LogInfo("Lobby display loader completed");yield break;}
@@ -159,7 +177,18 @@ public sealed class LocalLobby : BaseUnityPlugin {
                 bool panel=WidgetReady(display,"m_lobbyFinishedLoading");
                 if(Time.realtimeSinceStartup>=nextLog){
                     host.Logger.LogInfo("Lobby widgets back="+back+" play="+play+" panel="+panel);
-                    nextLog=Time.realtimeSinceStartup+2;
+                    try{Trace(display);}catch(Exception e){host.Logger.LogWarning(e.Message);}
+                    nextLog=Time.realtimeSinceStartup+3;
+                }
+                if(!retried && Time.realtimeSinceStartup-began>3 && !back && !play && !panel){
+                    retried=true;
+                    try{
+                        foreach(string name in new[]{"m_LobbyReference","m_BackButtonReference","m_PlayButtonReference","m_StatsButtonReference","m_PartyReference"}){
+                            var reference=AccessTools.Field(typeof(BaconDisplay),name).GetValue(display) as Hearthstone.UI.AsyncReference;
+                            if(reference!=null && !reference.IsReady)
+                                Need(typeof(Hearthstone.UI.AsyncReference),"Resolve").MakeGenericMethod(name.Contains("Button")?typeof(Hearthstone.UI.VisualController):typeof(Hearthstone.UI.Widget)).Invoke(reference,new object[]{null});
+                        }
+                    }catch(Exception e){host.Logger.LogWarning(e);}
                 }
                 if(back && play && panel && display.gameObject.activeInHierarchy){
                     if(firstReady<0)firstReady=Time.realtimeSinceStartup;
