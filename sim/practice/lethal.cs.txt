@@ -1,0 +1,31 @@
+if (args.Contains("--puzzles")) {
+ var rng=new Random(721);
+ string[] cards={"CS2_120","CS2_182","CS2_200","CS2_179","CS2_172","CS2_231","CS2_201"};
+ for(int i=0;i<32;i++){
+ var g=DriverTests.Fixture();g.Player1.UsedMana=10;
+ foreach(var p in new[]{g.Player1,g.Player2})
+ for(int j=0;j<(p==g.Player1?7:2+i%2);j++){
+ var m=(Minion)Entity.FromCard(p,Cards.FromId(cards[rng.Next(cards.Length)]),zone:p.BoardZone);
+ m.HasTaunt=p==g.Player2;m.IsExhausted=false;
+ }
+ g.DeathProcessingAndAuraUpdate();
+ var a=g.Player1.BoardZone.Select(m=>m.AttackDamage).ToArray();
+ var h=g.Player2.BoardZone.Select(m=>m.Health).ToArray();
+ int best=0;
+ void Dp(int j,int face){
+ if(j==a.Length){if(h.All(x=>x<=0))best=Math.Max(best,face);return;}
+ Dp(j+1,face+a[j]);
+ for(int k=0;k<h.Length;k++)if(h[k]>0){h[k]-=a[j];Dp(j+1,face);h[k]+=a[j];}
+ }
+ Dp(0,0);
+ if(best<1||best>30)continue;
+ g.Player2.Hero.Damage=30-best;
+ foreach(int cap in new[]{500,4000,8000}){
+ var v=FairBotState.Create(g,1,71,DeckStyle.Tempo);
+ var sw=System.Diagnostics.Stopwatch.StartNew();
+ var r=LethalSolver.Find(v,cap);
+ Console.WriteLine($"PZ,{i},{string.Join("/",a)},{string.Join("/",h)},{best},{cap},{r.Nodes},{r.Outcome},{sw.Elapsed.TotalMilliseconds:F2}");
+ }
+ }
+ return;
+}

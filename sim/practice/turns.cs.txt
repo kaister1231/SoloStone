@@ -1,0 +1,31 @@
+if (args.Contains("--bench")) {
+ var budgets = new Dictionary<string,Budget>{
+ ["master"]=new Budget(28000,7000,500,8,3,160,16),
+ ["elite"]=new Budget(280000,70000,4000,14,9,160,25),
+ ["cap2"]=new Budget(560000,140000,8000,14,9,160,25),
+ ["wide"]=new Budget(560000,140000,8000,20,12,160,40)};
+ for(int i=-1;i<12;i++){
+ var g=DriverTests.Fixture();
+ var rng=new Random(3400+i);
+ var minions=new[]{"CS2_120","CS2_182","CS2_200","CS2_179","CS2_117","CS2_121"};
+ string Pick(string[] arr)=>arr[rng.Next(arr.Length)];
+ foreach(var p in new[]{g.Player1,g.Player2}){
+ for(int j=0;j<2+(i+1)%4;j++){
+ var m=(Minion)Entity.FromCard(p,Cards.FromId(Pick(minions)));
+ SabberStoneCore.Actions.Generic.SummonBlock(g,m,-1,null); m.IsExhausted=false;
+ }
+ foreach(var c in new[]{"CS2_024","CS2_029","CS2_023","CS2_022",Pick(minions),Pick(minions)})
+ Entity.FromCard(p,Cards.FromId(c),zone:p.HandZone);
+ }
+ g.Player1.BaseMana=6+(i+1)%5;
+ g.DeathProcessingAndAuraUpdate();
+ foreach(var pair in budgets.Skip((i+1)%4).Concat(budgets.Take((i+1)%4))){
+ var pilot=new GoldenPilot(NpcCatalog.All[0].WithBudget(pair.Value));
+ var view=pilot.Options.FairViewFactory(g,1,71,DeckStyle.Tempo);
+ var sw=System.Diagnostics.Stopwatch.StartNew();
+ var r=pilot.Decide(view,new GoldenContext(g.Turn,0,71,pilot.Profile));
+ Console.WriteLine($"ROW,{i},{pair.Key},{r.Nodes},{r.Depth},{sw.Elapsed.TotalMilliseconds:F2},{r.Action},{r.Stop},{r.DriverKind},{r.FallbackReason}");
+ }
+ }
+ return;
+}

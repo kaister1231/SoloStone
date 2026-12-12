@@ -1,0 +1,101 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>站位实验室 · 离线练习</title>
+<style>
+*{box-sizing:border-box}body{background:#101922;color:#eaf3f2;font:15px/1.6 "Microsoft YaHei",sans-serif;margin:0 auto;max-width:1140px;padding:28px}h1,h2,p{margin:0}h1{font-size:30px}h2{font-size:17px}small,p,summary{color:#b2c4ce}section{padding:18px;background:#192734;border:1px solid #324655;border-radius:14px;margin:15px 0}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.end{margin-left:auto}button,input,select{color:inherit;font:inherit;background:#263d50;border:1px solid #486174;border-radius:8px;padding:6px 11px}button{cursor:pointer}button:hover{border-color:#74dec1}button:disabled{opacity:.4;cursor:default}.primary{background:#6ce1c1;color:#092d29;border:none;font-weight:bold;padding:10px 20px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:12px}.unit{padding:9px;background:#111e29;border-radius:10px;border-top:3px solid #70d6bb}#op .unit{border-color:#ecab78}.unit button{padding:0 7px}.stats{display:flex;gap:5px;margin:10px 0}.stats input{width:100%;padding:4px;font-weight:bold;font-size:17px;min-width:0}.stats input:first-child{color:#ffcb82}.stats input:last-child{color:#fa989b}label{white-space:nowrap;font-size:13px}input[type=checkbox]{accent-color:#70d6bb;vertical-align:middle}strong{font-size:23px;color:#79e3c4}#bar{height:10px;border-radius:7px;margin:10px 0}#trace{white-space:pre-wrap;font:14px/1.75 monospace;max-height:350px;overflow:auto}summary{cursor:pointer}#advice{color:#ffcd90}#seed{width:110px}button:focus-visible{outline:2px solid #ffc77d}
+</style>
+<header class=row><div><small>SOLO LAB　/　01　　离线练习</small><h1>战棋站位实验室</h1></div><button class=end onclick="reset()">恢复示例</button></header>
+<p>左侧数字为攻击力，右侧为生命值。先保存基准，再移动己方单位，比较两种站位。</p>
+<section><div class=row><h2>对方阵容</h2><button class=end onclick="add(1)">＋ 添加</button></div><div id=op class=grid></div></section>
+<section><div class=row><h2>己方阵容</h2><button class=end onclick="add(0)">＋ 添加</button></div><div id=own class=grid></div></section>
+<div class=row><label>模拟次数 <select id=count><option>1000</option><option selected>5000</option><option>20000</option></select></label><label>随机种子 <input id=seed type=number value=721 min=0 max=999999></label><button onclick="saveBase()">保存基准</button><button id=restore onclick="restoreBase()" disabled>还原基准</button><button class="primary end" onclick="run()">模拟战斗</button></div>
+<section aria-live=polite><div id=result></div><div id=bar></div><p id=base></p><div id=advice></div><details><summary>查看首局战斗记录</summary><div id=trace></div></details></section>
+<p>简化规则 · 每方最多 7 个单位。人数多的一方先手，同数随机；双方交替从左至右循环攻击，优先随机攻击嘲讽，双方同时造成伤害，圣盾抵消一次正伤害。攻击力为 0 的单位跳过。双方都不能攻击时平局。</p>
+<p>仅练习白板、嘲讽和圣盾。未模拟商店、种族、英雄技能、亡语、召唤或其他卡牌效果。结果是简化模型的抽样估计。数据仅留在当前页面，刷新后重置。</p>
+<script>
+"use strict";
+function fight(teams,seed,trace){
+ let state=seed>>>0;
+ function random(){
+  state=(state+0x6D2B79F5)>>>0;
+  let v=state;v=Math.imul(v^v>>>15,v|1);v^=v+Math.imul(v^v>>>7,v|61);
+  return ((v^v>>>14)>>>0)/4294967296;
+ }
+ let t=teams.map(a=>a.map(u=>({...u}))),next=[0,0],alive=t.map(a=>a.length);
+ let s=alive[0]===alive[1]?Number(random()<.5):Number(alive[1]>alive[0]);
+ function hit(u,d){
+  if(!d)return '';
+  if(u.shield){u.shield=false;return '破盾'}
+  u.hp-=d;return u.hp<=0?'阵亡':'剩'+u.hp+'血';
+ }
+ let idle=0;
+ while(alive[0]&&alive[1]&&idle<2){
+  let a=t[s],b=t[1-s],i=-1;
+  for(let k=0;k<a.length;k++){
+   let j=(next[s]+k)%a.length;
+   if(a[j].hp>0&&a[j].atk>0){i=j;break}
+  }
+  if(i<0){idle++;s=1-s;continue}
+  idle=0;next[s]=(i+1)%a.length;
+  let targets=[],guard=[];
+  for(let j=0;j<b.length;j++)if(b[j].hp>0)(b[j].taunt?guard:targets).push(j);
+  if(guard.length)targets=guard;
+  let j=targets[Math.floor(random()*targets.length)],u=a[i],v=b[j];
+  let x=hit(u,v.atk),y=hit(v,u.atk);
+  if(u.hp<=0)alive[s]--;if(v.hp<=0)alive[1-s]--;
+  if(trace)trace.push((s?'对方':'己方')+(i+1)+'号 → '+(s?'己方':'对方')+(j+1)+'号　进攻方'+(x||'无伤')+'，防守方'+y);
+  s=1-s;
+ }
+ return alive[0]&&alive[1]?0:Math.sign(alive[0]-alive[1]);
+}
+function simulate(t,n,seed){
+ let wins=0,ties=0;
+ for(let i=0;i<n;i++){let r=fight(t,seed+i);wins+=r===1;ties+=r===0}
+ return [wins,ties,n-wins-ties].map(x=>100*x/n);
+}
+const el=id=>document.getElementById(id);
+let teams,baseline;
+function unit(atk,hp,taunt=false,shield=false){return {atk,hp,taunt,shield}}
+function reset(){
+ teams=[[unit(2,3),unit(12,5),unit(5,6,true),unit(7,4,false,true)],[unit(10,5),unit(4,8,true,true),unit(6,6),unit(3,5)]];
+ baseline=null;draw();run();
+}
+function dirty(){
+ for(let id of ['result','trace','base','advice'])el(id).textContent='';
+ el('bar').style.background='none';el('result').textContent='已修改，请重新模拟。';
+}
+function add(s){if(teams[s].length<7){teams[s].push(unit(3,3));draw()}}
+function move(s,i,d){let a=teams[s];if(!d)a.splice(i,1);else [a[i],a[i+d]]=[a[i+d],a[i]];draw()}
+function draw(){
+ dirty();el('restore').disabled=!baseline;
+ teams.forEach((a,s)=>{
+ let g=el(s?'op':'own');g.innerHTML='';g.parentNode.querySelector('button').disabled=a.length>=7;
+ a.forEach((u,i)=>{
+ let box=document.createElement('div');box.className='unit';
+ box.innerHTML='<div class=row><small>#'+(i+1)+'</small><button class=end title="左移">‹</button><button title="右移">›</button><button title="移除">×</button></div><div class=stats><input aria-label="攻击力" type=number min=0 max=999><input aria-label="生命值" type=number min=1 max=999></div><label><input type=checkbox>嘲讽</label> <label><input type=checkbox>圣盾</label>';
+ box.querySelectorAll('button').forEach((b,k)=>{b.disabled=[i===0,i===a.length-1,a.length===1][k];b.onclick=()=>move(s,i,[-1,1,0][k])});
+ box.querySelectorAll('input').forEach((b,k)=>{
+ let key=['atk','hp','taunt','shield'][k];
+ if(k<2)b.value=u[key];else b.checked=u[key];
+ b.oninput=()=>{u[key]=k<2?Math.min(999,Math.max(+b.min,Math.trunc(+b.value))):b.checked;dirty()};
+ b.onchange=()=>{if(k<2)b.value=u[key]};
+ });
+ g.append(box);
+ });
+ });
+}
+function saveBase(){baseline=structuredClone(teams);el('restore').disabled=false;run()}
+function restoreBase(){teams=structuredClone(baseline);draw();run()}
+function run(){
+ let n=+el('count').value,seed=+el('seed').value>>>0;
+ let [w,d,l]=simulate(teams,n,seed);
+ el('result').innerHTML='<strong>胜 '+w.toFixed(2)+'%</strong>　　 平 '+d.toFixed(2)+'%　　 负 '+l.toFixed(2)+'%';
+ el('bar').style.background='linear-gradient(to right,#70d6bb '+w+'%,#8999a8 '+w+'% '+(w+d)+'%,#ecab78 '+(w+d)+'%)';
+ el('base').textContent='';el('advice').textContent='';
+ if(baseline){
+ let b=simulate(baseline,n,seed)[0];
+ el('base').textContent='基准胜率 '+b.toFixed(2)+'%　当前变化 '+(w>=b?'+':'')+(w-b).toFixed(2)+' 个百分点';
+ if(JSON.stringify(teams[1])!==JSON.stringify(baseline[1]))el('advice').textContent='对方阵容也变了，差值包含对手变化。';
+ }
+ let trace=[];let r=fight(teams,seed,trace);trace.push(['负','平','胜'][r+1]);el('trace').textContent=trace.join('\n');
+}
+el('count').onchange=dirty;el('seed').oninput=dirty;reset();
+</script></html>
