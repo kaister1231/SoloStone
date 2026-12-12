@@ -1,0 +1,6 @@
+Implemented aberration_forced=false timewarp=false: 5 games, 4457 actions, 5 finished, 0 panics, 0 problems, 0.5s
+Implemented aberration_forced=true timewarp=false: 5 games, 4195 actions, 5 finished, 0 panics, 0 problems, 0.4s
+Implemented aberration_forced=false timewarp=true: 5 games, 4687 actions, 5 finished, 0 panics, 0 problems, 0.5s
+AllVanilla aberration_forced=false timewarp=false: 5 games, 4457 actions, 5 finished, 0 panics, 0 problems, 0.4s
+AllVanilla aberration_forced=true timewarp=false: 5 games, 4195 actions, 5 finished, 0 panics, 0 problems, 0.4s
+AllVanilla aberration_forced=false timewarp=true: 5 games, 4687 actions, 5 finished, 0 panics, 0 problems, 0.5s
