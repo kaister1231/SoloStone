@@ -1,0 +1,67 @@
+// Local players own preferences and results. Cards, health, abilities and
+// RNG belong to the match instance and never get deserialized into another one.
+public sealed partial class LocalLobby {
+    sealed class Profile {
+        public string name;
+        public int coins=100;
+        public int games,top4,wins,places,last;
+        public int board,guide,finisher;
+        public readonly Dictionary<string,int> skins=new Dictionary<string,int>();
+        public string Summary(){
+            return games==0?"暂无战绩":games+" 局　前四 "+top4+"　第一 "+wins+"　均名 "+((double)places/games).ToString("0.0");
+        }
+    }
+    sealed class PlayerBook {
+        public readonly List<Profile> list=new List<Profile>();
+        public string lastGame="";
+        public PlayerBook(){
+            foreach(string name in new[]{"本地玩家","风铃","橡木桶","麦芽糖","白砾","初雪","热可可","远帆"})
+                list.Add(new Profile{name=name});
+        }
+        public static string Clean(string name){
+            string s=new string(name.Where(c=>!char.IsControl(c) && !char.IsSurrogate(c) && "<>|".IndexOf(c)<0).Take(12).ToArray()).Trim();
+            return s.Length==0?"本地玩家":s;
+        }
+        public bool Record(string key,int[] result){
+            if(string.IsNullOrEmpty(key) || lastGame==key || result.Length!=8 ||
+                !result.OrderBy(n=>n).SequenceEqual(Enumerable.Range(1,8)))return false;
+            for(int i=0;i<8;i++){
+                Profile p=list[i];
+                p.games++;p.places+=result[i];p.last=result[i];
+                if(p.last<=4)p.top4++;
+                if(p.last==1)p.wins++;
+            }
+            lastGame=key;return true;
+        }
+        public static PlayerBook Read(string path){
+            var book=new PlayerBook();
+            if(!File.Exists(path))return book;
+            var lines=File.ReadAllLines(path,System.Text.Encoding.UTF8);
+            if(lines.Length<9 || !lines[0].StartsWith("TABLE1|"))throw new InvalidDataException("Unknown local profile version");
+            book.lastGame=lines[0].Substring(7);
+            for(int i=0;i<8;i++){
+                var row=lines[i+1].Split('|');
+                if(row.Length!=9 && row.Length!=10)throw new InvalidDataException("Incomplete player record");
+                var p=book.list[i];
+                p.name=Clean(row[0]);p.games=int.Parse(row[1]);p.top4=int.Parse(row[2]);p.wins=int.Parse(row[3]);
+                p.places=int.Parse(row[4]);p.last=int.Parse(row[5]);p.board=int.Parse(row[6]);p.guide=int.Parse(row[7]);p.finisher=int.Parse(row[8]);
+                if(row.Length==10)p.coins=Math.Max(0,int.Parse(row[9]));
+            }
+            foreach(string line in lines.Skip(9)){
+                var row=line.Split('|');book.list[int.Parse(row[0])].skins[row[1]]=int.Parse(row[2]);
+            }
+            return book;
+        }
+        public void Write(string path){
+            var rows=new List<string>{"TABLE1|"+lastGame};
+            foreach(var p in list)rows.Add(string.Join("|",new[]{Clean(p.name),p.games.ToString(),p.top4.ToString(),
+                p.wins.ToString(),p.places.ToString(),p.last.ToString(),p.board.ToString(),p.guide.ToString(),p.finisher.ToString(),p.coins.ToString()}));
+            for(int i=0;i<8;i++)foreach(var kv in list[i].skins)rows.Add(i+"|"+kv.Key+"|"+kv.Value);
+            string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{
+                File.WriteAllLines(tmp,rows.ToArray(),new System.Text.UTF8Encoding(false));
+                if(File.Exists(path))File.Replace(tmp,path,path+".bak");else File.Move(tmp,path);
+            }finally{if(File.Exists(tmp))File.Delete(tmp);}
+        }
+    }
+}

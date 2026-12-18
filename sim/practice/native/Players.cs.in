@@ -1,0 +1,305 @@
+public sealed partial class LocalLobby {
+    PlayerBook book;
+    string BookPath{get{return Path.Combine(Path.GetDirectoryName(EnginePath),"local_players.v1.txt");}}
+    bool profileError,practiceMatch,resultsDone,wardrobe;
+    string resultKey;
+    void LoadBook(){
+        if(book!=null)return;
+        try{book=PlayerBook.Read(BookPath);}
+        catch(Exception e){profileError=true;book=new PlayerBook();Logger.LogWarning("Profiles read only "+e.GetType().Name);}
+    }
+    void SaveBook(){
+        if(profileError)return;
+        try{book.Write(BookPath);}
+        catch(Exception e){profileError=true;Logger.LogWarning("Profile save failed "+e.GetType().Name);}
+    }
+    static string Plain(string text){
+        return System.Text.RegularExpressions.Regex.Replace(text??"","<[^>]*>","").Replace("\n"," ").Trim();
+    }
+    string HeroName(string id){
+        var d=DefLoader.Get().GetEntityDef(id);
+        return d==null?id:d.GetName();
+    }
+    void FinishMatch(){
+        if(resultsDone || !Done || opening || fighting || closing || leaving)return;
+        var state=GameState.Get();
+        if(state==null || state.GetGameEntity()==null || state.GetGameEntity().GetTag(GAME_TAG.TURN)!=M(1))return;
+        if(DialogManager.Get()==null || DialogManager.Get().ShowingDialog())return;
+        LoadBook();
+        var places=Rows("Z").OrderBy(x=>int.Parse(x[1])).Select(x=>int.Parse(x[2])).ToArray();
+        if(places.Length!=8 || places[0]==0)return;
+        resultsDone=true;
+        bool counted=!practiceMatch && book.Record(resultKey,places);
+        if(counted)SaveBook();
+        string top=string.Join("\n",Enumerable.Range(0,8).OrderBy(i=>places[i]).Take(3).Select(i=>
+            "第 "+places[i]+" 名　"+book.list[i].name+"　"+HeroName(Rows("R")[i][5])).ToArray());
+        string stats=practiceMatch?"测试对局不计战绩":(!counted || profileError?"这局未存入档案":book.list[0].Summary());
+        DialogManager.Get().ShowUniquePopup(new AlertPopup.PopupInfo{
+            m_id="LOCAL_BACON_RESULT",m_headerText=book.list[0].name+"　获得第 "+places[0]+" 名",
+            m_text=top+"\n\n"+stats,m_showAlertIcon=false,m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,
+            m_cancelText="返回战棋大厅",m_keyboardEscIsCancel=true,m_responseCallback=(r,data)=>{leaving=true;}});
+    }
+
+    sealed class Look {
+        public int id;
+        public string name,hero,card;
+    }
+    readonly List<Look>[] styles={new List<Look>(),new List<Look>(),new List<Look>(),new List<Look>()};
+    bool listed;
+    // Local match appearance is a property of the simulated seat. Use only
+    // definitions exposed in this offline installation. No collection writes,
+    // account requests, asset extraction or changes to ownership queries.
+    void Catalogue(){
+        if(listed || !Offline())return;
+        LoadBook();
+        foreach(var tab in styles)tab.Clear();
+        int missing=0;
+        try{
+            foreach(var r in GameDbf.BattlegroundsBoardSkin.GetRecords()){
+                if(r==null || r.ID<=0)continue;
+                try{styles[0].Add(new Look{id=r.ID,name=r.CollectionName.GetString()});}catch{missing++;}
+            }
+            foreach(var r in GameDbf.BattlegroundsFinisher.GetRecords()){
+                if(r==null || !r.Enabled || r.ID<=0)continue;
+                try{styles[1].Add(new Look{id=r.ID,name=r.CollectionName.GetString()});}catch{missing++;}
+            }
+            foreach(var r in GameDbf.BattlegroundsGuideSkin.GetRecords()){
+                if(r==null || !r.Enabled || r.SkinCardId<=0)continue;
+                try{
+                    var card=DefLoader.Get().GetEntityDef(r.SkinCardId,false);
+                    if(card==null || string.IsNullOrEmpty(card.GetCardId())){missing++;continue;}
+                    styles[2].Add(new Look{id=r.SkinCardId,name=card.GetName(),card=card.GetCardId()});
+                }catch{missing++;}
+            }
+            foreach(var r in GameDbf.BattlegroundsHeroSkin.GetRecords()){
+                if(r==null || !r.Enabled || r.SkinCardId<=0 || r.BaseCardId<=0)continue;
+                try{
+                    var card=DefLoader.Get().GetEntityDef(r.SkinCardId,false);
+                    var basis=DefLoader.Get().GetEntityDef(r.BaseCardId,false);
+                    if(card==null || basis==null || string.IsNullOrEmpty(basis.GetCardId()) || string.IsNullOrEmpty(card.GetCardId())){missing++;continue;}
+                    styles[3].Add(new Look{id=r.SkinCardId,hero=basis.GetCardId(),card=card.GetCardId(),
+                        name=basis.GetName()+" · "+card.GetName()});
+                }catch{missing++;}
+            }
+            listed=styles.All(a=>a.Count>0);
+        }catch(Exception e){Logger.LogWarning("Cosmetic catalogue "+e.GetType().Name+" "+e.StackTrace);}
+        foreach(var group in styles)group.Sort((a,b)=>string.Compare(a.name,b.name));
+        Logger.LogInfo("Local cosmetics board finisher guide hero "+string.Join(" ",styles.Select(g=>g.Count.ToString()).ToArray())+" missing="+missing);
+    }
+    static Look ResolveLook(IEnumerable<Look> list,int value,System.Random rng){
+        if(value<0)return null;
+        if(value>0)return list.FirstOrDefault(x=>x.id==value);
+        var choices=list.Where(x=>x.id!=1 && !string.IsNullOrEmpty(x.name)).ToArray();
+        return choices.Length==0?null:choices[rng.Next(choices.Length)];
+    }
+    static void LocalTavernBoard(ref int __0){
+        if(host==null || !host.sessionOpen || host.boardSkin<=0 || !Offline())return;
+        host.Trace("Tavern board preference "+__0+" -> "+host.boardSkin);
+        __0=host.boardSkin;
+    }
+    void Dress(){
+        LoadBook();Catalogue();
+        // Never advance the simulation RNG or write a random draw as a preference.
+        var rng=new System.Random(unchecked((int)seed ^ 0x186A7));
+        var pref=book.list[0];
+        selectedSkins.Clear();opponentSkins.Clear();enemyFinishers.Clear();
+        var board=ResolveLook(styles[0],pref.board,rng);
+        var fx=ResolveLook(styles[1],pref.finisher,rng);
+        var guide=ResolveLook(styles[2],pref.guide,rng);
+        boardSkin=board==null?1:board.id;
+        finisher=fx==null?1:fx.id;
+        guideSkin=guide==null?0:guide.id;
+        bartender=guide==null?"TB_BaconShopBob":guide.card;
+        // Draw all base hero variants once. A rerolled candidate must keep
+        // its skin through selection even if it wasn't in the initial four.
+        foreach(var group in styles[3].GroupBy(v=>v.hero)){
+            int value;if(!pref.skins.TryGetValue(group.Key,out value))pref.skins.TryGetValue("*",out value);
+            var chosen=ResolveLook(group,value,rng);
+            if(chosen!=null)selectedSkins[group.Key]=chosen.card;
+        }
+        foreach(var row in Rows("R").Where(x=>x[1]!="0" && x[5]!="")){
+            var who=book.list[int.Parse(row[1])];int value;
+            if(!who.skins.TryGetValue(row[5],out value))who.skins.TryGetValue("*",out value);
+            var skin=ResolveLook(styles[3].Where(v=>v.hero==row[5]),value,rng);
+            if(skin!=null)opponentSkins[row[5]]=skin.card;
+            var end=ResolveLook(styles[1],who.finisher,rng);
+            enemyFinishers[row[5]]=end==null?1:end.id;
+        }
+        FindGiftButton();
+        try{AuditAbilities();}catch(Exception e){Trace("Activation audit unavailable "+e.GetType().Name);}
+        Trace("Local appearance board="+boardSkin+" guide="+bartender+" strike="+finisher+" heroes="+selectedSkins.Count+
+            " opponents="+opponentSkins.Count+" gift="+giftCard+" slot="+giftSlot);
+    }
+    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true,CharSet=CharSet.Ansi)]
+    static extern int lobby_activation_cost(string id);
+    bool checkedAbilities;
+    void AuditAbilities(){
+        if(checkedAbilities || !observeInput)return;
+        checkedAbilities=true;
+        int checkedCount=0,mismatch=0;
+        var pattern=new System.Text.RegularExpressions.Regex(@"(?:发动|Activate)\s*[（(]\s*([0-9]+)");
+        foreach(var pair in DefLoader.Get().GetAllEntityDefs()){
+            var def=pair.Value;
+            if(def==null || !pair.Key.StartsWith("BG",StringComparison.Ordinal) || def.GetTag(GAME_TAG.CARDTYPE)!=4)continue;
+            var match=pattern.Match(Plain(def.GetCardTextInHand()));
+            if(!match.Success)continue;
+            int cost=lobby_activation_cost(pair.Key);
+            if(cost==-2)continue;
+            checkedCount++;
+            Trace("Activation definition "+pair.Key+" display="+match.Groups[1].Value+" rule="+cost);
+            if(cost!=int.Parse(match.Groups[1].Value)){
+                mismatch++;
+                Trace("Activation mismatch "+pair.Key+" display="+match.Groups[1].Value+" rule="+cost);
+            }
+        }
+        Trace("Activation audit checked="+checkedCount+" mismatches="+mismatch);
+    }
+    void FindGiftButton(){
+        if(!string.IsNullOrEmpty(giftCard))return;
+        foreach(var pair in DefLoader.Get().GetAllEntityDefs()){
+            var d=pair.Value;
+            if(d==null || !pair.Key.StartsWith("BG36_",StringComparison.OrdinalIgnoreCase))continue;
+            if(d.GetTag(GAME_TAG.CARDTYPE)!=(int)TAG_CARDTYPE.GAME_MODE_BUTTON && d.GetTag(GAME_TAG.GAME_MODE_BUTTON_TYPE)!=2)continue;
+            Trace("Season button "+pair.Key+" type="+d.GetTag(GAME_TAG.GAME_MODE_BUTTON_TYPE)+" slot="+d.GetTag(GAME_TAG.GAME_MODE_BUTTON_SLOT));
+            if(d.GetTag(GAME_TAG.GAME_MODE_BUTTON_TYPE)==2 || Plain(d.GetName()).Contains("黑暗之赐")){
+                giftCard=pair.Key;
+                Trace("Gift template "+CardTextBuilder.GetRawCardTextInHand(giftCard)+" sample="+d.GetCardTextInHand());
+                int slot=d.GetTag(GAME_TAG.GAME_MODE_BUTTON_SLOT);
+                if(slot>3)giftSlot=slot;
+            }
+        }
+    }
+    int tabIndex,page,profileSeat;
+    string filter="";
+
+    GUIStyle titleStyle,lineStyle,keyStyle,fieldStyle;
+    static bool LocalCollection(){
+        if(!Offline())return true;
+        if(host!=null && requested && !host.sessionOpen)host.ToggleBook();
+        return false;
+    }
+    void ToggleBook(){
+        if(wardrobe){wardrobe=false;foreach(var p in book.list)p.name=PlayerBook.Clean(p.name);SaveBook();return;}
+        if(DialogManager.Get()!=null && DialogManager.Get().ShowingDialog())return;
+        LoadBook();Catalogue();wardrobe=true;
+    }
+    static void Panel(float x,float y,float w,float h){
+        var old=GUI.color;
+        GUI.color=new Color(.87f,.66f,.32f,1);GUI.DrawTexture(new Rect(x,y,w,h),Texture2D.whiteTexture);
+        GUI.color=new Color(.105f,.073f,.126f,.99f);GUI.DrawTexture(new Rect(x+2,y+2,w-4,h-4),Texture2D.whiteTexture);
+        GUI.color=old;
+    }
+    bool Key(float x,float y,float w,string text,bool active=false){
+        var old=GUI.backgroundColor;
+        GUI.backgroundColor=active?new Color(.93f,.59f,.17f):new Color(.43f,.34f,.54f);
+        bool clicked=GUI.Button(new Rect(x,y,w,39),text,keyStyle);
+        GUI.backgroundColor=old;return clicked;
+    }
+    void TextAt(float x,float y,float w,string text,bool heading=false){
+        GUI.Label(new Rect(x,y,w,42),text,heading?titleStyle:lineStyle);
+    }
+    void DrawPlayerUI(){
+        if(!enabledHere || !requested || !Offline() || leaving || SceneMgr.Get()==null || SceneMgr.Get().IsTransitionNowOrPending())return;
+        if(!sessionOpen && (SceneMgr.Get().GetMode()!=SceneMgr.Mode.BACON || began>=0 || DialogManager.Get()==null || DialogManager.Get().ShowingDialog()))return;
+        if(sessionOpen && (!sent || applying || meta==null || Done || fighting || closing))return;
+        if(sessionOpen && drafting){
+            if(HasWallet || book==null || GameState.Get()==null || GameState.Get().GetEntity(HeroFirst)==null)return;
+        }else if(sessionOpen && opening)return;
+        if(lineStyle==null){
+            titleStyle=new GUIStyle(GUI.skin.label){fontSize=23,alignment=TextAnchor.MiddleLeft};
+            titleStyle.normal.textColor=new Color(1f,.83f,.51f);
+            lineStyle=new GUIStyle(titleStyle){fontSize=17};lineStyle.normal.textColor=Color.white;
+            keyStyle=new GUIStyle(GUI.skin.button){fontSize=17};
+            fieldStyle=new GUIStyle(GUI.skin.textField){fontSize=18,alignment=TextAnchor.MiddleLeft};
+        }
+        Matrix4x4 old=GUI.matrix;
+        float scale=Math.Min(Screen.width/1600f,Screen.height/900f);
+        GUI.matrix=Matrix4x4.TRS(new Vector3((Screen.width-1600f*scale)/2,(Screen.height-900f*scale)/2,0),Quaternion.identity,Vector3.one*scale);
+        try{
+            if(sessionOpen && drafting){
+                // A stripped offline bar can omit its currency widget entirely.
+                Panel(1383,853,127,40);
+                TextAt(1393,852,115,profileError?"档案只读":"战棋代币  "+book.list[0].coins);
+                return;
+            }
+            if(sessionOpen){SeasonUI();return;}
+            LoadBook();
+            if(!wardrobe){
+                if(Key(638,825,324,book.list[0].name+"　·　档案与外观  F7"))ToggleBook();
+                return;
+            }
+            Panel(330,105,940,680);
+            TextAt(369,128,675,"酒馆档案　·　仅用于本地对局",true);
+            if(Key(1080,128,150,"保存并返回")){ToggleBook();return;}
+            var pref=book.list[profileSeat];
+            TextAt(369,185,80,"昵称");
+            pref.name=GUI.TextArea(new Rect(430,185,205,40),pref.name,fieldStyle);
+            if(pref.name.Length>12)pref.name=pref.name.Substring(0,12);
+            TextAt(655,184,562,profileError?"本地档案只读":pref.Summary()+(profileSeat==0?"　战棋代币 "+pref.coins:""));
+            string[] tabs={"棋盘","打击特效","调酒师","英雄皮肤","玩家战绩"};
+            if(profileSeat>0 && tabIndex<3)tabIndex=3;
+            for(int i=0;i<5;i++){
+                GUI.enabled=profileSeat==0 || i>=3;
+                if(Key(370+173*i,249,166,tabs[i],i==tabIndex)){tabIndex=i;page=0;filter="";}
+            }
+            GUI.enabled=true;
+            if(tabIndex==4){
+                for(int i=0;i<8;i++){
+                    var p=book.list[i];
+                    if(Key(370,307+51*i,225,(i==0?"本人　":"电脑　")+p.name,i==profileSeat)){profileSeat=i;page=0;}
+                    TextAt(620,307+51*i,596,p.Summary()+(p.last>0?"　上局第 "+p.last+" 名":""));
+                }
+                TextAt(370,721,855,"点选玩家可编辑昵称和偏好。每局重新选择英雄。");return;
+            }
+            var set=styles[tabIndex];
+            TextAt(370,302,470,"本地预览 "+set.Count+" 项　　按名称查找");
+            filter=GUI.TextArea(new Rect(713,304,238,37),filter,fieldStyle);
+            int mode=tabIndex==0?pref.board:tabIndex==1?pref.finisher:tabIndex==2?pref.guide:
+                pref.skins.Count==0?0:pref.skins.ContainsKey("*") && pref.skins.Count==1?-1:1;
+            bool rotate=Key(962,302,132,"每局随机",mode==0);
+            if(rotate || Key(1100,302,120,"原始外观",mode<0)){
+                int value=rotate?0:-1;
+                if(tabIndex==0)pref.board=value;else if(tabIndex==1)pref.finisher=value;else if(tabIndex==2)pref.guide=value;
+                else{pref.skins.Clear();if(!rotate)pref.skins["*"]=-1;}
+            }
+            var items=set.Where(a=>(a.name??"").IndexOf(filter,StringComparison.OrdinalIgnoreCase)>=0).ToList();
+            int pages=Math.Max(1,(items.Count+11)/12);page=Math.Min(page,pages-1);
+            for(int i=0;i<12 && page*12+i<items.Count;i++){
+                Look v=items[page*12+i];int skin;
+                bool marked=tabIndex==0?v.id==pref.board:tabIndex==1?v.id==pref.finisher:tabIndex==2?v.id==pref.guide:
+                    pref.skins.TryGetValue(v.hero,out skin) && skin==v.id;
+                GUI.enabled=true;
+                if(Key(370+(i%2)*435,360+(i/2)*55,421,(marked?"已选　":"")+(v.name??v.id.ToString()),marked)){
+                    if(tabIndex==0)pref.board=v.id;else if(tabIndex==1)pref.finisher=v.id;else if(tabIndex==2)pref.guide=v.id;
+                    else pref.skins[v.hero]=v.id;
+                }
+                GUI.enabled=true;
+            }
+            if(page>0 && Key(370,711,140,"上一页"))page--;
+            TextAt(735,710,270,(page+1)+"  /  "+pages);
+            if(page+1<pages && Key(1080,711,143,"下一页"))page++;
+        }finally{GUI.enabled=true;GUI.matrix=old;}
+    }
+    bool CanAct(){
+        var game=GameState.Get();
+        return game!=null && !game.IsResponsePacketBlocked() && game.IsInMainOptionMode() &&
+            !game.IsInTargetMode() && InputManager.Get()!=null && InputManager.Get().GetHeldCard()==null;
+    }
+    void SeasonUI(){
+        var y=Rows("Y").FirstOrDefault();if(y==null || book==null)return;
+        if(Pending)return;
+        int foe=int.Parse(Rows("R")[0][9]);
+        string next=foe>0 && foe<=8?book.list[foe-1].name:"幽灵";
+        if(Input.GetKey(KeyCode.Tab)){
+            Panel(450,172,700,541);TextAt(485,193,616,"第 "+M(1)+" 回合　下一战 · "+next,true);
+            int pos=0;
+            foreach(var r in Rows("R").OrderByDescending(a=>int.Parse(a[2]))){
+                int idx=int.Parse(r[1]);
+                TextAt(488,247+pos*48,630,book.list[idx].name+"　"+HeroName(r[5])+"　　 "+r[3]+" 星　"+
+                    (r[4]=="0"?"生命 "+r[6]+"　护甲 "+r[7]:"第 "+r[4]+" 名"));
+                pos++;
+            }
+            TextAt(488,647,630,"时空扭曲酒馆　第 "+y[4]+"、"+y[5]+" 回合");
+        }
+    }
+}

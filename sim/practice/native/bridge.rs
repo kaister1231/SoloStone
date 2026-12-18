@@ -1,16 +1,49 @@
 use std::{cell::RefCell,fmt::Write};
-use taverngym::{Action,Game,RulesConfig,bot,cards::{db,CardId},state::{Item,Pending,Minion}};
+use taverngym::{Action,Game,RulesConfig,bot,cards::{db,CardId},state::{Item,Pending,Minion,Continuation}};
 include!("policy.inc");
 
 thread_local! {
+    static RESERVES: std::cell::Cell<[Option<CardId>;2]> = const {std::cell::Cell::new([None;2])};
     static TABLE: RefCell<Option<Game>> = const { RefCell::new(None) };
+    static LEDGER: RefCell<String> = const { RefCell::new(String::new()) };
     static LOBBY: RefCell<Option<Game>> = const { RefCell::new(None) };
+    static LAST_END: RefCell<String> = const { RefCell::new(String::new()) };
+    static FEEDS: RefCell<String> = const { RefCell::new(String::new()) };
+    static END_STEPS: RefCell<String> = const { RefCell::new(String::new()) };
+    static REPLAY: RefCell<String> = const { RefCell::new(String::new()) };
 }
+// Keep a decision trace without changing the AI policy.
 fn ai(g:&mut Game,p:usize)->Action {
     let base=bot::choose_action(g,p);
     intervene(g,p,base,47)
 }
-fn advance(g:&mut Game)->Option<()> {
+fn label(id:CardId)->String {card(id).split('|').nth(1).unwrap_or("").to_owned()}
+fn lineup(g:&Game,p:usize)->String{
+    g.players[p].board.iter().map(|m|format!("{} {}/{}",label(m.card),m.atk,m.hp)).collect::<Vec<_>>().join("、")
+}
+fn explain(g:&Game,p:usize,a:Action)->String{
+    use Action::*;
+    let pl=&g.players[p];
+    match a{
+        Buy(i)=>format!("买入 {}",label(pl.shop[i].item.card())),
+        Sell(i)=>format!("卖出 {}",label(pl.board[i].card)),
+        Play{hand,pos}=>format!("打出 {} · 第{}格",label(pl.hand[hand].item.card()),pos+1),
+        Magnetize{hand,board}=>format!("磁力 {} → {}",label(pl.hand[hand].item.card()),label(pl.board[board].card)),
+        Move{from,to}=>format!("移动 {} → 第{}格",label(pl.board[from].card),to+1),
+        Activate(i)=>format!("发动 {}",label(pl.board[i].card)),
+        HeroPower(i)=>format!("技能 {}",label(pl.powers[i].card)),
+        Choose(i)=>match pl.pending.last(){
+            Some(Pending::HeroSelect{options})=>format!("选将 {}",label(options[i])),
+            Some(Pending::Discover{options,..})=>format!("发现 {}",label(options[i].card())),
+            Some(Pending::Timewarp{options,..})=>options.get(i).map_or("离开时空酒馆".into(),|(it,c)|format!("时空酒馆 {} · {} 时币",label(it.card()),c)),
+            Some(Pending::Target{options,..})=>format!("目标 {}",pl.board.iter().find(|m|m.eid==options[i]).map_or_else(||format!("第{}个",i+1),|m|label(m.card))),
+            _=>format!("选择第{}项",i+1)
+        },
+        DarkGift=>"黑暗之赐".into(),Upgrade=>"升级酒馆".into(),Refresh=>"刷新".into(),
+        Freeze=>"冻结或解冻".into(),Cancel=>"取消".into(),EndTurn=>"结束招募".into()
+    }
+}
+fn advance(g:&mut Game,ledger:&mut String)->Option<()> {
     for _ in 0..24000 {
         if g.stopped_reason.is_some() || g.truncated_combats>0 || g.turn_limit_end {return None}
         if g.is_over() || !g.players[0].alive {return Some(())}
@@ -19,7 +52,20 @@ fn advance(g:&mut Game)->Option<()> {
             return Some(())
         }
         let p=(1..8).find(|&p|g.needs_action(p))?;
-        if !g.auto_claim_buddy(p) {let a=ai(g,p);g.apply(p,a).ok()?;}
+        let before=&g.players[p];
+        let (t,tier,gold)=(g.turn,before.tier,before.gold);
+        let boarding=lineup(g,p);
+        let (id,desc,ending)=if g.auto_claim_buddy(p){(-1,"领取伙伴".to_string(),false)}else{
+            let a=ai(g,p);
+            if !g.legal_mask(p).get(a.encode()).copied().unwrap_or(false){return None}
+            let record=(a.encode() as i32,explain(g,p,a),matches!(a,Action::EndTurn));
+            g.apply(p,a).ok()?;
+            record
+        };
+        let after=&g.players[p];
+        let (endgold,endtier)=if g.turn!=t {(gold,tier)}else{(after.gold,after.tier)};
+        let final_board=if ending {boarding}else{lineup(g,p)};
+        writeln!(ledger,"{t}|{p}|{id}|{gold}|{endgold}|{tier}|{endtier}|{desc}|{final_board}").ok()?;
     }
     None
 }
@@ -48,13 +94,208 @@ fn describe(mut s:String)->Option<String> {
 }
 fn unit(m:&Minion)->String {format!("{}|{} / {}",card(m.card),m.atk,m.hp)}
 fn item(v:&Item)->String {v.as_minion().map(unit).unwrap_or_else(||format!("{}|法术",card(v.card())))}
+// Send current keywords rather than a list inferred from localized text.
+// The printed mechanics of enchantments (e.g. magnetized cards) also apply.
+fn keywords(s:&mut String,zone:char,i:usize,m:&Minion)->Option<()> {
+    use taverngym::types::{Kw,Mech};
+    let mut flags=std::collections::BTreeSet::new();
+    for name in Kw::NAMES {
+        if m.has(Kw::from_name(name)){
+            flags.insert(if name=="IMMUNE_ATTACKING" {"IMMUNE_WHILE_ATTACKING"}else{name});
+        }
+    }
+    for id in std::iter::once(m.card).chain(m.attached.iter().copied()){
+        let d=db().get(id);
+        for name in ["BATTLECRY","DEATHRATTLE","START_OF_COMBAT","END_OF_TURN_TRIGGER",
+                     "AVENGE","BACON_RALLY","CHOOSE_ONE","DISCOVER","AURA"]{
+            if d.mech.has(Mech::from_name(name)){flags.insert(name);}
+        }
+    }
+    if !m.gained_dr.is_empty(){flags.insert("DEATHRATTLE");}
+    if m.golden {flags.insert("PREMIUM");}
+    let state=flags.into_iter().collect::<Vec<_>>().join(",");
+    use taverngym::types::Races;
+    let races=if m.races==Races::ALL {"ALL".to_owned()} else {
+        Races::NAMES.iter().copied().filter(|name|m.is(Races::from_name(name))).collect::<Vec<_>>().join(",")
+    };
+    let d=db().get(m.card);
+    let upgrade=d.golden.map_or(0,|id|db().get(id).dbf);
+    let normal=d.normal.map_or(0,|id|db().get(id).dbf);
+    writeln!(s,"K|{zone}|{i}|{state}|{}|{races}|{upgrade}|{normal}",m.eid).ok()?;
+    Some(())
+}
+fn choice_face(parent:CardId,i:usize)->CardId {
+    let d=db().get(parent);
+    let base=match d.id.as_str() {
+        "BG31_893"=>"BG31_326",
+        other=>other,
+    };
+    // Boundless Potential lists the minion before the spell in the engine.
+    let first=(i==0) != (base=="BG31_890");
+    let suffix=if first {"t"}else{"t2"};
+    db().find(&format!("{base}{suffix}")).unwrap_or(parent)
+}
+// Per-instance text uses the engine's numeric hooks. Extra casts remain
+// independent effects, not a multiplication of the preview.
+fn unit_values(s:&mut String,c:&taverngym::engine::Ctx,zone:char,i:usize,m:&Minion)->Option<()> {
+    keywords(s,zone,i,m)?;
+    if let Some(f)=taverngym::script::script(m.card).and_then(|sc|sc.shown){
+        let values=f(c,&taverngym::script::Shown{side:0,card:m.card,golden:m.golden,minion:Some(m),data:0});
+        if !values.is_empty(){
+            write!(s,"N|{zone}|{i}").ok()?;
+            for v in values{write!(s,"|{v}").ok()?;}
+            s.push('\n');
+        }
+    }
+    Some(())
+}
+fn item_values(s:&mut String,c:&taverngym::engine::Ctx,zone:char,i:usize,it:&Item)->Option<()> {
+    use taverngym::script::{Shown,script};
+    let (card,data)=match it {Item::Minion(m)=>return unit_values(s,c,zone,i,m),Item::Spell{card,data}=>(*card,*data)};
+    if let Some(sc)=script(card){
+        if sc.choose_one {writeln!(s,"K|{zone}|{i}|CHOOSE_ONE|0").ok()?;}
+    }
+    let Some(shown)=script(card).and_then(|sc|sc.shown) else{return Some(())};
+    let sh=Shown{side:0,card,golden:db().get(card).normal.is_some(),minion:None,data};
+    let values=shown(c,&sh);
+    if values.is_empty(){return Some(())}
+    write!(s,"V|{zone}|{i}").ok()?;
+    for value in values {write!(s,"|{value}").ok()?;}
+    s.push('\n');
+    Some(())
+}
+fn live_numbers(s:&mut String,g:&Game)->Option<()> {
+    // The recruit context can perform housekeeping. Never run it on the
+    // authoritative state just to update a tooltip.
+    let mut tmp=g.clone();
+    tmp.cfg.record_log=false;
+    tmp.with_recruit(0,|c|{
+        let (ga,gh)=c.gem_stats(0);
+        let (sa,sh)=c.spell_extra(0);
+        // Player tags carry the extra only. A hand Gem carries the total.
+        let stats=&c.g.players[0].stats;
+        writeln!(s,"G|{}|{}|{sa}|{sh}|{}|{}",ga.saturating_sub(1),gh.saturating_sub(1),stats.elem_give_atk,stats.elem_give_hp).ok()?;
+        let p=&c.g.players[0];
+        for (i,h) in p.powers.iter().enumerate(){
+            if let Some(f)=taverngym::script::script(h.card).and_then(|sc|sc.shown){
+                let values=f(c,&taverngym::script::Shown{side:0,card:h.card,golden:false,minion:None,data:0});
+                if !values.is_empty(){
+                    write!(s,"V|P|{i}").ok()?;
+                    for value in values {write!(s,"|{value}").ok()?;}
+                    s.push('\n');
+                }
+            }
+        }
+        for (i,m) in c.boards[0].iter().enumerate(){unit_values(s,c,'B',i,m)?;}
+        for (i,v) in p.shop.iter().enumerate(){item_values(s,c,'S',i,&v.item)?;}
+        for (i,v) in p.hand.iter().enumerate(){
+            item_values(s,c,'H',i,&v.item)?;
+            if v.combined || v.temporary || v.locked>0 {
+                writeln!(s,"F|{i}|{}|{}|{}",v.combined as u8,v.temporary as u8,v.locked).ok()?;
+            }
+        }
+        // A hand spell can still be cancelled during a mode or target prompt.
+        // Neither the card nor its payment is committed until the last pick.
+        if let Some(Pending::Timewarp{chronum,..})=p.pending.last(){
+            writeln!(s,"ALT|{chronum}").ok()?;
+        }
+        if let Some(Pending::ChooseOne{cont:Continuation::HandSpell{hid,..},..}
+            | Pending::Target{cont:Continuation::HandSpell{hid,..},..})=p.pending.last(){
+            let i=p.hand.iter().position(|h|h.hid==*hid)?;
+            writeln!(s,"W|{i}").ok()?;
+        }
+        match p.pending.last(){
+            Some(Pending::ChooseOne{card,..})=>{
+                if let Some(f)=taverngym::script::script(*card).and_then(|sc|sc.shown){
+                    let values=f(c,&taverngym::script::Shown{side:0,card:*card,golden:false,minion:None,data:0});
+                    if values.len()==4{
+                        for i in 0..2{writeln!(s,"V|C|{i}|{}|{}",values[i*2],values[i*2+1]).ok()?;}
+                    }
+                }
+            }
+            Some(Pending::Discover{options,..})=>{
+                for (i,v) in options.iter().enumerate(){item_values(s,c,'C',i,v)?;}
+            }
+            Some(Pending::Timewarp{options,..})=>{
+                for (i,(v,_)) in options.iter().enumerate(){item_values(s,c,'C',i,v)?;}
+            }
+            _=>{}
+        }
+        Some(())
+    })
+}
+fn recruit_rows(s:&mut String,g:&Game)->Option<()> {
+    let p=&g.players[0];
+    for (i,v) in p.shop.iter().enumerate(){
+        if v.kiljaeden_bonus>0{writeln!(s,"EXTRA|{i}|{}",v.kiljaeden_bonus).ok()?;}
+        let price=g.slot_price(0,i).map_or("-".to_string(),|(n,h,_)|format!("{n}{}",if h{"血"}else{"金"}));
+        writeln!(s,"S|{i}|{}|{}{}",item(&v.item),price,if v.frozen{" 冻"}else{""}).ok()?;
+    }
+    // The same minion can move, sell or activate. Keep the intrinsic
+    // cost/use state separate from legal_actions, which queries the live turn.
+    for (i,m) in p.board.iter().enumerate(){
+        let cost=taverngym::script::script(m.card).and_then(|s|s.activate).map_or(-1,|a|a.0);
+        writeln!(s,"B|{i}|{}||{cost}|{}",unit(m),m.activations).ok()?;
+    }
+    for (i,h) in p.hand.iter().enumerate(){writeln!(s,"H|{i}|{}|{}",item(&h.item),if h.locked>0{"锁定"}else{""}).ok()?;}
+    Some(())
+}
+// Called from the simulator after each real hook and after turn cleanup.
+// with_recruit temporarily moves the warband out of the player.
+fn end_snapshot(g:&Game,eid:u32,board:Option<&[Minion]>) {
+    let mut copy=g.clone();
+    if let Some(v)=board {copy.players[0].board=v.to_vec();}
+    let mut s=format!("E|{eid}|{}\n",g.turn);
+    if recruit_rows(&mut s,&copy).is_some() && live_numbers(&mut s,&copy).is_some(){
+        END_STEPS.with(|slot|slot.borrow_mut().push_str(&s));
+    }
+}
+fn feed_step(pos:usize,food:&Minion,demon:u32,a:i32,h:i32,atk:i32,hp:i32,refill:u32){
+    FEEDS.with(|list|{
+        let d=db().get(food.card);
+        writeln!(list.borrow_mut(),"FEED|{pos}|{}|{demon}|{a}|{h}|{atk}|{hp}|{refill}|{}|{}|{}|{}",food.eid,d.id,food.atk,food.hp,d.tier).ok();
+    });
+}
+struct ObservingEnd;
+impl Drop for ObservingEnd {
+    fn drop(&mut self){taverngym::END_OBSERVER.set(None);taverngym::FEED_OBSERVER.set(None);}
+}
+// Play out the remaining bot seats on a copy after our placement is known.
+// This must never overwrite the final visible combat or continue the live session.
+fn results(g:&Game,s:&mut String)->Option<()> {
+    let mut sim=g.clone();
+    sim.cfg.record_log=false;
+    for _ in 0..24000 {
+        if sim.is_over() || sim.stopped_reason.is_some(){break;}
+        let Some(p)=(1..8).find(|&p|sim.needs_action(p)) else {break};
+        if !sim.auto_claim_buddy(p){
+            let a=ai(&mut sim,p);
+            if sim.apply(p,a).is_err(){break;}
+        }
+    }
+    for (seat,p) in sim.players.iter().enumerate(){
+        let place=if sim.is_over() && p.alive && p.placement==0 {1} else {p.placement};
+        writeln!(s,"Z|{seat}|{place}").ok()?;
+    }
+    Some(())
+}
 fn view(g:&Game)->Option<String> {
     let p=&g.players[0];
     let done=g.is_over() || !p.alive;
     let mut s=format!("M|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",g.turn,p.gold,p.tier,p.health,p.armor,g.upgrade_price(0),
         g.refresh_price(0),g.cfg.dark_gift_cost,p.placement,g.players.iter().filter(|q|q.alive).count(),done as u8);
+    let health=if g.refresh_price(0)>0 { g.malchezaar(0).map_or(0,|i|p.board[i].counter) }else{0};
+    writeln!(s,"REF|{}|{health}",p.free_refreshes).ok()?;
     for (i,q) in g.players.iter().enumerate(){
-        writeln!(s,"R|{i}|{}|{}|{}",q.health+q.armor,q.tier,q.placement).ok()?;
+        let hero=q.hero.map(|h|db().get(h).id.as_str()).unwrap_or("");
+        let power=q.powers.first().map(|p|db().get(p.card).id.as_str()).unwrap_or("");
+        let next=q.next_opponent.map_or(0,|seat|seat+1);
+        writeln!(s,"R|{i}|{}|{}|{}|{hero}|{}|{}|{power}|{next}",q.health+q.armor,q.tier,q.placement,q.health,q.armor).ok()?;
+    }
+    for c in &g.last_combats {
+        if let Some(b)=c.b.or(g.ghost_player) {
+            writeln!(s,"DUEL|{}|{}|{b}|{}|{}|{}",c.turn,c.a,c.winner,c.damage,u8::from(c.b.is_none())).ok()?;
+        }
     }
     if let Some(c)=g.last_combats.iter().rev().find(|c|c.a==0 || c.b==Some(0)){
         let opp=if c.a==0 {c.b}else{Some(c.a)};
@@ -62,14 +303,21 @@ fn view(g:&Game)->Option<String> {
         writeln!(s,"L|{}|{}|{}|{}",c.turn,opp.map_or("幽灵".into(),|j|format!("席位 {}",j+1)),result,c.damage).ok()?;
     }
     if let Some(h)=p.hero {writeln!(s,"I|0|{}||",card(h)).ok()?;}
-    for (i,v) in p.shop.iter().enumerate(){
-        let price=g.slot_price(0,i).map_or("-".to_string(),|(n,h,_)|format!("{n}{}",if h{"血"}else{"金"}));
-        writeln!(s,"S|{i}|{}|{}{}",item(&v.item),price,if v.frozen{" 冻"}else{""}).ok()?;
+    recruit_rows(&mut s,g)?;
+    let gifts=g.cfg.dark_gift_tiers(g.turn);
+    writeln!(s,"DG|{}|{}",gifts.first().unwrap_or(&0),gifts.last().unwrap_or(&0)).ok()?;
+    writeln!(s,"Y|{}|{}|{}|{}|{}|{}",g.cfg.dark_gift_unlock_turn,g.cfg.dark_gift_uses.saturating_sub(p.dark_gift_uses),
+        p.dark_gift_used_turn as u8,g.cfg.timewarp_turns[0],g.cfg.timewarp_turns[1],g.cfg.timewarp_enabled as u8).ok()?;
+    for (i,x) in p.powers.iter().enumerate(){
+        let limit=g.observed_power_limit(0,i);
+        writeln!(s,"P|{i}|{}||{}金|{}|{}|{}|{}",card(x.card),g.hero_power_price(0,i).unwrap_or(0),
+            x.uses_turn,limit,x.cooldown,x.uses_game).ok()?;
     }
-    for (i,m) in p.board.iter().enumerate(){writeln!(s,"B|{i}|{}|",unit(m)).ok()?;}
-    for (i,h) in p.hand.iter().enumerate(){writeln!(s,"H|{i}|{}|{}",item(&h.item),if h.locked>0{"锁定"}else{""}).ok()?;}
-    for (i,x) in p.powers.iter().enumerate(){writeln!(s,"P|{i}|{}||{}金",card(x.card),g.hero_power_price(0,i).unwrap_or(0)).ok()?;}
-    if done {return Some(s)}
+    if done {
+        results(g,&mut s)?;
+        if p.hero.is_some(){live_numbers(&mut s,g)?;}
+        return Some(s)
+    }
     if let Some(top)=p.pending.last(){
         let title=match top {
             Pending::HeroSelect{..}=>"选择英雄".into(),Pending::Discover{..}=>"发现".into(),
@@ -84,7 +332,7 @@ fn view(g:&Game)->Option<String> {
                 Pending::Trinket{options,free,..}=>format!("{}||{}金",card(options[i]),if *free{0}else{g.trinket_price(0,options[i])}),
                 Pending::Quest{options,..}=>format!("{}||",card(options[i].0)),
                 Pending::Discover{options,..}=>format!("{}|",item(&options[i])),
-                Pending::ChooseOne{card:c,..}=>format!("{}||选项 {}",card(*c),i+1),
+                Pending::ChooseOne{card:c,..}=>format!("{}||选项 {}",card(choice_face(*c,i)),i+1),
                 Pending::Timewarp{options,..}=>options.get(i).map_or("|离开酒馆|0||".into(),|(v,c)|format!("{}|{c} 时币",item(v))),
                 Pending::Target{options,..}=>{
                     let id=options[i];
@@ -94,9 +342,24 @@ fn view(g:&Game)->Option<String> {
                     else {format!("|目标 {}|0||",i+1)}
                 }
             };
+            if let Pending::Discover{options,..}=top {
+                if let Some(m)=options[i].as_minion(){
+                    for &gift in &m.attached{
+                        let d=db().get(gift);
+                        if !d.id.starts_with("BG36_MidGameEffect_"){continue}
+                        let text=if d.text_zh.is_empty(){&d.text}else{&d.text_zh};
+                        writeln!(s,"J|{i}|{}|{}",card(gift),text.replace(['|','\n','\r']," ")).ok()?;
+                    }
+                }
+            }
+            if let Pending::HeroSelect{options}=top{
+                let d=db().get(options[i]);
+                writeln!(s,"Q|{i}|{}|{}|{}|{}",d.armor,d.hero_power.map_or(0,|power|db().get(power).dbf),u8::from(i<2),d.dbf).ok()?;
+            }
             writeln!(s,"C|{i}|{v}").ok()?;
         }
     }
+    if p.hero.is_some() {live_numbers(&mut s,g)?;}
     for n in g.legal_actions(0){
         use Action::*;
         let (key,x,y)=match Action::decode(n)?{
@@ -105,6 +368,8 @@ fn view(g:&Game)->Option<String> {
             Buy(i)=>("buy",i,0),Sell(i)=>("sell",i,0),Activate(i)=>("use",i,0),Choose(i)=>("pick",i,0),
             Play{hand,pos}=>("play",hand,pos),Magnetize{hand,board}=>("mag",hand,board),Move{from,to}=>("move",from,to)
         };
+        if g.cfg.hero_choices==4 && matches!(p.pending.last(),Some(Pending::HeroSelect{..})) &&
+            (key!="pick" || x>=2){continue}
         writeln!(s,"A|{n}|{key}|{x}|{y}").ok()?;
     }
     Some(s)
@@ -113,31 +378,171 @@ fn view(g:&Game)->Option<String> {
 // Only commit a move after generating its complete display state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn board_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
-    unsafe {step(&TABLE,seed,action,out,cap)}
+    unsafe {step(&TABLE,seed,action,out,cap,false)}
 }
 
 // Separate native session. Starting or resuming one view must not reset the other.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lobby_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
-    unsafe {step(&LOBBY,seed,action,out,cap)}
+    unsafe {step(&LOBBY,seed,action,out,cap,true)}
 }
 
-unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
+// Preview the first target prompt using the same legal move and RNG state.
+// Positions refer to the current view (before insertion of a battlecry minion).
+// No mutation, auto-advance or choice commitment during option construction.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_targets(action:i32,out:*mut u8,cap:usize)->i32{
+    if out.is_null() || cap==0 || action<0 {return -1}
+    std::panic::catch_unwind(|| LOBBY.with(|cell|{
+        let table=cell.borrow();
+        let current=table.as_ref()?;
+        let p=&current.players[0];
+        let mut g=current.clone();
+        if !g.legal_mask(0).get(action as usize).copied().unwrap_or(false){return None}
+        g.apply_index(0,action as usize).ok()?;
+        let Some(Pending::Target{options,..})=g.players[0].pending.last() else{return Some(0)};
+        let mut s=String::new();
+        for (i,&id) in options.iter().enumerate(){
+            if !g.legal_mask(0).get(Action::Choose(i).encode()).copied().unwrap_or(false){continue}
+            let (zone,index)=if let Some(j)=p.board.iter().position(|m|m.eid==id){("B",j)}
+                else if let Some(j)=p.shop.iter().position(|v|v.sid==id || v.item.as_minion().is_some_and(|m|m.eid==id)){("S",j)}
+                else if let Some(j)=p.hand.iter().position(|v|v.hid==id){("H",j)}
+                else {return Some(0)};
+            writeln!(s,"{zone}|{index}|{i}").ok()?;
+        }
+        if s.len()>cap{return None}
+        unsafe{std::ptr::copy_nonoverlapping(s.as_ptr(),out,s.len());}
+        Some(s.len() as i32)
+    })).unwrap_or(Some(-2)).unwrap_or(-1)
+}
+
+// A separate variable-length view keeps the recruit packet small. Snapshots
+// and strikes belong to the actual resolved fight, including generated units.
+fn combat_view(g:&Game)->Option<String>{
+    let Some(r)=g.last_combats.iter().rev().find(|r|!r.frames.is_empty() && (r.a==0 || r.b==Some(0)))
+        else{return Some(String::new())};
+    let us=usize::from(r.a!=0);
+    let foe=if us==0{r.b}else{Some(r.a)};
+    let hero=foe.and_then(|j|g.players[j].hero).map(|id|db().get(id).id.as_str()).unwrap_or("TB_BaconShopBob");
+    let tier=foe.map_or(1,|j|g.players[j].tier);
+    let health=foe.map_or(30,|j|g.players[j].health+g.players[j].armor);
+    let result=if r.winner==2{0}else if r.winner as usize==us{1}else{2};
+    let mut s=format!("R|{}|{hero}|{tier}|{health}|{result}|{}\n",r.turn,r.damage);
+    for frame in &r.frames{
+        s.push_str("F\n");
+        if let Some((a,b))=frame.observed_rally{writeln!(s,"RALLY|{a}|{b}").ok()?;}
+        for (a,b) in &frame.attacks{writeln!(s,"A|{a}|{b}").ok()?;}
+        for side in 0..2{
+            for (pos,m) in frame.boards[us^side].iter().enumerate(){
+                let d=db().get(m.card);
+                write!(s,"U|{}|{}|{}|{}|{}|{}|{}|{}|",m.eid,side+1,pos+1,d.id,d.tier,m.atk,m.hp,m.max_hp).ok()?;
+                keywords(&mut s,'X',pos,m)?;
+            }
+        }
+    }
+    Some(s)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_history(out:*mut u8,cap:usize)->i32 {
+    unsafe { read_record(&LEDGER,out,cap) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_replay(out:*mut u8,cap:usize)->i32 {
+    unsafe { read_record(&REPLAY,out,cap) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_end_steps(out:*mut u8,cap:usize)->i32 {
+    unsafe { read_record(&LAST_END,out,cap) }
+}
+unsafe fn read_record(key:&'static std::thread::LocalKey<RefCell<String>>,out:*mut u8,cap:usize)->i32{
+    std::panic::catch_unwind(||key.with(|slot|{
+        let s=slot.borrow();
+        if !out.is_null() && cap>=s.len(){unsafe{std::ptr::copy_nonoverlapping(s.as_ptr(),out,s.len());}}
+        s.len() as i32
+    })).unwrap_or(-1)
+}
+
+unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize,native:bool)->i32{
     if out.is_null() || cap==0 {return -1}
     std::panic::catch_unwind(|| slot.with(|cell|{
         let mut table=cell.borrow_mut();
-        let mut g=if action == -1 {Game::new(seed,RulesConfig::from_json(include_str!("preset.json")).ok()?)}else{table.as_ref()?.clone()};
-        if action == -3 || action>=0 {
+        // -4 is a normal offline table. Four candidates, first two draftable.
+        // -1 preserves the original two-card deterministic regression fixtures.
+        let four=native && action == -4;
+        let mut ledger=String::new();
+        let mut reserves=RESERVES.get();
+        let mut g=if action == -1 || four {
+            let mut cfg=RulesConfig::from_json(include_str!("preset.json")).ok()?;
+            // Reserve from the very same shuffled and lobby-filtered pool.
+            // All eight seats keep four offers. Hidden replacements can never
+            // overlap another player's offered cards or a previous selection.
+            if four{cfg.hero_choices=6;}
+            let mut game=Game::new(seed,cfg);
+            if four{
+                for (seat,player) in game.players.iter_mut().enumerate(){
+                    let Some(Pending::HeroSelect{options})=player.pending.last_mut() else{return None};
+                    if options.len()!=6{return None}
+                    if seat==0{reserves=[Some(options[4]),Some(options[5])];}
+                    options.truncate(4);
+                }
+                game.cfg.hero_choices=4;
+            }
+            game
+        }else{table.as_ref()?.clone()};
+        FEEDS.with(|list|list.borrow_mut().clear());
+        let record=native && action==Action::EndTurn.encode() as i32;
+        let logging=g.cfg.record_log;
+        if record{g.cfg.record_log=true;}
+        if native && matches!(action,-10|-11) {
+            if g.cfg.hero_choices!=4{return None}
+            let index=(-10-action) as usize;
+            let next=reserves[index].take()?;
+            if g.players.iter().any(|pl|matches!(pl.pending.last(),Some(Pending::HeroSelect{options}) if options.contains(&next))){return None}
+            let Some(Pending::HeroSelect{options})=g.players[0].pending.last_mut() else{return None};
+            *options.get_mut(index)?=next;
+        }else if action == -3 || action>=0 {
             if !g.needs_action(0){return None}
             let n=if action == -3 {ai(&mut g,0).encode()} else {action as usize};
+            if g.cfg.hero_choices==4 && matches!(g.players[0].pending.last(),Some(Pending::HeroSelect{..})) &&
+                !matches!(Action::decode(n),Some(Action::Choose(0|1))){return None}
             if !g.legal_mask(0).get(n).copied().unwrap_or(false){return None}
+            let _observer=native.then(||{
+                if !record{taverngym::FEED_OBSERVER.set(Some(feed_step));}
+                END_STEPS.with(|s|s.borrow_mut().clear());
+                if record{taverngym::END_OBSERVER.set(Some(end_snapshot));}
+                ObservingEnd
+            });
             g.apply_index(0,n).ok()?;
-        }else if action!= -1 && action!= -2 {return None}
-        advance(&mut g)?;
-        let s=describe(view(&g)?)?;
+        }else if action!= -1 && action!= -2 && !four {return None}
+        advance(&mut g,&mut ledger)?;
+        if record{g.cfg.record_log=logging;}
+        let replay=if record{combat_view(&g)?}else{String::new()};
+        if record && !logging{
+            for r in &mut g.last_combats {r.frames.clear();}
+            g.log.clear();
+        }
+        let mut s=describe(view(&g)?)?;
+        if native{s.push_str(&FEEDS.take());}
         if s.len()>cap{return None}
         unsafe{std::ptr::copy_nonoverlapping(s.as_ptr(),out,s.len());}
+        if native && action != -2 {
+            LEDGER.with(|out|*out.borrow_mut()=ledger);
+            RESERVES.set(reserves);
+            REPLAY.with(|slot|*slot.borrow_mut()=replay);
+            let end=if record{END_STEPS.take()}else{String::new()};
+            LAST_END.with(|slot|*slot.borrow_mut()=end);
+        }
         *table=Some(g);
         Some(s.len() as i32)
     })).unwrap_or(Some(-2)).unwrap_or(-1)
+}
+
+// Compare the installed client definition with the active script, without
+// running an action or changing the current match.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_activation_cost(name:*const std::ffi::c_char)->i32 {
+    if name.is_null(){ return -2; }
+    let Ok(name)=(unsafe{std::ffi::CStr::from_ptr(name)}).to_str() else { return -2 };
+    let Some(id)=db().find(name) else {return -2};
+    taverngym::script::script(id).and_then(|s|s.activate).map_or(-1,|a|a.0 as i32)
 }

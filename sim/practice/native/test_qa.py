@@ -1,0 +1,101 @@
+"""No game, logs, simulator, network, or third party dependencies required."""
+import unittest
+import tempfile
+from pathlib import Path
+import lint_match as lint
+import check_lobby
+from check_handoff import sessions, status
+from scan_activation import compare
+
+def scan(*lines):
+    g=lint.Scan()
+    for n,s in enumerate(lines,1):
+        g.read(s,n,'13:22:01')
+    return g.finish()
+
+def unit(n):
+    return [f'FULL_ENTITY - Creating ID={n} CardID=TEST_{n}','tag=CARDTYPE value=MINION',
+            'tag=ZONE value=PLAY','tag=ATK value=3','tag=HEALTH value=4','tag=DAMAGE value=0']
+
+def effects(n):
+    return ['SUB_SPELL_START - SpellPrefabGUID=Buff:test Source=5 TargetCount=1',
+            f'Targets[0] = [entityName=测试 id={n} zone=PLAY]', 'SUB_SPELL_END']
+
+def rules(g,t=None,ref=None):
+    return {a['rule'] for a in lint.check(g,t or lint.Scan(),ref or {})}
+
+TRIGGER='BLOCK_START BlockType=TRIGGER Entity=5'
+HIT='TAG_CHANGE Entity=7 tag=DAMAGE value=2'
+BUFF='TAG_CHANGE Entity=7 tag=ATK value=6'
+END='BLOCK_END'
+class LogTests(unittest.TestCase):
+    def test_damage_only_counts_once_and_on_same_target(self):
+        def hit(target,value):
+            return scan(*unit(7),TRIGGER,'META_DATA - Meta=DAMAGE Data='+str(value),
+                        f'Info[0] = [entityName=甲 id={target} zone=PLAY]',HIT,END)
+        self.assertFalse(rules(hit(7,2)))
+        self.assertIn('DAMAGE',rules(hit(8,2)))
+        self.assertIn('DAMAGE',rules(hit(7,1)))
+        self.assertIn('DAMAGE',rules(scan(*unit(7),TRIGGER,'META_DATA - Meta=DAMAGE Data=2',
+                    'Info[0] = 7',HIT,HIT[:-1]+'4',END)))
+    def test_buff_scope(self):
+        good=scan(*unit(7),TRIGGER,*effects(7),BUFF,END)
+        self.assertFalse(rules(good))
+        self.assertIn('STAT',rules(scan(*unit(7),TRIGGER,*effects(8),BUFF,END)))
+        bad=scan(*unit(7),TRIGGER,*effects(7),END,TRIGGER,BUFF,END)
+        self.assertIn('STAT',rules(bad))
+        ref=lint.profile([(good,None),(good,None)])
+        self.assertEqual(lint.check(bad,lint.Scan(),ref)[0]['level'],'高')
+    def test_task_truncation(self):
+        good=scan(*unit(7),TRIGGER,*effects(7),BUFF,END)
+        self.assertFalse(rules(good,good))
+        self.assertIn('TASK',rules(good,scan(*unit(7))))
+        self.assertIn('TAIL',rules(scan(TRIGGER)))
+    def test_turnover(self):
+        initial=unit(7)+['tag=REBORN value=1','CHANGE_ENTITY Entity=7 CardID=NEW','tag=CARDTYPE value=MINION']
+        self.assertIn('STALE',rules(scan(*initial)))
+        self.assertFalse(rules(scan(*initial,'tag=REBORN value=0')))
+    def test_warp(self):
+        tags=unit(7)+['tag=HAS_DRAG_TO_BUY value=1']
+        warp='TAG_CHANGE Entity=1 tag=BACON_ALT_TAVERN_IN_PROGRESS value=1'
+        self.assertIn('OVERLAP',rules(scan(*tags,warp)))
+        self.assertFalse(rules(scan(*tags,'TAG_CHANGE Entity=7 tag=ZONE value=SETASIDE',warp)))
+    def test_fodder(self):
+        start=unit(5)+['tag=BACON_FODDER value=1','tag=ZONE_POSITION value=2',TRIGGER,'TAG_CHANGE Entity=5 tag=CARD_TARGET value=7']
+        finish=['TAG_CHANGE Entity=5 tag=ZONE value=REMOVEDFROMGAME',END,*unit(9),'tag=CONTROLLER value=2','tag=ZONE_POSITION value=2']
+        ok=scan(*start,*effects(7),*finish)
+        self.assertEqual(ok.samples['饲料补位已配对'],1)
+        self.assertIn('FEED',rules(scan(*start,*effects(2),*finish)))
+    def test_adapter(self):
+        a=lint.adapter('Native revision=6 gold=0\nState B3 BG36_621 #7 text=发动（1）\nAbility id=7 active=False ready=False\n'
+            'Gift range=4-6 remaining=1 text=等级1、2、3、4、5 或 6的随从（还剩1次）\n'
+            'Leaderboard history=0 turn=5 hp=30 expected=8\n')
+        self.assertEqual(a['abilities'][0]['result'],'费用不足')
+        self.assertEqual({r['rule'] for r in a['alerts']},{'HISTORY','HP','GIFT_RANGE'})
+        self.assertFalse(lint.adapter('Gift range=4-5 remaining=2 text=等级4 或 5的随从（还剩2次）')['alerts'])
+    def test_displayed_cost_vs_pool(self):
+        text='Activation definition A_G display=1 rule=-1\nActivation definition B display=2 rule=-1\nActivation audit checked=2'
+        total,rows=compare(text,lambda _: -1,{'A':{'pools':['minion']},'A_G':{'normal':'A'},'B':{'pools':[]}})
+        self.assertEqual((total,[r[-1] for r in rows]),(2,['池内差异','未列入卡池']))
+    def test_two_games(self):
+        good=['Session 1 action=-4 turn=0 choices=4','Mulligan id=1 dealt=4 selectable=2',
+              'Mulligan submit 1 n=1','Session 1 action=31 turn=1 choices=0','Native revision=2 options=15 gold=3']
+        again=good+['Table closed destination=BACON']
+        self.assertEqual(status(sessions(again+good)[-1],True)[0],0)
+        self.assertEqual(status(sessions(good[:-1])[0])[0],2)
+        self.assertEqual(status(sessions(again+['Session 1 action=-1 turn=0 choices=2',
+             'Session 1 action=0 turn=6 choices=5','Entered Timewarp shop visit=1 funds=2','Native revision=3 options=0 gold=10'])[-1],True)[0],1)
+    def test_lobby_handoff(self):
+        log=("Leaving local match for Battlegrounds lobby\nTable closed destination=BACON\n"
+             "Lobby display loader completed\nOffline lobby scene loaded\n"+
+             "Renderers total/active/visible 12/5/4 waiting=finished\n"*2)
+        self.assertEqual(check_lobby.check(log,True,False),4)
+        with self.assertRaises(ValueError):
+            check_lobby.check(log+"Session 4 action=-1 turn=0 choices=2\n",True,False)
+    def test_only_battlegrounds(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file=Path(folder)/'Power.log'
+            file.write_text(''.join(f'D 02:03:04.0 GameState.DebugPrintPower() - CREATE_GAME\nD 02:03:04.0 GameState.DebugPrintGame() - GameType=GT_{s}\n'
+                for s in ['RANKED','BATTLEGROUNDS']),encoding='utf8')
+            self.assertEqual(len(lint.parse(file)),1)
+if __name__=='__main__':unittest.main()

@@ -22,6 +22,7 @@ r=act(r,'buy')
 assert any(t[0]=='H' for t in r)
 r=act(r,'play')
 assert any(t[0]=='B' for t in r)
+assert all(len(t)>=9 and int(t[7])>=-1 and int(t[8])>=0 for t in r if t[0]=="B"), "Rebuild bridge.rs with activation state"
 while any(t[0]=='T' for t in r):r=run(-3)
 r=act(r,'end')
 assert any(t[0]=='L' for t in r)
@@ -61,3 +62,62 @@ run(-1,731)
 step=lib.lobby_step
 assert run(-2)==r
 print("Both hero choices and session isolation OK")
+
+# Preview a targeted battlecry on either side of the same board entity.
+# Reads must not consume the card, mutate the shop or advance the RNG.
+preview=lib.lobby_targets
+preview.argtypes=[ct.c_int,ct.c_void_p,ct.c_size_t]
+for pos in (0,1):
+    r=act(run(-1,999),"pick")
+    for action in [8,54,0,3,0,8]:
+        r=run(action)
+    for _ in range(2):
+        n=preview(70+pos,buf,len(buf))
+        assert n>0 and buf.raw[:n].decode().splitlines()==["B|0|0"]
+        assert run(-2)==r
+    assert preview(70+pos,buf,1)==-1 and run(-2)==r
+    r=act(run(70+pos),"pick")
+    assert any(t[0]=="B" and t[2]=="BG31_330" and t[5]=="3 / 2" for t in r)
+print("Target previews are read-only and position safe")
+
+# Compare identical actions against the unserialized practice session.
+# Enabling combat replay must not change choices, stats, RNG or combat results.
+def rule_rows(view):
+    # Only the native observer emits temporary fodder. Validate its schema
+    # separately, then compare every persistent row to the independent run.
+    for e in view:
+        if e[0]!='FEED':continue
+        assert len(e)==13 and int(e[1])>=0 and int(e[2])>0 and int(e[3])>0 and e[2]!=e[3],e
+        assert e[9] and all(int(e[i])>=0 for i in (4,5,6,7,8,10,11,12)),e
+    return [e for e in view if e[0]!='FEED']
+replay=lib.lobby_replay
+replay.argtypes=[ct.c_void_p,ct.c_size_t]
+seen=set()
+fights=strikes=0
+for testseed in (720,722,725,741,780,999):
+    for action in [-1]+[-3]*500:
+        step=lib.board_step
+        oracle=run(action,testseed)
+        step=lib.lobby_step
+        mirror=run(action,testseed)
+        assert oracle==rule_rows(mirror),(testseed,action,oracle[0],mirror[0])
+        for x in mirror:
+            if x[0]=='K':seen.update(x[3].split(','))
+        if oracle[0][-1]=='1':break
+for seed,moves in [(720,[9,46,0,1,9,46,0,8,46,0]),(780,[10,46,0,3,0,0,3,0,1,9,1,0,30,30,1,8,86,11,1,0,1,1,1,9,104,9,94,31,170,63,17,78,32,0])]:
+    for a in [-1,30]+moves:
+        step=lib.board_step
+        oracle=run(a,seed)
+        step=lib.lobby_step
+        assert rule_rows(run(a,seed))==oracle,(seed,a)
+        size=replay(None,0)
+        if a!=0:assert size==0;continue
+        assert 0<size<=16*1024*1024
+        b=ct.create_string_buffer(size)
+        assert replay(b,size)==size
+        frames=b.raw.decode().splitlines()
+        assert frames[0].startswith('R|') and frames[1]=='F'
+        assert run(-2,seed)==oracle and replay(b,size)==size
+        fights+=1
+        strikes+=sum(line.startswith('A|') for line in frames)
+print('Action parity and read-only replay OK',fights,'fights',strikes,'attacks',len(seen-{""}),'status names')
