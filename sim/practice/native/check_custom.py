@@ -101,3 +101,20 @@ assert r[0][2:4] == ['3', '1'] and not group(r, 'H')
 reject(spell)
 assert all(int(t[3]) <= 6 for t in read(lib.lobby_pool)[1:])
 print('Normal match isolation OK')
+
+# This spell changes the tier but preserves the two stats. Explicitly
+# check the card identity and tier, even if the old and new stats match.
+r = act(read(lib.lobby_custom, 1892366853, 13), 'pick')
+pool = read(lib.lobby_pool)
+for _ in range(6):
+    r = act(r, 'up')
+for card in ('BG31_835', 'BG30_804'):
+    granted = read(lib.lobby_grant, int(next(t[1] for t in pool[1:] if t[2] == card)))
+    r = act(granted, 'play')
+before = group(r, 'B')[0]
+assert before[2] == 'BG31_835' and before[4] == '6'
+after = act(r, 'pick')
+upgraded = group(after, 'B')[0]
+assert upgraded[4] == '7' and upgraded[2] != before[2] and upgraded[5] == before[5]
+assert group(after, 'S') == group(r, 'S') and not group(after, 'H')
+print('Tier-relative spell 6 -> 7, preserved stats and untouched shop OK')

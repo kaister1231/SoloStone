@@ -11,7 +11,10 @@ static class RunChecks {
             string path=Path.Combine(args[0],new AssemblyName(e.Name).Name+".dll");
             return File.Exists(path)?Assembly.LoadFrom(path):null;
         };
-        try{LocalLobby.Check();}catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);Environment.ExitCode=1;}
+        try{
+            if(args.Length>1)LocalLobby.LoadDefinitions(args[1]);
+            LocalLobby.Check();
+        }catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);Environment.ExitCode=1;}
     }
 }
 public sealed partial class LocalLobby {
@@ -23,11 +26,64 @@ public sealed partial class LocalLobby {
     readonly List<IReadOnlyList<PegasusGame.PowerHistoryData>> packets=new List<IReadOnlyList<PegasusGame.PowerHistoryData>>();
     static int checkedHistories;
 #endif
-    static int DropSlot(string def,int fallback){return fallback;}
-    static int BaseNumber(string id,GAME_TAG tag){return 0;}
-    static bool IsBattlecry(string id){return false;}
-    static string MagneticEnchantment(string id){return id+"e";}
-    static string NumberTemplate(string id){return "";}
+    // Only the native data source is replaced. The rules that consume it
+    // (including number selection and magnet links) live in TableState.
+    static readonly Dictionary<string,Dictionary<GAME_TAG,int>> facts=new Dictionary<string,Dictionary<GAME_TAG,int>>();
+    static readonly Dictionary<string,string> shapes=new Dictionary<string,string>();
+    static readonly Dictionary<string,int> builders=new Dictionary<string,int>();
+    static int BaseNumber(string id,GAME_TAG tag){int n;return HasDefinition(id) && facts[id].TryGetValue(tag,out n)?n:0;}
+    static bool HasDefinition(string id){return facts.ContainsKey(id);}
+    static bool HasPrintedTag(string id,GAME_TAG tag){return HasDefinition(id) && facts[id].ContainsKey(tag);}
+    static bool SingleSlot(string id){return HasDefinition(id) && builders[id]==7;}
+    static string NumberTemplate(string id){return HasDefinition(id)?shapes[id]:"";}
+    public static void LoadDefinitions(string path){
+        foreach(var line in File.ReadAllLines(Path.Combine(path,"numeric.tsv"))){
+            var r=line.Split('\t');
+            var tags=new Dictionary<GAME_TAG,int>();
+            foreach(var pair in r[2].Split(',').Where(t=>t.Length>0)){
+                var tag=pair.Split('=');
+                tags.Add((GAME_TAG)int.Parse(tag[0]),int.Parse(tag[1]));
+            }
+            shapes.Add(r[0],r[1]);facts.Add(r[0],tags);builders.Add(r[0],int.Parse(r[3]));
+        }
+        Require(BaseNumber("TB_BaconShop_DragSell",GAME_TAG.MOVE_MINION_HOVER_TARGET_SLOT)==2,"Drop definitions");
+        Require(IsBattlecry("BG26_814"),"Battlecry definitions");
+        foreach(string id in new[]{"BG26_814","BG26_814_G","BG31_818","BG28_503","BG33_811"})
+            Require(HasDefinition(id) && NumberSlots(id,NumberTemplate(id),1,true).SequenceEqual(new[]{1}),"Health slot "+id);
+        Require(SingleSlot("BG31_826") && NumberSlots("BG31_826",NumberTemplate("BG31_826"),3,true)
+            .SequenceEqual(new[]{-1,-1,0}),"Countdown builder");
+        var audit=new LocalLobby();
+        var report=new List<string>();
+        int changed=0,review=0;
+        foreach(var line in File.ReadAllLines(Path.Combine(path,"previews.tsv"))){
+            var r=line.Split('\t');var id=r[0];
+            Require(HasDefinition(id),"Unknown definition "+id);
+            bool unresolved=!(NumberTemplate(id).Contains("{") || SingleSlot(id) || NumberTemplate(id).Contains("#"));
+            var fields=new List<string>();
+            foreach(var nums in r.Skip(2)){
+                var p=new Piece{zone="H",row=new[]{"H","0",id,"","1",r[1]=="1"?"1/1":"",""},
+                    numbers=nums.Split(',').Select(int.Parse).ToArray()};
+                var slots=NumberSlots(id,NumberTemplate(id),p.numbers.Length,p.Unit);
+                audit.ApplyNumbers(p);
+                if(slots.Length!=p.numbers.Length)unresolved=true;
+                for(int j=0;j<slots.Length;j++){
+                    if(slots[j]<0)continue;
+                    int value;
+                    Require(p.flags.TryGetValue(numberTags[slots[j]],out value) && value==p.numbers[j],"Field mismatch "+id);
+                }
+                fields.Add(string.Join(",",p.flags.OrderBy(k=>k.Key).Select(k=>k.Key+"="+k.Value).ToArray()));
+            }
+            if(unresolved)review++;
+            if(r[2]!=r[3]){
+                Require(!unresolved && fields[0]!=fields[1],"Changed values invisible "+id);
+                changed++;
+            }
+            report.Add(string.Join("\t",new[]{id,unresolved?"review":"mapped",r[2]!=r[3]?"changed":"steady",fields[0],fields[1]}));
+        }
+        Require(report.Count>0 && changed>0,"Empty preview audit");
+        File.WriteAllLines(Path.Combine(path,"coverage.tsv"),report);
+        Console.WriteLine("Previews checked="+report.Count+" changed="+changed+" review="+review);
+    }
     int rejectedId;
     void ShowInsufficient(int id){rejectedId=id;}
     void Trace(string message){if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);}
@@ -139,6 +195,19 @@ public sealed partial class LocalLobby {
     }
     int Value(int id,GAME_TAG tag){int v;return view[id].TryGetValue((int)tag,out v)?v:0;}
     void Verify(){
+        if(Done){
+            int result=latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==2 && e.TagChange.Tag==(int)GAME_TAG.PLAYSTATE);
+            int lastStrike=latest.FindLastIndex(e=>e.HasPowerStart && e.PowerStart.Type==PegasusGame.HistoryBlock.Type.ATTACK);
+            int lastDamage=latest.FindLastIndex(e=>e.HasMetaData && e.MetaData.Type==PegasusGame.HistoryMeta.Type.DAMAGE);
+            int lastBlock=latest.FindLastIndex(e=>e.HasPowerEnd);
+            Require(result>=0 && result>lastStrike && result>lastDamage && result>lastBlock &&
+                Value(ourHero,GAME_TAG.PLAYER_LEADERBOARD_PLACE)==M(9) &&
+                Value(2,GAME_TAG.PLAYSTATE)==(int)(M(9)<=4?TAG_PLAYSTATE.WON:TAG_PLAYSTATE.LOST) &&
+                Value(1,GAME_TAG.STEP)==(int)TAG_STEP.FINAL_GAMEOVER && Value(1,GAME_TAG.STATE)==(int)TAG_STATE.COMPLETE &&
+                commands.Count==0 && !latest.Any(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.BOARD_VISUAL_STATE &&
+                    e.TagChange.Value==(int)TAG_BOARD_VISUAL_STATE.SHOP),"Only settle after combat without reopening shop");
+            return;
+        }
         Require(Value(2,GAME_TAG.RESOURCES)-Value(2,GAME_TAG.RESOURCES_USED)==(Warp?int.Parse(Rows("ALT")[0][1]):M(2)),"Gold");
         if(Warp){
             Require(!cards.Any(c=>c.zone=="S") && !names.Keys.Any(i=>i>DropBase && Value(i,GAME_TAG.ZONE)==1),"Leaked regular store or drop zone");
@@ -153,7 +222,10 @@ public sealed partial class LocalLobby {
         Require(Value(1,GAME_TAG.TURN)==M(1),"Turn");
         Require(Value(2,GAME_TAG.PLAYER_TECH_LEVEL)==M(3),"Tier");
         Require(Value(ourHero,GAME_TAG.ARMOR)==M(5),"Armor");
-        Require(names.Keys.Count(i=>i>=10 && i<DropBase && !(i==GiftButton && giftVisible && Value(i,GAME_TAG.CARDTYPE)==12) && i!=ourHero && !powers.Values.Any(p=>p.id==i) && Value(i,GAME_TAG.CARDTYPE)!=6 && (Value(i,GAME_TAG.ZONE)==1 || Value(i,GAME_TAG.ZONE)==3))==cards.Count,"Orphan");
+        Require(trinkets.Count==Rows("TRINKET").Count(r=>r[1]=="0") &&
+            trinkets.Values.All(t=>names[t.id]==t.row[3] && Value(t.id,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET &&
+                Value(t.id,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY),"Missing equipped trinket");
+        Require(names.Keys.Count(i=>i>=10 && i<DropBase && !(i==GiftButton && giftVisible && Value(i,GAME_TAG.CARDTYPE)==12) && i!=ourHero && !powers.Values.Any(p=>p.id==i) && !trinkets.Values.Any(t=>t.id==i) && Value(i,GAME_TAG.CARDTYPE)!=6 && (Value(i,GAME_TAG.ZONE)==1 || Value(i,GAME_TAG.ZONE)==3))==cards.Count,"Orphan");
         foreach(var a in cards){
             Require(names[a.id]==a.row[2],"Identity");
             Require(Value(a.id,GAME_TAG.ZONE)==a.Zone && Value(a.id,GAME_TAG.CONTROLLER)==a.Owner,"Owner/zone");
@@ -217,8 +289,103 @@ public sealed partial class LocalLobby {
     public static void Check(){
         Require(NumberSlots("fixed","3 +{1}",2,true).SequenceEqual(new[]{-1,1}),"Fixed and dynamic preview");
         Require(NumberSlots("macro","#ALT(@2,@2,0)",1,true).SequenceEqual(new[]{1}),"Repeated one-based slot");
+        Require(NumberSlots("BG31_818","{1}@{0} {1}",1,true).SequenceEqual(new[]{1}),"Stat variants");
         Require(NumberSlots("unknown","3 and 2",1,true).Length==0,"Don't guess an ambiguous slot");
-        Require(NumberSlots("BG26_814_G","+2",1,true).SequenceEqual(new[]{1}),"Golden per-cast preview");
+        Require(NumberSlots("BG26_814_G",NumberTemplate("BG26_814_G"),1,true).SequenceEqual(new[]{1}),"Golden per-cast preview");
+        var painterMoves=new[]{
+            // Turn 1, actions 0 through 8
+            -4,-11,-10,30,11,46,8,46,0,
+            // Turn 2, actions 9 through 10
+            3,0,
+            // Turn 3, actions 11 through 16
+            10,47,16,8,47,0,
+            // Turn 4, actions 17 through 19
+            3,1,0,
+            // Turn 5, actions 20 through 29
+            32,6,30,46,1,1,211,12,46,0,
+            // Turn 6, actions 30 through 50
+            30,30,54,55,1,1,6,30,56,1,12,1,54,37,1,1,1,1,46,52,0,
+            // Turn 7, actions 51 through 66
+            8,3,1,1,22,52,32,22,9,48,1,1,46,30,49,0,
+            // Turn 8, actions 67 through 73
+            3,46,1,1,1,1,0,
+            // Turn 9, actions 74 through 102
+            31,30,74,13,8,70,33,19,1,11,54,31,30,78,65,19,65,30,19,54,1,54,30,46,6,30,1,1,0,
+            // Turn 10, actions 103 through 126
+            62,54,1,11,57,54,30,57,19,1,1,1,49,26,8,46,1,13,46,33,1,1,1,0,
+            // Turn 11, actions 127 through 137
+            3,1,1,13,1,1,54,32,46,32,0,
+            // Turn 12, actions 138 through 153
+            1,1,1,1,1,1,1,26,8,54,46,1,14,54,30,0,
+            // Turn 13, actions 154 through 176
+            1,26,8,1,1,1,62,35,14,62,33,48,30,18,56,18,1,13,54,1,1,13,54,
+        };
+        var crystal=new LocalLobby{seed=1653443176};
+        foreach(int action in painterMoves.Take(20))crystal.ReadStep(action);
+        crystal.StartTable();
+        Require(crystal.trinkets.Count==0 && crystal.M(2)==7,"No trinket before selection");
+        crystal.Pick(2);crystal.Verify();
+        int equipped=crystal.trinkets[0].id;
+        Require(crystal.names[equipped]=="BG35_MagicItem_150" && crystal.M(2)==5 &&
+            crystal.Value(crystal.ourHero,GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID)>0,"Paid and equipped");
+        crystal=new LocalLobby{seed=1653443176};
+        foreach(int action in painterMoves.Take(24))crystal.ReadStep(action);
+        crystal.StartTable();crystal.Verify();
+        crystal.Do("roll");
+        var pulse=crystal.latest.Single(e=>e.HasSubSpellStart && e.SubSpellStart.SourceEntityId==crystal.trinkets[0].id);
+        Require(pulse.SubSpellStart.TargetEntityIds.Count==6 && crystal.latest.IndexOf(pulse)<
+            crystal.latest.FindIndex(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==bloodImpact),
+            "Trinket targets include the Fodder before consumption");
+        int rolls=0,targets=0,refills=0;
+        var run=new LocalLobby{seed=1653443176};
+        foreach(int action in painterMoves){
+            run.ReadStep(action);
+            if(action!=1 || run.M(1)<5)continue;
+            rolls++;
+            var buffs=run.Rows("TRIGGER_SHOP");
+            Require(buffs.Count>0 && buffs.All(b=>b[1]=="BG35_MagicItem_150" &&
+                int.Parse(b[5])-int.Parse(b[3])==2 && int.Parse(b[6])-int.Parse(b[4])==2),"Actual refresh bonus");
+            var ids=new HashSet<string>(buffs.Select(b=>b[2]));
+            Require(ids.Count==buffs.Count && run.Rows("FEED").All(f=>ids.Contains(f[2]) && !ids.Contains(f[8])),
+                "Fodder is buffed, the later replacement is not part of this refresh");
+            targets+=ids.Count;
+            refills+=run.Rows("FEED").Count;
+        }
+        Require(rolls==49 && targets==272 && refills==34,"Refresh coverage changed");
+        Console.WriteLine("Trinket payment, 49 refreshes, 272 targets and 34 later refills OK");
+        foreach(int stop in new[]{102,126,137,153,177}){
+            var painter=new LocalLobby{seed=1653443176};
+            foreach(int action in painterMoves.Take(stop))painter.ReadStep(action);
+            painter.StartTable();painter.Verify();
+            int round=painter.M(1);
+            painter.Do("end");
+            var log=painter.latest;
+            int maker=log.Single(e=>e.HasFullEntity && e.FullEntity.Name=="BG34_PreMadeChamp_091" &&
+                painter.Value(e.FullEntity.Entity,GAME_TAG.CONTROLLER)==1).FullEntity.Entity;
+            var gifts=log.Where(e=>e.HasFullEntity && painter.Value(e.FullEntity.Entity,GAME_TAG.CREATOR)==maker &&
+                painter.Value(e.FullEntity.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND).ToList();
+            int begin=log.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==maker && e.PowerStart.TriggerKeyword==(int)GAME_TAG.BACON_RALLY);
+            int attacking=log.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==maker &&
+                e.TagChange.Tag==(int)GAME_TAG.ATTACKING && e.TagChange.Value==1);
+            Require(gifts.Count==(round==9?2:1) && begin>=0 && log.IndexOf(gifts[0])>begin && log.IndexOf(gifts[0])<attacking,
+                "Rally must grant the hand entity before impact "+round);
+            foreach(var gift in gifts){
+                int j=log.IndexOf(gift);
+                Require(log[j-1].HasSubSpellStart && log[j-1].SubSpellStart.SpellPrefabGuid==toHand &&
+                    log[j+1].HasSubSpellEnd && painter.Value(gift.FullEntity.Entity,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.SPELL,
+                    "Combat spell must enter the hand once through its own effect");
+            }
+            if(round==9){
+                int death=log.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==maker && e.PowerStart.TriggerKeyword==(int)GAME_TAG.DEATHRATTLE);
+                int restore=log.FindIndex(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.BOARD_VISUAL_STATE &&
+                    e.TagChange.Value==(int)TAG_BOARD_VISUAL_STATE.SHOP);
+                Require(death>attacking && log.IndexOf(gifts[1])>death && log.IndexOf(gifts[1])<restore && painter.Rows("H").Count==3,
+                    "Deathrattle grant must precede tavern restoration");
+            }
+            if(round==13)Require(painter.Done && painter.M(9)==1 && painter.rounds.Rounds.Last().Combats.Count==2,
+                "Final duel and first place");
+        }
+        Console.WriteLine("Five rally spells and one deathrattle spell, ordered through first place OK");
         var song=new LocalLobby{seed=1892366853,matchRules=Seven|FreeCards|Immortal|EndlessGold};
         foreach(int a in new[]{-4,30,4,3,3,3,3,3,3,1,13,62,47,24,30,13,46,31,11,47,10,47,1})song.ReadStep(a);
         song.StartTable();song.Verify();
@@ -738,7 +905,10 @@ public sealed partial class LocalLobby {
             cariel.Value(rallyHistory[token].FullEntity.Entity,GAME_TAG.CREATOR)==rallyHistory[rally].PowerStart.Source,"Rally before strike and damage");
         Require(cariel.Value(6,GAME_TAG.EXHAUSTED)==0 && cariel.Value(2,GAME_TAG.HEROPOWER_ACTIVATIONS_THIS_TURN)==0,"Power reset");
         cariel.Pick(2);
-        Require(cariel.Value(6,numberTags[2])==2 && cariel.commands.Any(a=>a.key=="power"),"Improved Conviction and rearm");
+        // The third upgrade is health. The client reads (count, attack, health)
+        // from slots (3,1,2), while the engine emits the numbers in text order.
+        Require(cariel.Value(6,numberTags[NumberSlots("BG21_HERO_000p",NumberTemplate("BG21_HERO_000p"),3,false)[2]])==2 &&
+            cariel.commands.Any(a=>a.key=="power"),"Improved Conviction and rearm");
         var free=new LocalLobby{seed=3389840848};
         foreach(int a in new[]{-4,-11,31,11,46,10,46,4,0,32,3,4,0,31,10,46,16,8,54,47,4,0,30,10,47,9,4,50,217,0,31,11,49,3,4,233,0,30,34,46,31,3,46,21,18,9,4,58,54,30,59,52,0,32,13,1,13,54})free.ReadStep(a);
         free.StartTable();

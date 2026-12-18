@@ -43,30 +43,27 @@ public sealed partial class LocalLobby {
         h.Patch(Need(typeof(EndTurnButton),"UpdateButtonText"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"EndText")));
         Hook(h,typeof(Network),"SendChoices","ReceiveChoice");
         Hook(h,typeof(Network),"Concede","QuitTable");
-        Hook(h,typeof(Network),"DisconnectFromGameServer","QuitTable");
+        Hook(h,typeof(Network),"DisconnectFromGameServer","DisconnectTable");
+        Hook(h,typeof(EndGameScreen),"ContinueEvents","ContinueTable");
         Hook(h,typeof(Networking.QueueDispatcher),"IsConnectedToGameServer","Link");
         h.Patch(AccessTools.Method(typeof(Networking.QueueDispatcher),"SendGamePacket",
             new Type[]{typeof(int),typeof(IProtoBuf),typeof(System.Action)}),
             prefix:new HarmonyMethod(Need(typeof(LocalLobby),"LocalOnly")){priority=Priority.First});
     }
-    int DropSlot(string id,int fallback){
-        var def=DefLoader.Get().GetEntityDef(id);
-        int slot=def==null?0:def.GetTag(GAME_TAG.MOVE_MINION_HOVER_TARGET_SLOT);
-        Trace("Drop target "+id+" slot="+slot);
-        return slot!=0?slot:fallback;
-    }
-    int BaseNumber(string id,GAME_TAG tag){
+    static int BaseNumber(string id,GAME_TAG tag){
         var def=DefLoader.Get().GetEntityDef(id);
         return def==null?0:def.GetTag(tag);
     }
-    static string NumberTemplate(string id){return CardTextBuilder.GetRawCardTextInHand(id)??"";}
-    static string MagneticEnchantment(string id){
-        string key=id+"e";
-        return DefLoader.Get().GetEntityDef(key)!=null?key:null;
-    }
-    static bool IsBattlecry(string id){
+    static bool HasDefinition(string id){return DefLoader.Get().GetEntityDef(id)!=null;}
+    static bool HasPrintedTag(string id,GAME_TAG tag){
         var def=DefLoader.Get().GetEntityDef(id);
-        return def!=null && def.HasTag(GAME_TAG.BATTLECRY);
+        return def!=null && def.HasTag(tag);
+    }
+    static string NumberTemplate(string id){return CardTextBuilder.GetRawCardTextInHand(id)??"";}
+    static bool SingleSlot(string id){
+        var def=DefLoader.Get().GetEntityDef(id);
+        var builder=def==null?null:def.GetCardTextBuilder();
+        return builder!=null && builder.GetType().Name=="ScriptDataNum1CardTextBuilder";
     }
     static void EndText(EndTurnButton __instance){
         if(!Table || !host.sent || host.meta==null || host.drafting)return;
@@ -125,6 +122,17 @@ public sealed partial class LocalLobby {
     }
     static bool QuitTable(){
         if(!Table)return true;
+        host.leaving=true;
+        return false;
+    }
+    static bool DisconnectTable(){
+        if(!Table)return true;
+        if(!host.Done)host.leaving=true;
+        return false;
+    }
+    static bool ContinueTable(){
+        if(!Table || !host.Done)return true;
+        host.FinishMatch();
         host.leaving=true;
         return false;
     }
@@ -334,15 +342,31 @@ public sealed partial class LocalLobby {
     }
     int shownHistory;
     void SyncRecent(GameState front){
-        if(historySent==0 || shownHistory==historySent || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0)return;
+        if(historySent==0 || shownHistory==historySent || Done || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0 ||
+            front.GetGameEntity().GetTag(GAME_TAG.TURN)!=M(1))return;
         var manager=PlayerLeaderboardManager.Get();
         if(manager==null || front.GetEntity(SeatBase+1)==null)return;
+        // Wait for every seat, including eliminated players, before asking
+        // the native layout to sort the tiles and resume paused health bars.
+        foreach(var row in Rows("R")){
+            int i=int.Parse(row[1]), id=i==0?ourHero:SeatBase+i;
+            var e=front.GetEntity(id);
+            if(e==null || !seats.ContainsKey(id) ||
+                e.GetTag(GAME_TAG.PLAYER_LEADERBOARD_PLACE)!=seats[id][GAME_TAG.PLAYER_LEADERBOARD_PLACE] ||
+                (i!=0 && e.GetTag(GAME_TAG.HEALTH)-e.GetTag(GAME_TAG.DAMAGE)!=Math.Max(0,int.Parse(row[6]))))return;
+        }
         var recent=manager.GetRecentCombatHistoryForPlayer(1);
         if(recent==null || recent.Count<rounds.Rounds.Count){
             // Preview starts at an arbitrary turn, without a native turn transition.
             manager.UpdateRoundHistory(rounds);
             AccessTools.Method(typeof(PlayerLeaderboardManager),"ApplyIncomingCombatHistory").Invoke(manager,new object[]{false});
         }
+        manager.UpdateLayout(true);
+        recent=manager.GetRecentCombatHistoryForPlayer(1);
+        var hero=front.GetEntity(ourHero);
+        Trace("Leaderboard history="+(recent==null?0:recent.Count)+" turn="+historyTurn+
+            " hp="+(hero.GetTag(GAME_TAG.HEALTH)-hero.GetTag(GAME_TAG.DAMAGE))+" expected="+M(4)+
+            " seats="+Rows("R").Count+" alive="+Rows("R").Count(r=>int.Parse(r[6])>0));
         shownHistory=historySent;
     }
     int observed;
@@ -375,6 +399,12 @@ public sealed partial class LocalLobby {
         var hero=front.GetEntity(ourHero);
         int gold=player==null?-1:player.GetTag(GAME_TAG.RESOURCES)-player.GetTag(GAME_TAG.RESOURCES_USED);
         bool identity=hero!=null && hero.GetCardId()==Appearance(Rows("I")[0][2]);
+        if(!front.IsResponsePacketBlocked())foreach(var trinket in trinkets.Values){
+            var e=front.GetEntity(trinket.id);
+            bool ready=e!=null && e.GetCardId()==trinket.row[3] && e.GetTag(GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
+                e.GetTag(GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET;
+            if(!ready)Trace("Trinket missing card="+trinket.row[3]+" entity="+trinket.id);
+        }
         bool board=BaconBoard.Get()!=null;
         int matching=0,visible=0;bool inSync=true;
         foreach(var piece in cards){
@@ -516,7 +546,8 @@ public sealed partial class LocalLobby {
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
                 UpdateEndButton();
-                if(!fighting && !closing){SyncRecent(front);InspectTable(now);FinishMatch();if(!galleryOpen)InputFrame();}
+                if(Done){FinishMatch();return;}
+                if(!fighting && !closing){SyncRecent(front);InspectTable(now);if(!galleryOpen)InputFrame();}
             }catch(Exception e){Fail(e);}
         }
         if(leaving && mode==SceneMgr.Mode.GAMEPLAY){

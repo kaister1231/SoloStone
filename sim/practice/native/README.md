@@ -1,4 +1,4 @@
-# SoloStone 本地战棋开发版 0.6.18
+# SoloStone 本地战棋开发版 0.6.19
 
 实测范围见 [CHECKPOINT.md](CHECKPOINT.md)。[经典案例](CASES.md) 和 [待核实事项](OPEN_QUESTIONS.md) 记录已复现问题与待验证的原版规则。限定已有 SoloStone 的本地副本，源码包不含客户端依赖和账户信息。
 
@@ -42,6 +42,25 @@ python -B -X utf8 check_custom.py $lib
 - 在独立编译目录执行 python -X utf8 prepare_replay.py $autoTavern $observed，第一项为 AutoTavern 源码根目录，第二项为尚不存在的输出目录。将编译工程的 taverngym 路径依赖指向 observed/crates/taverngym。使用当前目录的 bridge.rs 构建 cdylib，产物 practice_board.dll 在本次部署中命名为 practice_sandbox.dll。按相邻 decision 目录说明准备 taverngym、policy.inc 和 preset.json，保留独立练习插件绑定的旧库。原生大厅依赖 lobby_replay、动作预览、选择状态、动态卡面值和关键字数据，不能混用旧的模拟库。构建插件时把 Combat.cs.in 和其他模板放在同一目录。
 - 在完整源码工作树中，给 check_table.ps1 追加 -Admission 可运行仓库的 NativeAdmission R7 规则。需要 global.json 指定的 .NET SDK 和仓库内 tests、engine 的源文件。默认独立检查不需要上述目录。
 - 只需测试原生入口时，在离线客户端关闭后备份 LocalLobby.dll 并替换为新编译的同名文件。退出离线副本后可恢复备份。F8、F9 使用独立插件，原生入口不依赖这两个插件。不要提交本机生成的源码、二进制、游戏资源或日志。
+
+## 卡面字段验收
+
+模拟器、客户端语言、适配器和卡库版本需对应。使用按上节准备的编译工程和安装了 UnityPy 的 Python 环境。将 $engine 指向该工程，$audit 指向新的独立目录。先执行构建，回到本目录后运行以下命令。
+
+~~~powershell
+New-Item -ItemType Directory -Path $audit -ErrorAction Stop
+Push-Location $engine
+try {
+    cargo test --lib --release --offline --locked preview_catalog -- --nocapture > "$audit/probe.txt"
+    if ($LASTEXITCODE) { throw "preview_catalog failed" }
+} finally { Pop-Location }
+$unity = (Get-Item "$client/UnityPlayer.dll").VersionInfo.ProductVersion.Split(' ')[0]
+python -B -X utf8 scan_parity.py --cards $cards --dbf "$client/Data/Win/dbf.unity3d" --unity $unity --probe "$audit/probe.txt" --out $audit
+if ($LASTEXITCODE) { throw "scan_parity failed" }
+./check_table.ps1 -OfflineRoot $client -OutputDirectory $out -BoardLibrary $lib -Admission -Definitions $audit
+~~~
+
+扫描默认使用简体中文。客户端导出的数字模板、标签、模拟器探测记录和覆盖明细只放在本机。消息验收成功后，给 accept_match.py 追加 `--definitions $audit`。它会比对探测编号和覆盖结果，列出两组输入中真正变化的脚本和待核对的模板。未指定 -Definitions 的消息测试只覆盖基础行为，无法证明实机字段匹配。旧日志中没有对应诊断记录的项目在报告里标为未观测。
 
 ## 测试操作
 

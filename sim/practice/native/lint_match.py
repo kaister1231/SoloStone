@@ -259,14 +259,53 @@ def adapter(text):
     mismatches={}
     total=0
     session=0
+    result=None
+    gains=set()
+    seen=Counter()
+    observed={0:seen}
     for n,s in enumerate(text.splitlines(),1):
         if re.search(r'Session \d+ action=-(?:1|4) ',s):
             session+=1
             names.clear();costs.clear()
             rev=gold=turn=0
+            result=None
+            gains.clear()
+            seen=observed[session]=Counter()
+        m=re.search(r'Trinket refresh card=(\S+) targets=(\d+) changed=(\d+) animated=(\d+) plusTwo=(\d+)',s)
+        if m:
+            targets,changed,animated,plus_two=map(int,m.groups()[1:])
+            seen['trinket']+=1
+            seen['targets']+=targets
+            seen['fx']+=animated
+            if changed!=animated:
+                rows.append(dict(line=n,turn=turn,rule='TRINKET_FX',level='复查',target=m[1],detail=f'{changed} 个属性变化，{animated} 个特效目标'))
+            if m[1]=='BG35_MagicItem_150' and targets!=plus_two:
+                rows.append(dict(line=n,turn=turn,rule='TRINKET_BUFF',level='复查',target=m[1],detail=f'{targets} 个目标中 {plus_two} 个获得 +2/+2，检查属性限制和增幅'))
+        if 'Trinket missing card=' in s:
+            rows.append(dict(line=n,turn=turn,rule='TRINKET_ENTITY',level='高',target='饰品',detail='未找到对应的已装备饰品实体'))
+        m=re.search(r'Combat gain source=(\S+) via=(\S+) card=(\S+) entity=(\d+)',s)
+        if m:
+            seen[m[2]]+=1
+            if m[4] in gains:
+                rows.append(dict(line=n,turn=turn,rule='DUPLICATE_GAIN',level='高',target=m[1],detail='同一张战斗奖励重复进手'))
+            gains.add(m[4])
+        elif 'Combat gain deferred hand=' in s:
+            rows.append(dict(line=n,turn=turn,rule='LATE_GAIN',level='复查',target='战斗入手',detail='未能把入手事件关联到触发者，检查手牌上限、消耗或合成'))
+        m=re.search(r'(Result queued|Native result) turn=(\d+) place=(\d+)',s)
+        if m:
+            stamp=(int(m[2]),int(m[3]))
+            if m[1]=='Result queued':
+                seen['queue']+=1
+                result=stamp
+            else:
+                seen['result']+=1
+                if stamp!=result:
+                    rows.append(dict(line=n,turn=stamp[0],rule='RESULT_ORDER',level='高',target='结算顺序',detail='终局回调缺少同回合、同名次的结算消息'))
+                result=None
         m=re.search(r'Leaderboard history=(\d+) turn=(\d+) hp=(-?\d+) expected=(-?\d+)',s)
         if m:
             count,finished,hp,expect=map(int,m.groups())
+            seen['history']+=1
             if finished and not count:
                 rows.append(dict(line=n,turn=turn,rule='HISTORY',level='高',target='左侧战斗记录',detail=f'已结算 {finished} 轮，未读到记录'))
             if hp!=max(0,expect):
@@ -317,7 +356,8 @@ def adapter(text):
         if m:rows.append(dict(line=n,turn=turn,rule='RESIDUAL',level='高',target='#'+m[1],detail='客户端仍保留 '+m[2]))
         if re.search(r'Timewarp remaining=\d+ regular=[1-9]',s):
             rows.append(dict(line=n,turn=turn,rule='OVERLAP',level='高',target='商店',detail='普通商品与时空商品同时存在'))
-    return dict(checked=total,mismatch=mismatches,abilities=list(ability.values()),alerts=rows)
+    return dict(checked=total,mismatch=mismatches,abilities=list(ability.values()),alerts=rows,
+                observed={k:v for k,v in observed.items() if k or v})
 
 def run(paths,reference,adapter_path,output):
     basegames=parse(reference) if reference else []
@@ -347,6 +387,12 @@ def run(paths,reference,adapter_path,output):
     for a in ordered:lines.append('|'+'|'.join(str(a.get(k,'')).replace('|','/') for k in 'level rule game turn phase line time source target detail'.split())+'|')
     if not ordered:lines+=['','未命中当前规则。']
     if adapter_path:
+        lines+=['','## 插件日志覆盖','','按插件启动对局的顺序分组。0 号段缺少开局标记。未观测可能是条件未触发、旧版本缺字段或记录截断。特效目标数只反映消息，画面仍需核对。','',
+                '|局段|饰品触发组|目标|特效目标|进击入手|亡语入手|左栏读回|结算入队|结算回调|','|---|---:|---:|---:|---:|---:|---:|---:|---:|']
+        for section,counts in audit['observed'].items():
+            keys=('trinket','targets','fx','rally','deathrattle','history','queue','result')
+            lines.append(f"|{section}|"+'|'.join(str(counts.get(k,'未观测')) for k in keys)+'|')
+        if not audit['observed']:lines+=['','未观测到可识别的对局或专项事件。']
         lines+=['','## 发动扫描','',f"客户端与模拟器可对照 {audit['checked']} 条，差异 {len(audit['mismatch'])} 条。普通与金色分别统计。负数代表缺少对应脚本或卡牌。",'','|卡牌编号|卡面费用|规则费用|','|---|---:|---:|']
         for c,(cost,rule) in sorted(audit['mismatch'].items()):lines.append(f'|{c}|{cost}|{rule}|')
         lines+=['','### 本局可用性变化','','|回合|日志行|卡牌|费用|铸币|结果|','|---:|---:|---|---:|---:|---|']

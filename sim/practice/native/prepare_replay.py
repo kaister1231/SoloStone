@@ -30,6 +30,37 @@ edit('engine.rs', 'pub fn hero_damage_ex(', '        self.hero_hit_by = prev_by;
             self.rewind_hero_damage(side);
         }""")
 
+# All tier-relative effects use the same seat limit as the upgrade action.
+# Do not change fixed Tier 6 rewards or the indexing of six-element arrays.
+edit('engine.rs', '    pub fn tier(&self, side: Side)', '    pub fn tier(&self, side: Side)', """
+    pub(crate) fn recruit_tier_limit(&self, side: Side) -> u8 {
+        self.g.cfg.max_regular_tier + u8::from(self.player_ref(side).is_some_and(|p| p.tier7))
+    }
+""", False)
+
+def tier_rule(module, card, old, new):
+    path = crate/'src'/'content'/(module+'.rs')
+    text = path.read_text(encoding='utf8')
+    start = text.index('\n            "'+card+'",')
+    index = text.index(old, start)
+    if index-start > 2200 or '\n        ),' in text[start:index]:
+        raise ValueError(f'Unexpected location for {card}')
+    path.write_text(text[:index]+new+text[index+len(old):], encoding='utf8')
+
+for module,card,expr in [
+        ('heroes_active','TB_BaconShop_HP_011','m.tier + 1'),
+        ('heroes_active','TB_BaconShop_HP_052','tier + up'),
+        ('buddies_b','TB_BaconShop_HERO_02_Buddy','tier + up'),
+        ('buddies_b','TB_BaconShop_HERO_28_Buddy','c.tier(me.side) + 1'),
+        ('buddies_c','TB_BaconShop_HERO_55_Buddy','tier + up'),
+        ('darkmoon','BGS_Treasures_006','tier + 1'),
+        ('trinkets_p8','BG30_MagicItem_416t','tier + 1')]:
+    tier_rule(module,card,f'({expr}).min(6)',f'({expr}).min(c.recruit_tier_limit(me.side))')
+for module,card in [('quests','BG27_Reward_504t'),('spells_p2','BG30_804')]:
+    tier_rule(module,card,'let Some(new) = c.random_minion(|d| d.tier == (tier + 1).min(6))',
+              'let next_tier = (tier + 1).min(c.recruit_tier_limit(me.side));\n'
+              '                let Some(new) = c.random_minion(|d| d.tier == next_tier)')
+
 # Retain the normal turn-ending frame. Only an actual follow-up strike
 # needs an extra frame, after deaths and before the next exchange.
 edit('combat.rs', 'fn attack_turn(', '        do_attack(ctx, side, attacker, target);',
@@ -57,10 +88,34 @@ edit('flow.rs', 'pub fn end_turn(', '        pl.last_board = pl.board.clone();',
 # Keep pre-impact effects separate from the exchange, including repeated
 # triggers and effects inherited from an attachment. The pending attack
 # belongs to the next damage frame. No RNG, rules, or card effects change.
-edit('engine.rs', 'pub struct CombatFrame {', '    pub attacks: Vec<(EntityId, EntityId)>,',
-     '\n    #[serde(skip)]\n    pub observed_rally: Option<(EntityId, EntityId)>,')
+# Capture successful additions, not the contents of a full hand after combat.
+# The owner and the hand instance distinguish mirror matches and duplicates.
+edit('engine.rs', 'pub struct CombatFrame {', '    pub attacks: Vec<(EntityId, EntityId)>,', """
+    #[serde(skip)]
+    pub observed_rally: Option<(EntityId, EntityId)>,
+    #[serde(skip)]
+    pub observed_gains: Vec<(EntityId, EntityId, bool)>,""")
+edit('engine.rs', '    pub frame_attacks:', '    pub frame_attacks: Vec<(EntityId, EntityId)>,', """
+    pub(crate) observed_origin: Option<(EntityId, bool)>,
+    observed_gains: Vec<(EntityId, EntityId, bool)>,""")
+edit('engine.rs', 'frame_attacks: Vec::new()', 'frame_attacks: Vec::new(),',
+     '\n            observed_origin: None, observed_gains: Vec::new(),')
+for file, call, ctx, origin in [
+    ('combat.rs','            fx(ctx, me, defender);','ctx','(attacker, true)'),
+    ('engine.rs','                dr(self, me);','self','(m.eid, false)'),
+]:
+    indent=call[:len(call)-len(call.lstrip())]
+    edit(file,call,call,f'{indent}let origin = {ctx}.observed_origin.replace({origin});\n',False)
+    edit(file,call,call,f'\n{indent}{ctx}.observed_origin = origin;')
+edit('engine.rs','fn add_to_hand_impl(', '        self.emit(Event::CardAdded { side, hid });', """
+        if p == 0 && self.combat && self.g.cfg.record_log {
+            if let Some((source, rally)) = self.observed_origin {
+                self.observed_gains.push((source, hid, rally));
+            }
+        }
+""",False)
 edit('engine.rs', 'pub fn frame(&mut self)', '        self.frames.push(CombatFrame {',
-     '\n            observed_rally: None,')
+     '\n            observed_rally: None,\n            observed_gains: std::mem::take(&mut self.observed_gains),')
 edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
             if ctx.g.cfg.record_log {
                 let hits = std::mem::take(&mut ctx.frame_attacks);
@@ -174,10 +229,34 @@ edit("recruit.rs","self.run_board_hook(side, |s| s.on_fill_shop", "        self.
 with (crate/"src/lib.rs").open("a",encoding="utf8") as lib:
     lib.write("""
 pub type FeedObserver = fn(usize, &state::Minion, u32, i32, i32, i32, i32, u32);
+pub type ShopObserver = fn(&str, u32, i32, i32, i32, i32);
 thread_local! {
+    pub static SHOP_OBSERVER: std::cell::Cell<Option<ShopObserver>> = const { std::cell::Cell::new(None) };
     pub static FEED_OBSERVER: std::cell::Cell<Option<FeedObserver>> = const { std::cell::Cell::new(None) };
 }
 """)
+# Observe the refresh listener itself. Fodder refills occur later and must
+# never be mistaken for missed targets or given a second buff.
+refresh_fx='                    fx(self, me, &e);'
+edit('engine.rs',refresh_fx,refresh_fx,"""
+                    let watch = crate::SHOP_OBSERVER.get().filter(|_| {
+                        self.owner[s] == Some(0) && matches!(&e, Event::Refreshed{side,..} if *side==s)
+                            && self.player_ref(s).is_some_and(|p|p.trinkets.contains(&card))
+                    }).map(|record| {
+                        let targets=self.tavern_minions(s).into_iter().filter_map(|id|{
+                            self.find_any(id).map(|m|(id,m.atk,m.hp))
+                        }).collect::<Vec<_>>();
+                        (record,targets)
+                    });
+""",False)
+edit('engine.rs',refresh_fx,refresh_fx,"""
+                    if let Some((record,targets))=watch {
+                        for (id,a,h) in targets {
+                            if let Some(m)=self.find_any(id){
+                                record(&db().get(card).id,m.eid,a,h,m.atk,m.hp);
+                            }
+                        }
+                    }""")
 edit("recruit.rs","pub fn feed_fodder(","            self.consume(side, demon, sid, mult);","""
             let frame=if p==0 {crate::FEED_OBSERVER.get().and_then(|record|{
                 let food=self.g.players[p].shop[pos].item.as_minion()?.clone();

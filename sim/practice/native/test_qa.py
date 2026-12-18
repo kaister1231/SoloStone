@@ -6,6 +6,8 @@ import lint_match as lint
 import check_lobby
 from check_handoff import sessions, status
 from scan_activation import compare
+from scan_parity import shape
+from accept_match import preview_coverage
 
 def scan(*lines):
     g=lint.Scan()
@@ -29,6 +31,61 @@ HIT='TAG_CHANGE Entity=7 tag=DAMAGE value=2'
 BUFF='TAG_CHANGE Entity=7 tag=ATK value=6'
 END='BLOCK_END'
 class LogTests(unittest.TestCase):
+    def test_missing_observations_are_not_carried_to_next_session(self):
+        start='Session 12 action=-4 turn=0'
+        trigger='Trinket refresh card=BG35_MagicItem_150 targets=6 changed=6 animated=0 plusTwo=6'
+        result=lint.adapter('\n'.join([start,trigger,start]))['observed']
+        self.assertEqual(result[1]['targets'],6)
+        self.assertIn('fx',result[1])
+        self.assertEqual(result[1]['fx'],0)
+        self.assertNotIn('fx',result[2])
+        self.assertNotIn('trinket',result[2])
+
+    def test_preview_coverage_rejects_missing_or_stale_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)
+            (path/'previews.tsv').write_text('A\t1\t2\t24\nB\t0\t1\t1\n',encoding='utf8')
+            first='A\tmapped\tchanged\tn=2\tn=24\n'
+            other='B\treview\tsteady\ta=1\ta=1\n'
+            out=path/'coverage.tsv'
+            out.write_text(first+other,encoding='utf8')
+            self.assertIn('B',preview_coverage(path)[-1])
+            for broken in (first,first+first+other,first.replace('n=24','n=2')+other):
+                out.write_text(broken,encoding='utf8')
+                with self.assertRaises(ValueError):preview_coverage(path)
+
+    def test_trinket_rules_and_presentation_are_separate(self):
+        prefix='Trinket refresh card=BG35_MagicItem_150 targets=6 changed='
+        self.assertFalse(lint.adapter(prefix+'6 animated=6 plusTwo=6')['alerts'])
+        broken=prefix+'5 animated=4 plusTwo=5\nTrinket missing card=BG35_MagicItem_150'
+        self.assertEqual({x['rule'] for x in lint.adapter(broken)['alerts']},
+                         {'TRINKET_BUFF','TRINKET_FX','TRINKET_ENTITY'})
+
+    def test_combat_gains_and_result_order(self):
+        gain='Combat gain source=X via=rally card=Y entity=42'
+        result='Native result turn=13 place=1'
+        queued='Result queued turn=13 place=1'
+        self.assertFalse(lint.adapter('\n'.join([gain,queued,result]))['alerts'])
+        broken=[gain,gain,'Combat gain deferred hand=7 source=8',queued,result.replace('place=1','place=4')]
+        self.assertEqual({x['rule'] for x in lint.adapter('\n'.join(broken))['alerts']},
+                         {'DUPLICATE_GAIN','LATE_GAIN','RESULT_ORDER'})
+
+    def test_template_shape(self):
+        self.assertEqual(shape('生命+{1}@+{0}/+{1}'),'{1} @ {0} {1}')
+        self.assertEqual(shape('#ALT(@2,@2,0)'), '# @2 @2 0')
+        self.assertEqual(shape('每4次，剩余@次'), '4 @')
+
+    def test_packet_checks_share_rule_implementation(self):
+        import re
+        source=Path(__file__).parent
+        if not (source/'TableState.cs.in').is_file():
+            self.skipTest('C# sources not installed with the standalone log tools')
+        common=(source/'TableState.cs.in').read_text(encoding='utf-8-sig')
+        for name in ('DropSlot','MagneticEnchantment','IsBattlecry','ApplyNumbers','NumberSlots'):
+            method=r'(?m)^\s*(?:static\s+)?(?:void|bool|int|int\[\]|string)\s+'+name+r'\('
+            self.assertEqual(len(re.findall(method,common)),1)
+            for f in ('LobbySession.cs.in','TableChecks.cs.in'):
+                self.assertNotRegex((source/f).read_text(encoding='utf-8-sig'),method)
     def test_preview_checks_the_target_and_the_per_cast_value(self):
         def play(shown,card='BG26_814',dest=7):
             return scan(f'FULL_ENTITY - Creating ID=5 CardID={card}',

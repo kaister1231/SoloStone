@@ -21,23 +21,16 @@ public sealed partial class LocalLobby {
         return d==null?id:d.GetName();
     }
     void FinishMatch(){
-        if(resultsDone || !Done || opening || fighting || closing || leaving)return;
+        if(resultsDone || !Done || opening || leaving)return;
         var state=GameState.Get();
-        if(state==null || state.GetGameEntity()==null || state.GetGameEntity().GetTag(GAME_TAG.TURN)!=M(1))return;
-        if(DialogManager.Get()==null || DialogManager.Get().ShowingDialog())return;
+        if(state==null || !state.IsGameOver())return;
         LoadBook();
         var places=Rows("Z").OrderBy(x=>int.Parse(x[1])).Select(x=>int.Parse(x[2])).ToArray();
         if(places.Length!=8 || places[0]==0)return;
         resultsDone=true;
         bool counted=!practiceMatch && book.Record(resultKey,places);
         if(counted)SaveBook();
-        string top=string.Join("\n",Enumerable.Range(0,8).OrderBy(i=>places[i]).Take(3).Select(i=>
-            "第 "+places[i]+" 名　"+book.list[i].name+"　"+HeroName(Rows("R")[i][5])).ToArray());
-        string stats=practiceMatch?"测试对局不计战绩":(!counted || profileError?"这局未存入档案":book.list[0].Summary());
-        DialogManager.Get().ShowUniquePopup(new AlertPopup.PopupInfo{
-            m_id="LOCAL_BACON_RESULT",m_headerText=book.list[0].name+"　获得第 "+places[0]+" 名",
-            m_text=top+"\n\n"+stats,m_showAlertIcon=false,m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,
-            m_cancelText="返回战棋大厅",m_keyboardEscIsCancel=true,m_responseCallback=(r,data)=>{leaving=true;}});
+        Trace("Native result turn="+M(1)+" place="+places[0]+" recorded="+(counted && !profileError));
     }
 
     sealed class Look {

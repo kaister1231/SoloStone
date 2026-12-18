@@ -71,7 +71,35 @@ public sealed partial class LocalLobby {
     sealed class FightFrame {
         public readonly Dictionary<string,Fighter> units=new Dictionary<string,Fighter>();
         public string[] rally;
+        public readonly List<string[]> gains=new List<string[]>();
         public readonly List<string[]> strikes=new List<string[]>();
+    }
+    void CombatGains(PegasusGame.PowerHistory h,PegasusGame.PowerHistory packet,FightFrame step,
+        Dictionary<string,Fighter> old,bool rally){
+        foreach(var gain in step.gains.Where(v=>v[3]==(rally?"1":"0"))){
+            Fighter host;
+            var hand=Rows("HID").FirstOrDefault(r=>r[2]==gain[2]);
+            var card=hand==null?null:cards.FirstOrDefault(p=>p.zone=="H" && p.row[1]==hand[1]);
+            var evt=card==null?null:packet.List.FirstOrDefault(e=>e.HasFullEntity && e.FullEntity.Entity==card.id);
+            // Do not create a new instance for a full hand, a consumed card,
+            // or a card we cannot tie back to its actual combat source.
+            if(evt==null || !old.TryGetValue(gain[1],out host) || host.side!=1 ||
+                (rally && (step.rally==null || step.rally[1]!=gain[1]))){
+                Trace("Combat gain deferred hand="+gain[2]+" source="+gain[1]);continue;
+            }
+            packet.List.Remove(evt);
+            if(!rally){
+                BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,host.Id,0);
+                h.List.Last().PowerStart.TriggerKeyword=(int)GAME_TAG.DEATHRATTLE;
+            }
+            if(!evt.FullEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.CREATOR))
+                evt.FullEntity.Tags.Add(Tag(GAME_TAG.CREATOR,host.Id));
+            StartEffect(h,toHand,host.Id);
+            h.List.Add(evt);
+            StopEffect(h);
+            if(!rally)EndBlock(h);
+            Trace("Combat gain source="+host.def+" via="+(rally?"rally":"deathrattle")+" card="+card.row[2]+" entity="+card.id);
+        }
     }
     bool Fight(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor){
         int size=lobby_replay(IntPtr.Zero,UIntPtr.Zero);
@@ -92,6 +120,7 @@ public sealed partial class LocalLobby {
             var r=line.Split('|');
             if(r[0]=="F"){frame=new FightFrame();frames.Add(frame);continue;}
             if(r[0]=="RALLY"){frame.rally=r;continue;}
+            if(r[0]=="GAIN"){frame.gains.Add(r);continue;}
             if(r[0]=="A"){frame.strikes.Add(r);continue;}
             if(r[0]!="U")continue;
             var slot=int.Parse(r[3]);
@@ -151,6 +180,7 @@ public sealed partial class LocalLobby {
                 }
                 BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,source,0);
                 h.List.Last().PowerStart.TriggerKeyword=(int)GAME_TAG.BACON_RALLY;
+                CombatGains(h,packet,step,old,true);
                 Trace("Rally "+host.def+" before impact spawned="+added.Count);
                 rallies++;
             }
@@ -207,6 +237,7 @@ public sealed partial class LocalLobby {
                 }
                 foreach(var u in now.Values.Where(v=>!added.Contains(v)))
                     Delta(h,u.Id,GAME_TAG.ZONE_POSITION,old[u.key].slot,u.slot);
+                CombatGains(h,packet,step,old,false);
                 foreach(var u in added){
                     // A reborn unit is a new entity. Keep the old body in
                     // the graveyard and attribute the summon to that body.
@@ -230,6 +261,7 @@ public sealed partial class LocalLobby {
                 }
                 if(source==0 || dead.Count!=0)EndBlock(h);
             }
+            else CombatGains(h,packet,step,old,false);
             if(source!=0)EndBlock(h);
             old=now;
         }
@@ -257,6 +289,15 @@ public sealed partial class LocalLobby {
             EndBlock(h);
         }
         if(outcome!=2 || damage<=0)HeroVitals(h,startHp,startArmor);
+        Trace("Fight turn="+turn+" frames="+frames.Count+" rallies="+rallies+" strikes="+hits+" skipped="+skipped+" deaths="+fallen+
+            " summoned="+summoned+" damage="+damage+" outcome="+outcome);
+        if(Done){
+            // There is no recruit phase after the final strike. Keep the
+            // fighters visible for the client's own game-over sequence.
+            packet.List.Clear();
+            packet.List.AddRange(h.List);
+            return true;
+        }
         BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
         foreach(var u in old.Values){
             SetTag(h,u.Id,GAME_TAG.ZONE_POSITION,0);SetTag(h,u.Id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
@@ -285,8 +326,6 @@ public sealed partial class LocalLobby {
         }
         EndBlock(h);
         packet.List.InsertRange(0,h.List);
-        Trace("Fight turn="+turn+" frames="+frames.Count+" rallies="+rallies+" strikes="+hits+" skipped="+skipped+" deaths="+fallen+
-            " summoned="+summoned+" damage="+damage+" outcome="+outcome);
         return true;
     }
     void SpawnFighter(PegasusGame.PowerHistory h,Fighter f){

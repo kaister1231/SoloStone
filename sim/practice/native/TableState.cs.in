@@ -193,6 +193,7 @@ public sealed partial class LocalLobby {
                 SeatValue(h,id,GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(row[3]));
             }
             SeatValue(h,id,GAME_TAG.PLAYER_LEADERBOARD_PLACE,place);
+            if(i!=0)TrinketTags(h,id,i,row[8]);
         }
         if(init)Trace("Roster heroes="+players.Count+" bots="+(players.Count-1)+" next="+Rows("R")[0][9]);
     }
@@ -372,7 +373,7 @@ public sealed partial class LocalLobby {
         }
         giftCreated=false;giftVisible=false;
         returnShelf.List.Clear();warpActive=false;warpSource=0;warpFunds=0;warpUsed=0;stock.Clear();warpBought=null;
-        powers.Clear();
+        powers.Clear();trinkets.Clear();
         SyncPowers(h);
         Standings(h,true);
         if(finisher>0 && ourHero<HeroFirst)SetTag(h,ourHero,GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher);
@@ -480,10 +481,24 @@ public sealed partial class LocalLobby {
         GAME_TAG.BACON_ELEMENTAL_BUFFATKVALUE,GAME_TAG.BACON_ELEMENTAL_BUFFHEALTHVALUE};
     int[] bonuses;
     static readonly int[] noNumbers=new int[0];
+    int DropSlot(string id,int fallback){
+        int slot=BaseNumber(id,GAME_TAG.MOVE_MINION_HOVER_TARGET_SLOT);
+        Trace("Drop target "+id+" slot="+slot);
+        return slot!=0?slot:fallback;
+    }
+    static bool IsBattlecry(string id){return HasPrintedTag(id,GAME_TAG.BATTLECRY);}
+    static string MagneticEnchantment(string id){return HasDefinition(id+"e")?id+"e":null;}
     // The simulator returns numbers in text order. The native formatter
     // reads zero-based {n} placeholders and one-based @n references.
     static int[] NumberSlots(string id,string raw,int count,bool unit){
-        if(count==1 && (id=="BG26_814" || id=="BG26_814_G"))return new[]{1};
+        // A bare @ is a substitution for the single-slot builder, but a
+        // variant separator for compound stat templates (health vs both).
+        // Ignore other variants when counting the numeric fields.
+        if(raw.Contains("@") && !raw.Contains("#")){
+            if(SingleSlot(id))raw=raw.Replace("@","{0}");
+            else if(raw.Contains("{"))raw=raw.Substring(0,raw.IndexOf('@'));
+        }
+        if(raw.Length==0 && count==1 && (id=="BG26_814" || id=="BG26_814_G"))return new[]{1};
         var tokens=System.Text.RegularExpressions.Regex.Matches(raw,@"\{([0-5])\}|@([1-6])(?!\d)|[0-9]+");
         var slots=new List<int>();
         foreach(System.Text.RegularExpressions.Match token in tokens){
@@ -1024,6 +1039,39 @@ public sealed partial class LocalLobby {
         }
         giftTier=low;giftMax=high;giftRemaining=remaining;giftSpent=spent;giftReady=ready;
     }
+    readonly Dictionary<int,Piece> trinkets=new Dictionary<int,Piece>();
+    void TrinketTags(PegasusGame.PowerHistory h,int hero,int seat,string power){
+        var held=Rows("TRINKET").Where(x=>x[1]==seat.ToString()).OrderBy(x=>int.Parse(x[2])).ToArray();
+        var slots=new[]{GAME_TAG.BACON_FIRST_TRINKET_DATABASE_ID,GAME_TAG.BACON_SECOND_TRINKET_DATABASE_ID};
+        bool fromPower=power=="BG30_HERO_304p" || power=="BG32_HERO_002p";
+        int pos=0;
+        foreach(var tag in new[]{GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID,slots[0],slots[1]}){
+            int value=pos<held.Length && (fromPower || tag!=GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID)?
+                int.Parse(held[pos++][4]):0;
+            if(value!=0 || (seats.ContainsKey(hero) && seats[hero].ContainsKey(tag)))SeatValue(h,hero,tag,value);
+        }
+    }
+    void SyncTrinkets(PegasusGame.PowerHistory h){
+        var owned=Rows("TRINKET").Where(x=>x[1]=="0").ToDictionary(x=>int.Parse(x[2]));
+        if(trinkets.Count==0 && owned.Count==0)return;
+        bool had=trinkets.Count>0;
+        foreach(var slot in trinkets.Keys.ToList()){
+            if(owned.ContainsKey(slot) && owned[slot][3]==trinkets[slot].row[3])continue;
+            SetTag(h,trinkets[slot].id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
+            trinkets.Remove(slot);
+        }
+        if(had!=(owned.Count>0))SetTag(h,1,GAME_TAG.BACON_TRINKETS_ACTIVE,had?0:1);
+        foreach(var pair in owned.OrderBy(x=>x.Key)){
+            if(trinkets.ContainsKey(pair.Key))continue;
+            var item=new Piece{id=nextId++,row=pair.Value};
+            trinkets.Add(pair.Key,item);
+            Full(h,item.id,pair.Value[3],(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET,1,pair.Key+1,
+                Tag(GAME_TAG.CREATOR,ourHero),Tag(GAME_TAG.BACON_TRINKET,1),Tag(GAME_TAG.COST,0));
+            Trace("Trinket equipped card="+pair.Value[3]+" entity="+item.id);
+        }
+        var hero=Rows("R").First(r=>r[1]=="0");
+        TrinketTags(h,ourHero,0,hero[8]);
+    }
     void PrepareChoice(PegasusGame.PowerHistory h){
         choiceSlots.Clear();
         bool target=Rows("T")[0][1]=="指定目标";
@@ -1104,12 +1152,26 @@ public sealed partial class LocalLobby {
     void Publish(PegasusGame.PowerHistory h){
         commands.Clear();movable.Clear();abilities.Clear();blockedUses.Clear();
         var menu=new PegasusGame.AllOptions{Id=++revision};
+        if(Done){
+            // The final turn number need not change. Queue the result behind
+            // the actual attack, damage and leaderboard history.
+            int place=M(9);
+            if(place<1 || place>8)throw new InvalidDataException("Invalid final place");
+            SetTag(h,1,GAME_TAG.STEP,(int)TAG_STEP.FINAL_WRAPUP);
+            SetTag(h,2,GAME_TAG.PLAYSTATE,(int)(place<=4?TAG_PLAYSTATE.WON:TAG_PLAYSTATE.LOST));
+            SetTag(h,1,GAME_TAG.STEP,(int)TAG_STEP.FINAL_GAMEOVER);
+            SetTag(h,1,GAME_TAG.STATE,(int)TAG_STATE.COMPLETE);
+            SendRounds();
+            Send(19,h);
+            Trace("Result queued turn="+M(1)+" place="+place+" events="+h.List.Count);
+            return;
+        }
         bool endShop=warpActive && !Warp;
         if(warpBought!=null){
             SetTag(h,warpBought.id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
             warpBought=null;
         }
-        UpdateTavern(h);SyncGift(h);
+        UpdateTavern(h);SyncGift(h);SyncTrinkets(h);
         if(Pending)PrepareChoice(h);
         Offer(menu,"end",0);foreach(var slot in powers.Keys.OrderBy(i=>i))Offer(menu,"power",PowerId(slot));
         Offer(menu,"up",7);Offer(menu,"roll",8);Offer(menu,"ice",9);
@@ -1242,9 +1304,25 @@ public sealed partial class LocalLobby {
     // an identical name elsewhere in the hand is not a buff.
     // The simulator has already resolved the refresh. Move only the matching
     // replacement and replay stats using instance IDs, including duplicate cards.
+    void TrinketHistory(PegasusGame.PowerHistory delta,Dictionary<string,int> targets){
+        foreach(var group in Rows("TRIGGER_SHOP").GroupBy(r=>r[1])){
+            var item=trinkets.Values.FirstOrDefault(p=>p.row[3]==group.Key);
+            if(item==null){Trace("Trinket missing card="+group.Key);continue;}
+            var changes=group.Where(r=>r[3]!=r[5] || r[4]!=r[6]).ToList();
+            var changed=changes.Where(r=>targets.ContainsKey(r[2])).Select(r=>targets[r[2]]).Distinct().ToArray();
+            if(changed.Length>0){
+                BeginBlock(delta,PegasusGame.HistoryBlock.Type.TRIGGER,item.id,0);
+                Pulse(delta,arcaneImpact,item.id,changed);
+                EndBlock(delta);
+            }
+            Trace("Trinket refresh card="+group.Key+" targets="+group.Count()+" changed="+changes.Count+
+                " animated="+changed.Length+" plusTwo="+group.Count(r=>int.Parse(r[5])-int.Parse(r[3])==2 && int.Parse(r[6])-int.Parse(r[4])==2));
+        }
+    }
     void FeedHistory(PegasusGame.PowerHistory delta,List<Piece> before){
         var feeds=Rows("FEED");
-        if(feeds.Count==0)return;
+        if(feeds.Count==0 && Rows("TRIGGER_SHOP").Count==0)return;
+        var targets=cards.Where(p=>p.zone=="S" && p.Unit && p.instance!=null).ToDictionary(p=>p.instance,p=>p.id);
         var stats=new HashSet<int>();
         var late=new List<PegasusGame.PowerHistoryData>();
         var opening=new PegasusGame.PowerHistory();
@@ -1263,6 +1341,7 @@ public sealed partial class LocalLobby {
             }
             var old=before.FirstOrDefault(p=>p.zone=="S" && p.instance==f[2]);
             int food=old==null?nextId++:old.id;
+            targets[f[2]]=food;
             if(old==null){
                 Full(opening,food,f[9],4,2,slot,Tag(GAME_TAG.TECH_LEVEL,int.Parse(f[12])),
                     Tag(GAME_TAG.ATK,int.Parse(f[10])),Tag(GAME_TAG.HEALTH,int.Parse(f[11])),
@@ -1291,8 +1370,9 @@ public sealed partial class LocalLobby {
             EndBlock(playback);
             Trace("Feed slot="+slot+" food="+food+" eater="+id+" refill="+(replacement==null?0:replacement.id));
         }
-        if(stats.Count==0)return;
         delta.List.AddRange(opening.List);
+        TrinketHistory(delta,targets);
+        if(stats.Count==0)return;
         Pause(delta,380);
         delta.List.AddRange(playback.List);
         foreach(int id in stats){

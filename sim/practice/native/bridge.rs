@@ -237,7 +237,10 @@ fn recruit_rows(s:&mut String,g:&Game)->Option<()> {
         let cost=taverngym::script::script(m.card).and_then(|s|s.activate).map_or(-1,|a|a.0);
         writeln!(s,"B|{i}|{}||{cost}|{}",unit(m),m.activations).ok()?;
     }
-    for (i,h) in p.hand.iter().enumerate(){writeln!(s,"H|{i}|{}|{}",item(&h.item),if h.locked>0{"锁定"}else{""}).ok()?;}
+    for (i,h) in p.hand.iter().enumerate(){
+        writeln!(s,"H|{i}|{}|{}",item(&h.item),if h.locked>0{"锁定"}else{""}).ok()?;
+        writeln!(s,"HID|{i}|{}",h.hid).ok()?;
+    }
     Some(())
 }
 // Called from the simulator after each real hook and after turn cleanup.
@@ -256,9 +259,18 @@ fn feed_step(pos:usize,food:&Minion,demon:u32,a:i32,h:i32,atk:i32,hp:i32,refill:
         writeln!(list.borrow_mut(),"FEED|{pos}|{}|{demon}|{a}|{h}|{atk}|{hp}|{refill}|{}|{}|{}|{}",food.eid,d.id,food.atk,food.hp,d.tier).ok();
     });
 }
+fn observe_shop(card:&str,id:u32,a:i32,h:i32,atk:i32,hp:i32){
+    FEEDS.with(|list|{
+        writeln!(list.borrow_mut(),"TRIGGER_SHOP|{card}|{id}|{a}|{h}|{atk}|{hp}").ok();
+    });
+}
 struct ObservingEnd;
 impl Drop for ObservingEnd {
-    fn drop(&mut self){taverngym::END_OBSERVER.set(None);taverngym::FEED_OBSERVER.set(None);}
+    fn drop(&mut self){
+        taverngym::END_OBSERVER.set(None);
+        taverngym::FEED_OBSERVER.set(None);
+        taverngym::SHOP_OBSERVER.set(None);
+    }
 }
 // Play out the remaining bot seats on a copy after our placement is known.
 // This must never overwrite the final visible combat or continue the live session.
@@ -290,6 +302,10 @@ fn view(g:&Game)->Option<String> {
         let hero=q.hero.map(|h|db().get(h).id.as_str()).unwrap_or("");
         let power=q.powers.first().map(|p|db().get(p.card).id.as_str()).unwrap_or("");
         let next=q.next_opponent.map_or(0,|seat|seat+1);
+        for (slot,&card) in q.trinkets.iter().enumerate(){
+            let d=db().get(card);
+            writeln!(s,"TRINKET|{i}|{slot}|{}|{}",d.id,d.dbf).ok()?;
+        }
         writeln!(s,"R|{i}|{}|{}|{}|{hero}|{}|{}|{power}|{next}",q.health+q.armor,q.tier,q.placement,q.health,q.armor).ok()?;
     }
     for c in &g.last_combats {
@@ -494,6 +510,9 @@ fn combat_view(g:&Game)->Option<String>{
     for frame in &r.frames{
         s.push_str("F\n");
         if let Some((a,b))=frame.observed_rally{writeln!(s,"RALLY|{a}|{b}").ok()?;}
+        for &(source,hid,rally) in &frame.observed_gains{
+            writeln!(s,"GAIN|{source}|{hid}|{}",u8::from(rally)).ok()?;
+        }
         for (a,b) in &frame.attacks{writeln!(s,"A|{a}|{b}").ok()?;}
         for side in 0..2{
             for (pos,m) in frame.boards[us^side].iter().enumerate(){
@@ -577,7 +596,10 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
                 !matches!(Action::decode(n),Some(Action::Choose(0|1))){return None}
             if !g.legal_mask(0).get(n).copied().unwrap_or(false){return None}
             let _observer=native.then(||{
-                if !record{taverngym::FEED_OBSERVER.set(Some(feed_step));}
+                if !record{
+                    taverngym::FEED_OBSERVER.set(Some(feed_step));
+                    taverngym::SHOP_OBSERVER.set(Some(observe_shop));
+                }
                 END_STEPS.with(|s|s.borrow_mut().clear());
                 if record{taverngym::END_OBSERVER.set(Some(end_snapshot));}
                 ObservingEnd
@@ -620,4 +642,35 @@ pub unsafe extern "C" fn lobby_activation_cost(name:*const std::ffi::c_char)->i3
     let Ok(name)=(unsafe{std::ffi::CStr::from_ptr(name)}).to_str() else { return -2 };
     let Some(id)=db().find(name) else {return -2};
     taverngym::script::script(id).and_then(|s|s.activate).map_or(-1,|a|a.0 as i32)
+}
+
+// Emit only numeric shapes for the local parity check. No client data or
+// testing entry points are linked into the deployed library.
+#[test]
+fn preview_catalog() {
+    use taverngym::{cards::CardKind,script::{script,Shown}};
+    let mut g=Game::new(722,RulesConfig::from_json(include_str!("preset.json")).unwrap());
+    for pass in 0..2 {
+        if pass==1 {
+            let stats=&mut g.players[0].stats;
+            stats.gold_spent_turn=11;
+            stats.gold_spent_total=37;
+            stats.gem_atk=3;
+            stats.gem_hp=7;
+            stats.cards_played=9;
+            stats.minions_bought=8;
+            stats.elementals_played=5;
+            stats.refreshes=4;
+        }
+        g.with_recruit(0,|c|{
+            for d in db().iter() {
+                let sc=script(d.cid);
+                let Some(f)=sc.and_then(|s|s.shown) else {continue};
+                let m=(d.kind==CardKind::Minion).then(||c.new_minion(0,d.cid));
+                let values=f(c,&Shown{side:0,card:d.cid,golden:d.normal.is_some(),minion:m.as_ref(),data:0});
+                println!("PREVIEW|{}|{}|{}",d.id,pass,
+                    values.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
+            }
+        });
+    }
 }
