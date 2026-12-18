@@ -12,7 +12,7 @@ using UnityEngine;
 
 // Standalone adapter for the installed SoloStone build. Its normal home route,
 // login, matchmaking, profile and entitlement checks remain unmodified.
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.14")]
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.18")]
 [BepInDependency("solostone.plugin")]
 public sealed partial class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
@@ -119,7 +119,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     void OnGUI(){
         if(requested)DrawPlayerUI();
         if(sessionOpen){
-            if(drafting)return;
+            if(drafting || galleryOpen)return;
             try{TableMouse(Event.current);}catch(Exception error){Fail(error);}
             return;
         }
@@ -256,6 +256,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     }
     static bool Back(){
         if(!Offline())return true;
+        if(host!=null && host.ruleMenu){host.ToggleRules();return false;}
         if(host!=null && host.wardrobe){host.ToggleBook();return false;}
         if(host!=null && host.PauseSession())return false;
         ReturnHome();return false;
@@ -270,6 +271,8 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     void Update(){
         if(!enabledHere || !SceneMgr.IsInitialized())return;
         if(sessionOpen){TableFrame();return;}
+        OpenPendingRules();
+        if(ruleMenu){if(Input.GetKeyDown(KeyCode.Escape))ToggleRules();return;}
         if(previewOnce){
             if(requested || clicked || Input.GetKeyDown(KeyCode.F10))previewOnce=false;
             else if(bound!=null && bound.gameObject.activeInHierarchy && SceneMgr.Get()!=null &&

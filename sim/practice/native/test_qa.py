@@ -29,6 +29,24 @@ HIT='TAG_CHANGE Entity=7 tag=DAMAGE value=2'
 BUFF='TAG_CHANGE Entity=7 tag=ATK value=6'
 END='BLOCK_END'
 class LogTests(unittest.TestCase):
+    def test_preview_checks_the_target_and_the_per_cast_value(self):
+        def play(shown,card='BG26_814',dest=7):
+            return scan(f'FULL_ENTITY - Creating ID=5 CardID={card}',
+                        f'tag=TAG_SCRIPT_DATA_NUM_2 value={shown}',*unit(7),
+                        f'BLOCK_START BlockType=POWER Entity=5 Target={dest}',*effects(7),
+                        'TAG_CHANGE Entity=7 tag=HEALTH value=204',END)
+        self.assertIn('PREVIEW_HEALTH',rules(play(2)))
+        self.assertFalse(rules(play(200)))
+        self.assertFalse(rules(play(100,'BG26_814_G')))
+        self.assertFalse(rules(play(2,dest=8)))
+    def test_preview_mismatch_without_play(self):
+        rows=lint.adapter('Unbound preview card=OTHER zone=S values=2\n'
+                          'Stale preview card=OTHER zone=H entity=5 old=2 new=4')['alerts']
+        self.assertEqual([(r['rule'],r['level']) for r in rows],[('PREVIEW_SLOT','复查'),('PREVIEW_STALE','高')])
+    def test_preview_readback(self):
+        prefix='Readback preview card=OTHER zone=H entity=11 slot=2 expected=142 got='
+        rows=lint.adapter(prefix+'2 digits=2\n'+prefix+'142 digits=2')['alerts']
+        self.assertEqual([r['level'] for r in rows],['高','复查'])
     def test_damage_only_counts_once_and_on_same_target(self):
         def hit(target,value):
             return scan(*unit(7),TRIGGER,'META_DATA - Meta=DAMAGE Data='+str(value),

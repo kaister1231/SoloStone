@@ -20,6 +20,16 @@ def edit(file, start, key, add, after=True):
     i = s.index(key, s.index(start)) + (len(key) if after else 0)
     path.write_text(s[:i] + add + s[i:], encoding='utf8')
 
+# Match-local practice settings. Only the selected human player can rewind
+# damage, after normal damage listeners have run and before elimination.
+edit('state.rs', 'pub tier7: bool,', 'pub tier7: bool,',
+     '\n    #[serde(skip)]\n    pub practice_flags: u8,')
+edit('state.rs', 'tier7: false,', 'tier7: false,', '\n            practice_flags: 0,')
+edit('engine.rs', 'pub fn hero_damage_ex(', '        self.hero_hit_by = prev_by;', """
+        if self.player_ref(side).is_some_and(|p| p.practice_flags & 2 != 0) {
+            self.rewind_hero_damage(side);
+        }""")
+
 # Retain the normal turn-ending frame. Only an actual follow-up strike
 # needs an extra frame, after deaths and before the next exchange.
 edit('combat.rs', 'fn attack_turn(', '        do_attack(ctx, side, attacker, target);',

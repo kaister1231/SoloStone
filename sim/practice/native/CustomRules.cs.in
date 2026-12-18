@@ -1,0 +1,258 @@
+// Use the existing gear menu's own rows, layout, input blocker and sounds.
+public sealed partial class LocalLobby {
+    uint chosenRules,editedRules;
+    bool ruleMenu;
+    GameMenu ownerMenu;
+    UIBButton rulesEntry;
+    readonly List<UIBButton> ruleButtons=new List<UIBButton>();
+    readonly string[] labels={"七星酒馆","无限生命","自由取牌","无限金币"};
+    int rulesAfter=-1;
+    void ToggleRules(){
+        if(ruleMenu){BnetBar.Get().HideGameMenu();return;}
+        if(!CanOpenRules() || ownerMenu==null)return;
+        editedRules=chosenRules;
+        ruleMenu=true;RefreshRules();
+        ownerMenu.Show(false);
+        Trace("Rules open shown="+ownerMenu.IsShown()+" active="+ownerMenu.gameObject.activeInHierarchy);
+    }
+    void OpenPendingRules(){
+        if(rulesAfter<0 || Time.frameCount<rulesAfter)return;
+        rulesAfter=-1;
+        try{ToggleRules();}catch(Exception error){ruleMenu=false;Logger.LogError("Rules menu "+error);}
+    }
+    void RefreshRules(){
+        for(int i=0;i<labels.Length;i++)
+            ruleButtons[i].SetText(labels[i]+((editedRules & (1u<<i))!=0?"　开":"　关"));
+    }
+    void AddRuleButton(string name,string caption,Action click){
+        var b=ownerMenu.CreateMenuButton(name,caption,_=>{if(ruleMenu && CanOpenRules())click();});
+        b.SetText(caption);
+        b.gameObject.SetActive(false);
+        ruleButtons.Add(b);
+    }
+    void BindRules(GameMenu target){
+        ownerMenu=target;
+        rulesEntry=target.CreateMenuButton("PracticeCustomRules","战棋自定义",_=>{
+            if(!CanOpenRules())return;
+            rulesAfter=Time.frameCount+2;
+            Trace("Rules requested from game menu");
+            BnetBar.Get().HideGameMenu();
+        });
+        ruleButtons.Clear();
+        for(int i=0;i<labels.Length;i++){
+            int index=i;
+            AddRuleButton("PracticeRule"+i,labels[i],()=>{editedRules^=1u<<index;RefreshRules();});
+        }
+        AddRuleButton("PracticeReset","恢复默认",()=>{editedRules=0;RefreshRules();});
+        AddRuleButton("PracticeApply","应用规则",()=>{
+            chosenRules=editedRules;Trace("Lobby rule selection="+chosenRules);
+            BnetBar.Get().HideGameMenu();
+        });
+        AddRuleButton("PracticeDismiss","取消",()=>BnetBar.Get().HideGameMenu());
+    }
+    static void MenuClosed(GameMenu __instance){
+        if(host!=null && host.ownerMenu==__instance)host.ruleMenu=false;
+    }
+    bool CanOpenRules(){
+        if(!Offline() || sessionOpen || wardrobe || !SceneMgr.IsInitialized())return false;
+        var scene=SceneMgr.Get();
+        return !scene.IsTransitionNowOrPending() && (scene.GetMode()==SceneMgr.Mode.HUB ||
+            (requested && scene.GetMode()==SceneMgr.Mode.BACON && began<0));
+    }
+    static void SettingsRows(GameMenu __instance,List<UIBButton> __result){
+        if(host==null || !host.CanOpenRules() || __result==null)return;
+        if(host.rulesEntry==null || host.ownerMenu!=__instance)host.BindRules(__instance);
+        if(host.ruleMenu){
+            __result.Clear();__result.AddRange(host.ruleButtons);
+        }else{
+            host.rulesEntry.SetText(host.chosenRules==0?"战棋自定义":"战棋自定义（开）");
+            if(!__result.Contains(host.rulesEntry))__result.Insert(0,host.rulesEntry);
+        }
+    }
+    static void LobbyGear(SceneMgr.Mode __0,bool __1,ref bool __result){
+        if(!__1 && __0==SceneMgr.Mode.BACON && requested && Offline())__result=true;
+    }
+    static bool KeepLocalGuide(object __0,ref bool __result){
+        // Keep the local guide visible without enabling any store or account routes.
+        if(!Table || __0==null || (string)guideId.GetValue(__0)!="bar.bg-guide")return true;
+        __result=false;return false;
+    }
+    static FieldInfo guideId;
+    static bool KeepLocalToken(object __0){
+        var frame=__0 as CurrencyFrame;
+        return !Table || !host.drafting || frame==null || frame.CurrentCurrencyType!=CurrencyType.BG_TOKEN;
+    }
+    static bool WalletAmount(CurrencyType __0,ref long __result){
+        return __0!=CurrencyType.BG_TOKEN || DraftBalance(ref __result);
+    }
+    static bool WalletReady(CurrencyType __0,ref bool __result){
+        if(!Table || !host.drafting || __0!=CurrencyType.BG_TOKEN)return true;
+        __result=true;return false;
+    }
+    static bool LocalGuideVisible(ref bool __result){
+        if(!Table)return true;
+        __result=!host.drafting && !host.leaving;return false;
+    }
+    static void BindPracticeBar(Harmony h){
+        h.Patch(Need(typeof(GameMenu),"Hide"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"MenuClosed")));
+        h.Patch(Need(typeof(GameMenu),"GetButtons"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"SettingsRows")){priority=Priority.Last});
+        h.Patch(Need(AccessTools.TypeByName("NativeCollectionStatus"),"BarVisible"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"LobbyGear")));
+        var hidden=AccessTools.TypeByName("NativeHiddenEntries");
+        var applies=Need(hidden,"Applies");
+        guideId=AccessTools.Field(applies.GetParameters()[0].ParameterType,"Id");
+        if(guideId!=null)Hook(h,hidden,"Applies","KeepLocalGuide");
+        Hook(h,hidden,"Hide","KeepLocalToken");
+        Hook(h,typeof(CurrencyManager),"GetBalance","WalletAmount");
+        Hook(h,typeof(CurrencyManager),"IsBalanceAvailable","WalletReady");
+        Hook(h,typeof(BnetBar),"ShouldBGGuideBeActive","LocalGuideVisible");
+    }
+    BattlegroundsMinionGalleryManager gallery;
+    readonly Dictionary<string,int> poolCards=new Dictionary<string,int>();
+    bool galleryOpen;
+    int selectedDbid;
+
+    float nextGrantAt;
+    void ResetGallery(){
+        ClearGrant();grantUnavailable=false;gallery=null;galleryOpen=false;poolCards.Clear();selectedDbid=0;nextGrantAt=0;
+    }
+    static void InstallGallery(Harmony h){
+        var manager=typeof(BattlegroundsMinionGalleryManager);
+        h.Patch(Need(manager,"SetBigCard"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"CardShown")));
+        h.Patch(Need(manager,"OnFilterEvent"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"GalleryFilter")));
+        h.Patch(Need(manager,"OnBigCardHidden"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"CardHidden")));
+    }
+    static IEnumerable<int> RaceIds(string names){
+        foreach(var name in names.Split(',')){
+            TAG_RACE race;
+            if(Enum.TryParse<TAG_RACE>(name,out race))yield return (int)race;
+        }
+    }
+    void PrepareGallery(){
+        if(gallery!=null || drafting || opening || Done)return;
+        var manager=BattlegroundsMinionGalleryManager.Get();
+        if(manager==null)return;
+        gallery=manager;
+        try{
+            var pool=new PegasusGame.BattlegroundsMinionPool();
+            pool.ActiveMinionTypes.Add((int)TAG_RACE.INVALID);
+            pool.ActiveMinionTypes.Add((int)TAG_RACE.ALL);
+            foreach(string line in PoolRows()){
+                var r=line.Split('|');
+                if(r[0]=="T"){
+                    pool.ActiveMinionTypes.AddRange(RaceIds(r[1]));continue;
+                }
+                var def=DefLoader.Get().GetEntityDef(r[2]);
+                if(def==null)continue;
+                int id=int.Parse(r[1]);
+                var data=new PegasusGame.BattlegroundsMinionPoolData{
+                    CardDBID=id,Tier=int.Parse(r[3]),CardType=(int)(r[0]=="M"?TAG_CARDTYPE.MINION:TAG_CARDTYPE.BATTLEGROUND_SPELL)
+                };
+                data.MinionType.AddRange(RaceIds(r[4]));
+                if(r[0]=="M" && data.MinionType.Count==0)data.MinionType.Add(0);
+                pool.PoolData.Add(data);
+                poolCards[r[2]]=id;
+            }
+            manager.SetPoolData(pool);
+            manager.EnableTray();
+            Trace("Local gallery cards="+pool.PoolData.Count+" races="+pool.ActiveMinionTypes.Count);
+        }catch(Exception e){Logger.LogWarning("Local gallery unavailable "+e);}
+    }
+    static void GalleryFilter(BattlegroundsMinionGalleryManager __instance,string __0){
+        if(!Table || __instance!=host.gallery)return;
+        if(__0=="SHOW_TRAY")host.galleryOpen=true;
+        if(__0=="HIDE_TRAY" || __0=="DISABLE_TRAY")host.galleryOpen=false;
+        if(!host.galleryOpen || __0=="HIDE_BIG_CARD" || __0=="SHOW_TRAY")host.selectedDbid=0;
+        host.Trace("Local gallery event="+__0);
+    }
+    static void CardHidden(BattlegroundsMinionGalleryManager __instance){
+        if(Table && __instance==host.gallery)host.selectedDbid=0;
+    }
+    static void CardShown(BattlegroundsMinionGalleryManager __instance,EntityDef __0){
+        if(!Table || __instance!=host.gallery || __0==null)return;
+        host.poolCards.TryGetValue(__0.GetCardId(),out host.selectedDbid);
+        host.Trace("Gallery selected "+__0.GetCardId()+" dbid="+host.selectedDbid);
+    }
+    UIBButton grantButton;
+    Camera grantCamera;
+    bool grantUnavailable;
+    int layoutFrames,grantWidth,grantHeight;
+    string grantLabel;
+    bool grantReady;
+    void ClearGrant(){
+        if(grantButton!=null){grantButton.gameObject.SetActive(false);Destroy(grantButton.gameObject);}
+        grantButton=null;grantCamera=null;grantLabel=null;grantReady=false;
+    }
+    bool GrantAllowed(){
+        return Table && galleryOpen && selectedDbid>0 && (matchRules & FreeCards)!=0 &&
+            !Pending && !warpActive && !opening && !leaving && !drafting && !Done && !fighting &&
+            !applying && !closing && Rows("H").Count<10 && CanAct() && Time.unscaledTime>=nextGrantAt;
+    }
+    void TakeCard(){
+        if(!GrantAllowed())return;
+        nextGrantAt=Time.unscaledTime+.3f;
+        try{Apply(new Command{key="grant",move=0,grant=selectedDbid});}
+        catch(Exception e){Fail(e);}
+    }
+    void GrantFrame(){
+        if(grantUnavailable)return;
+        try{UpdateGrant();}
+        catch(Exception e){
+            grantUnavailable=true;ClearGrant();
+            Logger.LogWarning("Gallery button unavailable "+e);
+        }
+    }
+    void UpdateGrant(){
+        bool show=galleryOpen && selectedDbid>0 && (matchRules & FreeCards)!=0 && !fighting && !closing && !Done;
+        if(!show){
+            if(grantButton!=null && grantButton.gameObject.activeSelf)grantButton.gameObject.SetActive(false);
+            return;
+        }
+        if(grantButton==null){
+            var bar=BnetBar.Get();
+            if(bar==null || bar.m_menuButton==null)return;
+            var gear=bar.m_menuButton;
+            // Use the offline bar's native button factory, including its camera
+            // and input setup. A draft can start without ever opening Settings.
+            var create=Need(AccessTools.TypeByName("NativeHelpUI"),"Create");
+            Func<bool> press=()=>{TakeCard();return true;};
+            grantButton=(UIBButton)create.Invoke(null,new object[]{bar,gear,"PracticeTakeCard","获取",press});
+            grantCamera=CameraUtils.FindFirstByLayerMask(1<<gear.gameObject.layer);
+            layoutFrames=0;
+        }
+        var go=grantButton.gameObject;
+        if(!go.activeSelf){go.SetActive(true);layoutFrames=0;}
+        bool ready=GrantAllowed();
+        string label=Rows("H").Count>=10?"手牌已满":Pending || warpActive?"请先完成选择":"获取";
+        if(label!=grantLabel || grantReady!=ready){
+            grantButton.SetText(label);grantButton.SetEnabled(ready);grantReady=ready;grantLabel=label;
+            Trace("Gallery button "+label+" ready="+ready);
+        }
+        if(grantWidth!=Screen.width || grantHeight!=Screen.height){
+            grantWidth=Screen.width;grantHeight=Screen.height;layoutFrames=0;
+        }
+        if(layoutFrames>=4)return;
+        // A disabled collider has empty bounds, and physics can be one frame
+        // behind the transform. Use the same render bounds as the bar buttons.
+        var measure=AccessTools.DeclaredMethod(AccessTools.TypeByName("NativeHelpUI"),"ScreenRect",
+            new[]{typeof(GameObject),typeof(bool)});
+        var rect=(Rect)measure.Invoke(null,new object[]{go,false});
+        if(rect.height<1 || grantCamera==null){
+            if(++layoutFrames>=4)throw new InvalidOperationException("No visible grant button geometry");
+            return;
+        }
+        float scale=grantHeight*.054f/rect.height;
+        if(Math.Abs(scale-1f)>.02f){
+            go.transform.localScale*=scale;
+            rect=(Rect)measure.Invoke(null,new object[]{go,false});
+        }
+        float z=grantCamera.WorldToScreenPoint(go.transform.position).z;
+        var center=new Vector3(rect.center.x,rect.center.y,z);
+        var goal=new Vector3(grantWidth*.5f,grantHeight*.056f,z);
+        if((goal-center).sqrMagnitude>1)
+            go.transform.position+=grantCamera.ScreenToWorldPoint(goal)-grantCamera.ScreenToWorldPoint(center);
+        if(++layoutFrames==4){
+            var hit=(Rect)measure.Invoke(null,new object[]{go,true});
+            Trace("Gallery layout pixels="+rect+" hit="+hit+" screen="+grantWidth+"x"+grantHeight);
+        }
+    }
+}

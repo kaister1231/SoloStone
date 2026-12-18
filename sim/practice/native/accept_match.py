@@ -14,7 +14,7 @@ def main():
     p.add_argument('--library',type=Path,help="本地已验证的模拟库")
     p.add_argument('--cards',type=Path)
     p.add_argument('--handoff',action='store_true',help="核对两次普通开局与最终返回战棋大厅")
-    p.add_argument('--strict',action='store_true',help="遇到高优先级告警或池内费用差异时返回非零")
+    p.add_argument('--strict',action='store_true',help="遇到高优先级告警（含动态数值）或池内费用差异时返回非零")
     a=p.parse_args()
     if a.handoff and not a.adapter:p.error("--handoff 需要 --adapter")
     if (a.library or a.cards) and not (a.library and a.cards and a.adapter):

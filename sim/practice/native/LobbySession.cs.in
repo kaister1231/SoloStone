@@ -10,8 +10,8 @@ public sealed partial class LocalLobby {
         var save=profile.GetValue(null,null);
         return save==null || pendingReward.GetValue(save,null)!=null || pendingMatch.GetValue(save,null)!=null;
     }
-    // Only the isolated local table reads a simulated balance. There is no
-    // shop, wallet update or outgoing reroll request for this session.
+    // Only the isolated draft reads a simulated balance. No remote wallet
+    // or reroll requests. The temporary display model is restored on exit.
     static bool DraftBalance(ref long __result){
         if(!Table || !host.drafting || host.book==null)return true;
         __result=host.profileError?0:host.book.list[0].coins;return false;
@@ -24,6 +24,8 @@ public sealed partial class LocalLobby {
         return false;
     }
     static void InstallTable(Harmony h){
+        BindPracticeBar(h);
+        InstallGallery(h);
         Hook(h,typeof(MulliganManager),"RequestHeroReroll","DraftReroll");
         Hook(h,typeof(NetCache),"GetBattlegroundsTokenBalance","DraftBalance");
         grab=Need(typeof(InputManager),"GrabCard");
@@ -57,21 +59,7 @@ public sealed partial class LocalLobby {
         var def=DefLoader.Get().GetEntityDef(id);
         return def==null?0:def.GetTag(tag);
     }
-    // The native formatter reads numbered slots. Fixed numbers in a card
-    // description count for the simulation hook, but do not consume a slot.
-    static void ApplyNumbers(Piece piece){
-        var raw=CardTextBuilder.GetRawCardTextInHand(piece.row[2])??"";
-        var tokens=System.Text.RegularExpressions.Regex.Matches(raw,@"\{([0-5])\}|[0-9]+");
-        if(tokens.Count==piece.numbers.Length){
-            for(int i=0;i<tokens.Count;i++){
-                var token=tokens[i].Groups[1];
-                if(token.Success)piece.flags[numberTags[int.Parse(token.Value)]]=piece.numbers[i];
-            }
-        }else if(!piece.Unit){
-            for(int i=0;i<Math.Min(numberTags.Length,piece.numbers.Length);i++)
-                piece.flags[numberTags[i]]=piece.numbers[i];
-        }
-    }
+    static string NumberTemplate(string id){return CardTextBuilder.GetRawCardTextInHand(id)??"";}
     static string MagneticEnchantment(string id){
         string key=id+"e";
         return DefLoader.Get().GetEntityDef(key)!=null?key:null;
@@ -180,28 +168,69 @@ public sealed partial class LocalLobby {
     List<int> pendingHero;
     int pendingOffer,commitFrame;
     CurrencyFrame walletFrame;
+    Hearthstone.DataModels.WalletDataModel draftWallet;
+    Hearthstone.DataModels.PriceDataModel savedTokens,displayTokens;
+    bool tokenFailure;
+    bool DisplayTokens(int amount){
+        if(!Blizzard.T5.Services.ServiceManager.IsAvailable<CurrencyManager>())return false;
+        var manager=Blizzard.T5.Services.ServiceManager.Get<CurrencyManager>();
+        var wallet=AccessTools.Field(typeof(CurrencyManager),"m_walletDataModel").GetValue(manager)
+            as Hearthstone.DataModels.WalletDataModel;
+        if(wallet==null)return false;
+        if(wallet!=draftWallet || wallet.BattlegroundsTokenBalance!=displayTokens){
+            RestoreTokens();
+            draftWallet=wallet;
+            savedTokens=wallet.BattlegroundsTokenBalance;
+        }
+        if(displayTokens==null || displayTokens.Amount!=amount){
+            displayTokens=new Hearthstone.DataModels.PriceDataModel{Currency=CurrencyType.BG_TOKEN,Amount=amount};
+            wallet.BattlegroundsTokenBalance=displayTokens;
+        }
+        return true;
+    }
+    void RestoreTokens(){
+        if(draftWallet!=null && displayTokens!=null && draftWallet.BattlegroundsTokenBalance==displayTokens)
+            draftWallet.BattlegroundsTokenBalance=savedTokens;
+        draftWallet=null;savedTokens=displayTokens=null;
+    }
     int shownCoins=-1;
     float nextWallet;
     void HideWallet(){
+        RestoreTokens();tokenFailure=false;
         if(walletFrame!=null && walletFrame.CurrentCurrencyType==CurrencyType.BG_TOKEN)walletFrame.Hide(true);
+        var bar=BnetBar.Get();
+        if(bar!=null){bar.ResetVisibleCurrencies();bar.RefreshCurrency();bar.UpdateLayout();}
         walletFrame=null;shownCoins=-1;nextWallet=0;
     }
     void UpdateWallet(float now){
-        if(now<nextWallet || book==null)return;
+        if(now<nextWallet || book==null || tokenFailure)return;
         nextWallet=now+.25f;
+        try{RefreshDraftFrame();}
+        catch(Exception e){tokenFailure=true;Logger.LogWarning("Draft token display unavailable "+e);}
+    }
+    void RefreshDraftFrame(){
         var bar=BnetBar.Get();
         if(bar==null)return;
         int amount=profileError?0:book.list[0].coins;
+        if(!DisplayTokens(amount))return;
+        if(walletFrame==null || walletFrame.CurrentCurrencyType!=CurrencyType.BG_TOKEN){
+            walletFrame=null;
+            bar.SetVisibleCurrencies(new List<CurrencyType>{CurrencyType.BG_TOKEN});
+            bar.RefreshCurrency();
+        }
         if(walletFrame==null && !bar.TryGetRelevantCurrencyFrame(CurrencyType.BG_TOKEN,out walletFrame))return;
         if(walletFrame==null || walletFrame.CurrentCurrencyType!=CurrencyType.BG_TOKEN){walletFrame=null;return;}
-        if(shownCoins!=amount || !walletFrame.IsShown()){
-            walletFrame.Bind(CurrencyType.BG_TOKEN);walletFrame.Show(true);
-            Trace("Token display native="+walletFrame.IsShown()+" balance="+amount);
+        CurrencyFrame gold;
+        if(bar.TryGetRelevantCurrencyFrame(CurrencyType.GOLD,out gold) && gold!=null && gold.IsShown())
+            gold.Hide(true);
+        if(shownCoins!=amount || !walletFrame.IsShown() || !walletFrame.gameObject.activeSelf){
+            walletFrame.Show(true);
+            bar.UpdateLayout();
+            if(shownCoins!=amount)Trace("Token frame shown="+walletFrame.IsShown()+" active="+walletFrame.gameObject.activeInHierarchy+
+                " model="+draftWallet.BattlegroundsTokenBalance.Currency+" balance="+draftWallet.BattlegroundsTokenBalance.Amount);
             shownCoins=amount;
         }
     }
-    bool HasWallet {get{return walletFrame!=null && walletFrame.CurrentCurrencyType==CurrencyType.BG_TOKEN &&
-        walletFrame.gameObject.activeInHierarchy && walletFrame.IsShown();}}
     bool opening;
     void Send(int id,IProtoBuf packet){
         if(id==14 && opening)return;
@@ -220,7 +249,10 @@ public sealed partial class LocalLobby {
             scene.GetMode()!=SceneMgr.Mode.BACON || scene.IsTransitionNowOrPending())return;
         if(DialogManager.Get()==null || DialogManager.Get().ShowingDialog())return;
         try{
-            if(wardrobe)return;
+            if(wardrobe || ruleMenu || rulesAfter>=0)return;
+            ResetGallery();
+            matchRules=probe?0:chosenRules;
+            Trace("Custom rules="+matchRules);
             drafting=!probe;ourHero=4;
             if(drafting)seed=BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(),0);
             shownHistory=0;practiceMatch=probe;resultsDone=false;resultKey=Guid.NewGuid().ToString("N");
@@ -257,6 +289,7 @@ public sealed partial class LocalLobby {
                 }
                 if(Done || (Pending && !Warp))throw new InvalidDataException("Preview requires a recruit decision");
             }
+            practiceMatch|=matchRules!=0;
             Dress();closing=fighting=false;
             sessionOpen=true;sent=leaving=false;buttonTurn=0;wasHolding=wasTargeting=false;pressedVersion=queuedVersion=-1;
             stageAt=checkAt=Time.realtimeSinceStartup;
@@ -314,6 +347,25 @@ public sealed partial class LocalLobby {
     }
     int observed;
     float observeAfter;
+    void InspectPreview(Piece piece,Entity entity){
+        if(piece.numbers.Length==0)return;
+        // Read the actual entity after the task queue drains. This can
+        // diagnose a stale formatter even if the sent tags looked correct.
+        try{
+            var slots=NumberSlots(piece.row[2],NumberTemplate(piece.row[2]),piece.numbers.Length,piece.Unit);
+            var text=entity.GetCardTextInHand();
+            if(String.IsNullOrEmpty(text))return;
+            var digits=System.Text.RegularExpressions.Regex.Matches(Plain(text),@"[0-9]+")
+                .Cast<System.Text.RegularExpressions.Match>().Select(m=>m.Value).ToArray();
+            for(int i=0;i<slots.Length;i++){
+                if(slots[i]<0)continue;
+                int actual=entity.GetTag(numberTags[slots[i]]),expected=piece.numbers[i];
+                if(actual!=expected || (expected>0 && digits.Length>0 && !digits.Contains(expected.ToString())))
+                    Trace("Readback preview card="+piece.row[2]+" zone="+piece.zone+" entity="+piece.id+
+                        " slot="+(slots[i]+1)+" expected="+expected+" got="+actual+" digits="+String.Join(",",digits));
+            }
+        }catch(Exception e){Trace("Card preview unavailable "+piece.row[2]+" "+e.GetType().Name);}
+    }
     void InspectTable(float now){
         if(observed==revision || now<observeAfter)return;
         observeAfter=now+1;
@@ -330,6 +382,7 @@ public sealed partial class LocalLobby {
             if(e==null || e.GetCardId()!=piece.row[2] || e.GetTag(GAME_TAG.ZONE)!=piece.Zone ||
                 e.GetTag(GAME_TAG.CONTROLLER)!=piece.Owner || e.GetTag(GAME_TAG.ZONE_POSITION)!=piece.Position)continue;
             matching++;
+            if(!front.IsResponsePacketBlocked() && piece.zone!="B")InspectPreview(piece,e);
             if(observeInput){
                 var leaked=piece.cleared.Where(k=>e.GetTag(k)!=0).ToArray();
                 bool ready=piece.flags.All(kv=>e.GetTag(kv.Key)==kv.Value) && leaked.Length==0;
@@ -426,14 +479,17 @@ public sealed partial class LocalLobby {
             if(countdownText!=null)countdownText.SetActive(true);
             countdownText=null;
             previous.Clear();sessionOpen=false;requested=mode==SceneMgr.Mode.BACON;
+            RestoreTokens();tokenFailure=false;shownCoins=-1;nextWallet=0;
             leaving=opening=drafting=sent=false;pendingHero=null;walletFrame=null;
             practiceMatch=false;probe=false;stableAt=-1;
+            matchRules=0;ResetGallery();
             Logger.LogInfo("Table closed destination="+mode);return;
         }
         if(!leaving && mode==SceneMgr.Mode.GAMEPLAY && sent){
             try{
                 var front=GameState.Get();
                 if(front==null || front.GetGameEntity()==null)return;
+                PrepareGallery();GrantFrame();
                 if(drafting){
                     if(pendingHero==null){
                         if(front.GetEntity(HeroFirst)!=null && !front.GetPlayerInfoMap().ContainsKey(front.GetFriendlyPlayerId()))
@@ -460,7 +516,7 @@ public sealed partial class LocalLobby {
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
                 UpdateEndButton();
-                if(!fighting && !closing){SyncRecent(front);InspectTable(now);FinishMatch();InputFrame();}
+                if(!fighting && !closing){SyncRecent(front);InspectTable(now);FinishMatch();if(!galleryOpen)InputFrame();}
             }catch(Exception e){Fail(e);}
         }
         if(leaving && mode==SceneMgr.Mode.GAMEPLAY){

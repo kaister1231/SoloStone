@@ -16,7 +16,7 @@ $refs = @('blizzard.bgsclient','blizzard.bgssdk','Blizzard.T5.Core','Blizzard.T5
 foreach ($name in 'LocalLobby','PracticeBoard') {
     $source = (Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8).Replace('__OFFLINE_ROOT__',$root)
     if ($name -eq 'LocalLobby') {
-        foreach ($part in 'LobbySession','TableState','Combat','PlayerBook','Players') {
+        foreach ($part in 'LobbySession','TableState','Combat','PlayerBook','Players','CustomRules') {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\$part.cs.in" -Raw -Encoding UTF8)
         }
     }

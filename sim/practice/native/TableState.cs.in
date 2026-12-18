@@ -4,6 +4,26 @@ public sealed partial class LocalLobby {
     const string EngineHash="__HASH__";
     [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
     static extern int lobby_step(ulong seed,int move,IntPtr output,UIntPtr capacity);
+    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
+    static extern int lobby_custom(ulong seed,uint flags,IntPtr output,UIntPtr capacity);
+    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
+    static extern int lobby_grant(uint dbid,IntPtr output,UIntPtr capacity);
+    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
+    static extern int lobby_pool(IntPtr output,UIntPtr capacity);
+
+    const uint Seven=1,Immortal=2,FreeCards=4,EndlessGold=8;
+    uint matchRules;
+    int MaxTier {get{return (matchRules & Seven)!=0 ? 7 : 6;}}
+    string[] PoolRows(){
+        const int capacity=65536;
+        IntPtr data=Marshal.AllocHGlobal(capacity);
+        try{
+            int n=lobby_pool(data,(UIntPtr)capacity);
+            if(n<=0 || n>capacity)throw new InvalidDataException("Missing local card pool");
+            var raw=new byte[n];Marshal.Copy(data,raw,0,n);
+            return System.Text.Encoding.UTF8.GetString(raw).Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
+        }finally{Marshal.FreeHGlobal(data);}
+    }
 
     [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
     static extern int lobby_targets(int move,IntPtr output,UIntPtr capacity);
@@ -24,7 +44,7 @@ public sealed partial class LocalLobby {
     }
     bool Done {get{return meta!=null && meta[11]=="1";}}
     bool Pending {get{return Rows("T").Count!=0;}}
-    void ReadStep(int move){
+    bool ReadStep(int move,int grant=0){
         if(!verified){
             using(var sha=System.Security.Cryptography.SHA256.Create())
             using(var stream=File.OpenRead(EnginePath))
@@ -36,7 +56,9 @@ public sealed partial class LocalLobby {
         IntPtr output=Marshal.AllocHGlobal(cap);
         string text;
         try{
-            int n=lobby_step(seed,move,output,(UIntPtr)cap);
+            int n=grant>0?lobby_grant((uint)grant,output,(UIntPtr)cap):
+                move==-4 && matchRules!=0?lobby_custom(seed,matchRules,output,(UIntPtr)cap):lobby_step(seed,move,output,(UIntPtr)cap);
+            if(grant>0 && n==-1)return false;
             if(n<1 || n>cap)throw new InvalidOperationException("Engine rejected step "+move);
             byte[] bytes=new byte[n];Marshal.Copy(output,bytes,0,n);
             text=System.Text.Encoding.UTF8.GetString(bytes);
@@ -50,8 +72,9 @@ public sealed partial class LocalLobby {
         }
         meta=Rows("M")[0];
         TrackRounds(move);
-        Trace("Session "+seed+" action="+move+" turn="+meta[1]+" choices="+Rows("C").Count+
+        Trace("Session "+seed+" action="+(grant>0?-20:move)+" turn="+meta[1]+" choices="+Rows("C").Count+
             " shop="+Rows("S").Count+" hand="+Rows("H").Count+" board="+Rows("B").Count+" place="+meta[9]);
+        return true;
     }
     static PegasusGame.Tag Tag(GAME_TAG tag,int value){
         return new PegasusGame.Tag{Name=(int)tag,Value=value};
@@ -312,7 +335,7 @@ public sealed partial class LocalLobby {
         if(ourHero>=HeroFirst)CommitHero(h);
         else{
         var create=new PegasusGame.PowerHistoryCreateGame{GameEntity=EntityRow(1,1,0,
-            Tag(GAME_TAG.STATE,1),Tag(GAME_TAG.STEP,drafting?(int)TAG_STEP.BEGIN_DRAW:(int)TAG_STEP.MAIN_BEGIN),Tag(GAME_TAG.BACON_MAX_PLAYER_TECH_LEVEL,6),Tag(GAME_TAG.BACON_MAX_LEADERBOARD_ARMOR,20),
+            Tag(GAME_TAG.STATE,1),Tag(GAME_TAG.STEP,drafting?(int)TAG_STEP.BEGIN_DRAW:(int)TAG_STEP.MAIN_BEGIN),Tag(GAME_TAG.BACON_MAX_PLAYER_TECH_LEVEL,MaxTier),Tag(GAME_TAG.BACON_MAX_LEADERBOARD_ARMOR,20),
             Tag(GAME_TAG.ALLOW_MOVE_MINION,1),Tag(GAME_TAG.ALLOW_MOVE_BACON_SPELL,1),
             Tag(GAME_TAG.TECH_LEVEL_MANA_GEM,1),Tag(GAME_TAG.COIN_MANA_GEM,1),
             Tag(GAME_TAG.BACON_COIN_ON_ENEMY_MINIONS,1),
@@ -328,7 +351,7 @@ public sealed partial class LocalLobby {
         if(guideSkin>0)create.GameEntity.Tags.Add(Tag(GAME_TAG.BACON_BARTENDER_CARD_ID,guideSkin));
         for(int i=1;i<=2;i++){
             var e=EntityRow(i+1,2,i,Tag(GAME_TAG.PLAYER_ID,i),Tag(GAME_TAG.TEAM_ID,i),Tag(GAME_TAG.PLAYSTATE,1),
-                Tag(GAME_TAG.PLAYER_TECH_LEVEL,1),Tag(GAME_TAG.MAXHANDSIZE,10),Tag(GAME_TAG.MAXRESOURCES,10));
+                Tag(GAME_TAG.PLAYER_TECH_LEVEL,1),Tag(GAME_TAG.MAXHANDSIZE,10),Tag(GAME_TAG.MAXRESOURCES,i==1 && (matchRules & EndlessGold)!=0?99:10));
             if(i==(drafting?2:1))e.Tags.Add(Tag(GAME_TAG.FIRST_PLAYER,1));
             if(i==1){e.Tags.Add(Tag(GAME_TAG.ZONES_REVEALED,1));}
             else e.Tags.Add(Tag(GAME_TAG.BACON_DUMMY_PLAYER,1));
@@ -369,7 +392,7 @@ public sealed partial class LocalLobby {
         SetTag(h,2,GAME_TAG.RESOURCES,totalGold);
         if(M(2)!=totalGold)SetTag(h,2,GAME_TAG.RESOURCES_USED,totalGold-M(2));
         if(M(3)!=1)SetTag(h,2,GAME_TAG.PLAYER_TECH_LEVEL,M(3));
-        Full(h,7,"TB_BaconShopTechUp0"+Math.Min(M(3)+1,6)+"_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,3),Tag(GAME_TAG.COST,M(6)));
+        Full(h,7,"TB_BaconShopTechUp0"+Math.Min(M(3)+1,MaxTier)+"_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,3),Tag(GAME_TAG.COST,M(6)));
         Full(h,8,"TB_BaconShop_8p_Reroll_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,2),Tag(GAME_TAG.COST,M(7)),
             Tag(GAME_TAG.BACON_ACTION_CARD,1),Tag(GAME_TAG.HAS_ACTIVATE_POWER,1));
         SyncRefresh(h,true);
@@ -433,7 +456,7 @@ public sealed partial class LocalLobby {
         SetTag(h,BuySource(id),GAME_TAG.ZONE,5);
     }
     sealed class Command {
-        public int move,pick,position,source,option,target,magnetHost;
+        public int move,pick,position,source,option,target,magnetHost,grant;
         public Dictionary<int,int> targets;
         public bool Trade {get{return key=="buy" || key=="sell";}}
         public string key;
@@ -457,6 +480,31 @@ public sealed partial class LocalLobby {
         GAME_TAG.BACON_ELEMENTAL_BUFFATKVALUE,GAME_TAG.BACON_ELEMENTAL_BUFFHEALTHVALUE};
     int[] bonuses;
     static readonly int[] noNumbers=new int[0];
+    // The simulator returns numbers in text order. The native formatter
+    // reads zero-based {n} placeholders and one-based @n references.
+    static int[] NumberSlots(string id,string raw,int count,bool unit){
+        if(count==1 && (id=="BG26_814" || id=="BG26_814_G"))return new[]{1};
+        var tokens=System.Text.RegularExpressions.Regex.Matches(raw,@"\{([0-5])\}|@([1-6])(?!\d)|[0-9]+");
+        var slots=new List<int>();
+        foreach(System.Text.RegularExpressions.Match token in tokens){
+            if(token.Groups[1].Success)slots.Add(int.Parse(token.Groups[1].Value));
+            else if(token.Groups[2].Success)slots.Add(int.Parse(token.Groups[2].Value)-1);
+            else slots.Add(-1);
+        }
+        if(slots.Count==count && slots.Any(i=>i>=0))return slots.ToArray();
+        var refs=slots.Where(i=>i>=0).Distinct().ToArray();
+        if(refs.Length==count)return refs;
+        return unit?noNumbers:Enumerable.Range(0,Math.Min(count,numberTags.Length)).ToArray();
+    }
+    readonly HashSet<string> unboundNumbers=new HashSet<string>();
+    void ApplyNumbers(Piece piece){
+        var id=piece.row[2];
+        var slots=NumberSlots(id,NumberTemplate(id),piece.numbers.Length,piece.Unit);
+        for(int i=0;i<slots.Length;i++)
+            if(slots[i]>=0)piece.flags[numberTags[slots[i]]]=piece.numbers[i];
+        if(slots.Length!=piece.numbers.Length && unboundNumbers.Add(id))
+            Trace("Unbound preview card="+id+" zone="+piece.zone+" values="+String.Join(",",piece.numbers));
+    }
     // Static display hints belong to the installed card definition. Current
     // keywords (including removals) and all mutable numbers come from the engine.
     static readonly GAME_TAG[] printedHints={GAME_TAG.TRIGGER_VISUAL,GAME_TAG.ADJACENT_BUFF,
@@ -552,7 +600,12 @@ public sealed partial class LocalLobby {
         }
         h.List.Add(new PegasusGame.PowerHistoryData{ChangeEntity=full});
     }
-    static void StatusChanges(PegasusGame.PowerHistory h,Piece prior,Piece item){
+    void StatusChanges(PegasusGame.PowerHistory h,Piece prior,Piece item){
+        if(prior.row[2]==item.row[2] && item.numbers.Length>0 && prior.numbers!=null && !prior.numbers.SequenceEqual(item.numbers) &&
+            !numberTags.Any(t=>prior.flags.ContainsKey(t)!=item.flags.ContainsKey(t) ||
+                (prior.flags.ContainsKey(t) && prior.flags[t]!=item.flags[t])))
+            Trace("Stale preview card="+item.row[2]+" zone="+item.zone+" entity="+item.id+
+                " old="+String.Join(",",prior.numbers)+" new="+String.Join(",",item.numbers));
         RememberClears(prior,item);
         foreach(var tag in prior.flags.Keys.Union(item.flags.Keys)){
             int a,b;
@@ -1347,7 +1400,7 @@ public sealed partial class LocalLobby {
         applying=true;
         try{
             int turn=M(1),gold=M(2),tier=M(3),hp=M(4),armor=M(5),upgrade=M(6),refresh=M(7);
-            ReadStep(command.move);
+            if(!ReadStep(command.move,command.grant)){Trace("Rejected grant "+command.grant);return;}
             if(command.target!=0){
                 int pick=ActionId("pick",command.pick.ToString());
                 if(!Pending || Rows("T")[0][1]!="指定目标" || pick<0)throw new InvalidDataException("Unexpected target prompt");
@@ -1418,7 +1471,7 @@ public sealed partial class LocalLobby {
             Delta(h,2,GAME_TAG.PLAYER_TECH_LEVEL,tier,M(3));
             Delta(h,ourHero,GAME_TAG.PLAYER_TECH_LEVEL,tier,M(3));
             if(!ends)HeroVitals(h,hp,armor);
-            if(tier!=M(3) && M(3)<6){
+            if(tier!=M(3) && M(3)<MaxTier){
                 var button=new PegasusGame.PowerHistory();
                 Full(button,7,"TB_BaconShopTechUp0"+(M(3)+1)+"_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,3),Tag(GAME_TAG.COST,M(6)));
                 h.List.Add(new PegasusGame.PowerHistoryData{ChangeEntity=button.List[0].FullEntity});
@@ -1444,7 +1497,14 @@ public sealed partial class LocalLobby {
             GrowthHistory(delta,command,oldBonuses);
             TripleHistory(delta,command,before);
             FeedHistory(delta,before);
-            if(command.magnetHost!=0){
+            if(command.grant>0){
+                BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+                StartEffect(h,toHand,ourHero);
+                h.List.AddRange(delta.List);
+                StopEffect(h);
+                EndBlock(h);
+                Trace("Gallery grant dbid="+command.grant+" hand="+Rows("H").Count);
+            }else if(command.magnetHost!=0){
                 MagnetHistory(h,command,delta,before);
             }else if(spell){
                 SpellHistory(h,command,delta,before);

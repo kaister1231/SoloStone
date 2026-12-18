@@ -44,6 +44,18 @@ class Scan:
     def alert(self,level,code,msg,src=0,dest=0,site=None):
         self.alerts.append(dict(site or self.site(src,dest),level=level,rule=code,detail=msg))
     def inspect(self,b):
+        if 'preview' in b:
+            shown,target,casts=b['preview']
+            gains=[delta for tag,i,delta,_ in b['events'] if tag=='HEALTH' and i==target and delta>0]
+            if gains:
+                self.samples['战吼生命预览']+=1
+                # A repeated Battlecry can legitimately apply the same value
+                # more than once. Compare each visible application or pair.
+                actual=max(gains)
+                if not shown or actual not in {shown*k for k in range(1,casts+1)}:
+                    self.alert('复查' if shown and actual in (2*shown,3*shown,3*casts*shown) else '高',
+                               'PREVIEW_HEALTH',f'战吼每次预览 +{shown}，目标单次记录 +{actual}，核对动态字段及重复次数',
+                               b['src'],target)
         # Never let a sibling block or an unrelated target mask a missing effect.
         used=set()
         combined={}
@@ -116,6 +128,10 @@ class Scan:
             if len(self.stack)==1:self.flush()
             block=blank(f.get('BlockType','?'),entity(s))
             food=block['src']
+            source=self.data.get(food,{})
+            if block['kind']=='POWER' and source.get('id') in ('BG26_814','BG26_814_G') and 'Target=' in s:
+                block['preview']=(number(source.get('TAG_SCRIPT_DATA_NUM_2')),entity(s,'Target='),
+                                  2 if source['id'].endswith('_G') else 1)
             if block['kind']=='TRIGGER' and self.data.get(food,{}).get('BACON_FODDER')=='1':
                 slot=number(self.data[food].get('ZONE_POSITION'))
                 self.feeds[food]=dict(slot=slot,trigger=line,leave=0,hit=0,refill=0,site=self.site(food,0))
@@ -263,6 +279,17 @@ def adapter(text):
             if tiers and (list(map(int,re.findall(r'\d+',tiers[1])))!=list(range(low,high+1)) or
                     (left and int(left[1])!=remaining) or remaining and '已完成' in m[4]):
                 rows.append(dict(line=n,turn=turn,rule='GIFT_RANGE',level='高',target='黑暗之赐',detail=f'预期 {low}–{high} 星，剩余 {remaining} 次，卡面为 {m[4]}'))
+        m=re.search(r'Readback preview card=(\w+) zone=(\w+) entity=(\d+) slot=(\d+) expected=(-?\d+) got=(-?\d+) digits=([\d,]*)',s)
+        if m:
+            rows.append(dict(line=n,turn=turn,rule='PREVIEW_READBACK',level='高' if m[5]!=m[6] else '复查',
+                             target=f'{m[1]}#{m[3]} / {m[2]}',
+                             detail=f'字段 {m[4]} 预期 {m[5]}，读回 {m[6]}，卡面数字 {m[7]}'))
+        m=re.search(r'(Stale|Unbound) preview card=(\w+) zone=(\w+) (.*)',s)
+        if m:
+            stale=m[1]=='Stale'
+            rows.append(dict(line=n,turn=turn,rule='PREVIEW_STALE' if stale else 'PREVIEW_SLOT',
+                             level='高' if stale else '复查',target=m[2]+' / '+m[3],
+                             detail=('模拟值改变但卡面字段未变化 ' if stale else '动态值无法匹配卡面字段 ')+m[4]))
         m=re.search(r'Activation (?:mismatch|definition) (\w+) display=(\d+) rule=(-?\d+)',s)
         if m:
             name,face,rule=m.groups()

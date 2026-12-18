@@ -378,13 +378,76 @@ fn view(g:&Game)->Option<String> {
 // Only commit a move after generating its complete display state.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn board_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
-    unsafe {step(&TABLE,seed,action,out,cap,false)}
+    unsafe {step(&TABLE,seed,action,out,cap,false,Request::Play)}
 }
 
 // Separate native session. Starting or resuming one view must not reset the other.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lobby_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
-    unsafe {step(&LOBBY,seed,action,out,cap,true)}
+    unsafe {step(&LOBBY,seed,action,out,cap,true,Request::Play)}
+}
+
+const SEVEN:u8=1;
+const GRANT:u8=4;
+const UNLIMITED:u8=8;
+enum Request { Play, Custom(u8), Grant(u32) }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_custom(seed:u64,flags:u32,out:*mut u8,cap:usize)->i32{
+    if flags>15 {return -1}
+    unsafe{step(&LOBBY,seed,-4,out,cap,true,Request::Custom(flags as u8))}
+}
+
+// The gallery shows the seed's actual shop universes. Do not filter by
+// remaining stock or current tier, or include other seasons' generated cards.
+fn gallery(g:&Game)->impl Iterator<Item=CardId>+'_ {
+    let max=if g.players[0].tier7 {7} else {6};
+    g.universe.iter().chain(&g.spell_universe).copied().filter(move |&id|{
+        let d=db().get(id);
+        d.dbf>0 && d.tier>0 && d.tier<=max
+    })
+}
+fn tribes(r:taverngym::types::Races)->String{
+    use taverngym::types::Races;
+    if r==Races::ALL {return "ALL".into()}
+    Races::NAMES.iter().copied().filter(|&name|r.intersects(Races::from_name(name))).collect::<Vec<_>>().join(",")
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_pool(out:*mut u8,cap:usize)->i32{
+    std::panic::catch_unwind(||LOBBY.with(|slot|{
+        let state=slot.borrow();
+        let g=state.as_ref()?;
+        let mut s=format!("T|{}\n",tribes(g.lobby_races));
+        for id in gallery(g){
+            let d=db().get(id);
+            let kind=if d.kind==taverngym::cards::CardKind::Minion {"M"} else {"S"};
+            writeln!(s,"{kind}|{}|{}|{}|{}",d.dbf,d.id,d.tier,tribes(d.races)).ok()?;
+        }
+        if out.is_null() || cap<s.len(){return None}
+        unsafe{std::ptr::copy_nonoverlapping(s.as_ptr(),out,s.len());}
+        Some(s.len() as i32)
+    })).unwrap_or(Some(-2)).unwrap_or(-1)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lobby_grant(dbid:u32,out:*mut u8,cap:usize)->i32{
+    unsafe{step(&LOBBY,0,-20,out,cap,true,Request::Grant(dbid))}
+}
+fn grant(g:&mut Game,dbid:u32)->Option<()>{
+    let p=&g.players[0];
+    if p.practice_flags & GRANT==0 || !g.needs_action(0) || p.hero.is_none() ||
+        !p.pending.is_empty() || p.hand.len()>=g.cfg.hand_size || dbid==0 {return None}
+    let card=gallery(g).find(|&id|db().get(id).dbf as u32==dbid)?;
+    g.with_recruit(0,|ctx|{
+        // A generated minion has no pool copies. Selling it cannot inflate
+        // or drain another player's supply. Normal hand triggers still run.
+        if db().get(card).kind==taverngym::cards::CardKind::Minion {
+            let m=ctx.new_minion(0,card);
+            ctx.add_to_hand(0,Item::Minion(m))?;
+        }else{ctx.give_card(0,card)?;}
+        ctx.check_triples(0);
+        ctx.resolve_deaths();
+        Some(())
+    })
 }
 
 // Preview the first target prompt using the same legal move and RNG state.
@@ -462,7 +525,7 @@ unsafe fn read_record(key:&'static std::thread::LocalKey<RefCell<String>>,out:*m
     })).unwrap_or(-1)
 }
 
-unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize,native:bool)->i32{
+unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize,native:bool,request:Request)->i32{
     if out.is_null() || cap==0 {return -1}
     std::panic::catch_unwind(|| slot.with(|cell|{
         let mut table=cell.borrow_mut();
@@ -478,6 +541,11 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
             // overlap another player's offered cards or a previous selection.
             if four{cfg.hero_choices=6;}
             let mut game=Game::new(seed,cfg);
+            if let Request::Custom(flags)=request {
+                // Seven is a table rule. The three testing aids are private.
+                if flags & SEVEN!=0 {for p in &mut game.players {p.tier7=true;}}
+                game.players[0].practice_flags=flags;
+            }
             if four{
                 for (seat,player) in game.players.iter_mut().enumerate(){
                     let Some(Pending::HeroSelect{options})=player.pending.last_mut() else{return None};
@@ -493,7 +561,9 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
         let record=native && action==Action::EndTurn.encode() as i32;
         let logging=g.cfg.record_log;
         if record{g.cfg.record_log=true;}
-        if native && matches!(action,-10|-11) {
+        if let Request::Grant(dbid)=request {
+            grant(&mut g,dbid)?;
+        }else if native && matches!(action,-10|-11) {
             if g.cfg.hero_choices!=4{return None}
             let index=(-10-action) as usize;
             let next=reserves[index].take()?;
@@ -515,6 +585,11 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
             g.apply_index(0,n).ok()?;
         }else if action!= -1 && action!= -2 && !four {return None}
         advance(&mut g,&mut ledger)?;
+        // Refill after real costs and their triggers. Timewarp currency,
+        // reroll tokens and the other seven seats remain independent.
+        if g.players[0].practice_flags & UNLIMITED!=0 && g.players[0].hero.is_some(){
+            g.players[0].gold=99;
+        }
         if record{g.cfg.record_log=logging;}
         let replay=if record{combat_view(&g)?}else{String::new()};
         if record && !logging{

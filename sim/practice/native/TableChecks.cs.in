@@ -27,9 +27,7 @@ public sealed partial class LocalLobby {
     static int BaseNumber(string id,GAME_TAG tag){return 0;}
     static bool IsBattlecry(string id){return false;}
     static string MagneticEnchantment(string id){return id+"e";}
-    static void ApplyNumbers(Piece piece){
-        for(int i=0;i<Math.Min(numberTags.Length,piece.numbers.Length);i++)piece.flags[numberTags[i]]=piece.numbers[i];
-    }
+    static string NumberTemplate(string id){return "";}
     int rejectedId;
     void ShowInsufficient(int id){rejectedId=id;}
     void Trace(string message){if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);}
@@ -217,6 +215,36 @@ public sealed partial class LocalLobby {
         t.StartTable();t.Verify();return t;
     }
     public static void Check(){
+        Require(NumberSlots("fixed","3 +{1}",2,true).SequenceEqual(new[]{-1,1}),"Fixed and dynamic preview");
+        Require(NumberSlots("macro","#ALT(@2,@2,0)",1,true).SequenceEqual(new[]{1}),"Repeated one-based slot");
+        Require(NumberSlots("unknown","3 and 2",1,true).Length==0,"Don't guess an ambiguous slot");
+        Require(NumberSlots("BG26_814_G","+2",1,true).SequenceEqual(new[]{1}),"Golden per-cast preview");
+        var song=new LocalLobby{seed=1892366853,matchRules=Seven|FreeCards|Immortal|EndlessGold};
+        foreach(int a in new[]{-4,30,4,3,3,3,3,3,3,1,13,62,47,24,30,13,46,31,11,47,10,47,1})song.ReadStep(a);
+        song.StartTable();song.Verify();
+        int singer=song.cards.Single(a=>a.zone=="S" && a.row[2]=="BG26_814").id;
+        Require(song.Value(singer,numberTags[1])==142,"Spent gold in shop");
+        song.Do("buy",2);
+        Require(song.Value(singer,numberTags[1])==148 && song.Value(singer,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,
+            "Spent gold after purchase");
+        song.Do("roll");
+        Require(song.Value(singer,numberTags[1])==150 && song.M(2)==99,"Refilling gold must not hide spending");
+        var custom=new LocalLobby{matchRules=Seven|FreeCards|Immortal|EndlessGold};
+        custom.ReadStep(-4);custom.ReadStep(custom.ActionId("pick","0"));
+        custom.StartTable();custom.Verify();
+        Require(custom.M(2)==99 && custom.MaxTier==7,"Custom opening");
+        var pool=custom.PoolRows().Select(x=>x.Split('|')).ToList();
+        int minion=int.Parse(pool.First(x=>x[0]=="M")[1]);
+        int gallerySpell=int.Parse(pool.First(x=>x[0]=="S")[1]);
+        foreach(int pick in new[]{minion,minion,minion,gallerySpell}){
+            custom.Apply(new Command{key="grant",move=0,grant=pick});
+            custom.Verify();
+        }
+        Require(custom.Rows("H").Count==2 && custom.M(2)==99,"Generated triple and tavern spell");
+        for(int i=2;i<=7;i++){
+            custom.Do("up");Require(custom.M(3)==i && custom.M(2)==99,"Custom upgrade");
+        }
+        Require(custom.ActionId("up")<0,"No upgrade past seven");
         foreach(int hero in new[]{0,1}){
             var t=Begin(hero);
             Require(t.cards.Count==4 && t.M(2)==3,"Opening");

@@ -1,6 +1,19 @@
-# SoloStone 本地战棋开发版 0.6.14
+# SoloStone 本地战棋开发版 0.6.18
 
 实测范围见 [CHECKPOINT.md](CHECKPOINT.md)。[经典案例](CASES.md) 和 [待核实事项](OPEN_QUESTIONS.md) 记录已复现问题与待验证的原版规则。限定已有 SoloStone 的本地副本，源码包不含客户端依赖和账户信息。
+
+## 大厅设置
+
+在主界面或酒馆战棋大厅，点右下角齿轮 → 战棋自定义。点击每一行切换，选「应用规则」后再开局。开始按钮直接进选将。取消会丢弃本次修改。「恢复默认」再应用会关闭全部开关。选择保留到本次进程结束，进行中的一局始终按开局配置运行。启用任一规则的对局不计入普通战绩。
+
+|开关|范围|行为|
+|---|---|---|
+|七星酒馆|全桌|解锁六升七和对应卡池，不改变初始护甲|
+|无限生命|本地玩家|保留受伤触发，结算后回溯英雄受伤和护甲损失|
+|自由取牌|本地玩家|招募时打开右下角图鉴，点本局随从或酒馆法术，再点详情下方「获取」。满手、待选择和战斗中禁止取牌|
+|无限金币|本地玩家|每次按正常费用结算，再补至 99 金。消费累计继续增长，不改战棋代币和时币|
+
+图鉴浏览不依赖自由取牌。按钮与代币的实机验证状态见 [验收记录](CHECKPOINT.md)。历史畸变、电脑决策与固定阵容练习见 [设计草案](PRACTICE_DESIGN.md)。
 
 ## 只读验收
 
@@ -21,11 +34,12 @@ python -B -X utf8 replay_consume.py $lib
 ~~~powershell
 ./build.ps1 -OfflineRoot $client -OutputDirectory $out -BoardLibrary $lib
 python -X utf8 check.py $lib
+python -B -X utf8 check_custom.py $lib
 ./check_table.ps1 -OfflineRoot $client -OutputDirectory $out -BoardLibrary $lib
 ~~~
 
 - 三个参数均为必填项。两个脚本不安装插件。临时编译目录不要选游戏目录或源码目录。LocalLobby.dll 在编译时绑定离线目录和模拟库的 SHA-256。模拟库如果有更新，需要重新编译。
-- 在独立编译目录执行 python -X utf8 prepare_replay.py $autoTavern $observed，第一项为 AutoTavern 源码根目录，第二项为尚不存在的输出目录。将编译工程的 taverngym 路径依赖指向 observed/crates/taverngym。使用当前目录的 bridge.rs 构建 cdylib，产物 practice_board.dll 在本次部署中命名为 practice_history.dll。按相邻 decision 目录说明准备 taverngym、policy.inc 和 preset.json，保留独立练习插件绑定的旧库。原生大厅依赖 lobby_replay、动作预览、选择状态、动态卡面值和关键字数据，不能混用旧的模拟库。构建插件时把 Combat.cs.in 和其他模板放在同一目录。
+- 在独立编译目录执行 python -X utf8 prepare_replay.py $autoTavern $observed，第一项为 AutoTavern 源码根目录，第二项为尚不存在的输出目录。将编译工程的 taverngym 路径依赖指向 observed/crates/taverngym。使用当前目录的 bridge.rs 构建 cdylib，产物 practice_board.dll 在本次部署中命名为 practice_sandbox.dll。按相邻 decision 目录说明准备 taverngym、policy.inc 和 preset.json，保留独立练习插件绑定的旧库。原生大厅依赖 lobby_replay、动作预览、选择状态、动态卡面值和关键字数据，不能混用旧的模拟库。构建插件时把 Combat.cs.in 和其他模板放在同一目录。
 - 在完整源码工作树中，给 check_table.ps1 追加 -Admission 可运行仓库的 NativeAdmission R7 规则。需要 global.json 指定的 .NET SDK 和仓库内 tests、engine 的源文件。默认独立检查不需要上述目录。
 - 只需测试原生入口时，在离线客户端关闭后备份 LocalLobby.dll 并替换为新编译的同名文件。退出离线副本后可恢复备份。F8、F9 使用独立插件，原生入口不依赖这两个插件。不要提交本机生成的源码、二进制、游戏资源或日志。
 
