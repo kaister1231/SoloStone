@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from abi import BUFFERED, CLOCK, COST, Library
+from test_isolated_core import CORE_INPUTS
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
@@ -17,12 +18,7 @@ from candidate import build_env, check_graph, run_cargo
 # Keep this small. New build inputs should require review and a test change.
 INPUTS = (
     "Cargo.toml", "Cargo.lock", "build.rs", "src/lib.rs", "src/exports.rs",
-    "core/Cargo.toml", "core/src/lib.rs", "core/src/tests.rs", "core/src/commit.rs", "core/src/effect.rs",
-    "core/src/driver.rs", "core/src/driver_tests.rs",
-    "core/src/lobby.rs", "core/src/lobby_tests.rs",
-    "core/src/practice.rs", "core/src/query.rs",
-    "core/src/rule.rs", "core/tests/rules.rs", "core/tests/numeric_session.rs",
-    "core/tests/offers.rules", "core/src/rule_tests.rs", "core/tests/reference.rules",
+    *(f"core/{name}" for name in CORE_INPUTS),
 )
 
 

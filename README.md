@@ -157,7 +157,7 @@ The [v1 parser](engine/core/src/rule.rs) compiles a row into two typed actions, 
 | `target 4 0` | Apply a targeted spell buff through the provider |
 | `gem 1 2/4` | Increase the player's gem bonus |
 
-Only `give` and `summon` require an item key. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) reads [synthetic offers](engine/core/tests/offers.rules) at startup. It tests a single row change against the same opponent and checks rejection of malformed tables. This fixture is confined to tests.
+Only `give` and `summon` require an item key. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) tests a single row change against the same opponent and checks rejection of malformed tables. Only the integration test and command line example embed the [synthetic offers](engine/core/tests/offers.rules).
 
 For the compatibility build, the [importer](engine/rule_import.py) derives the rows from the frozen sources when preparing the private copy. It recognizes 126 single-expression callbacks in 34 modules. The historical table stays pinned. Changes to its recipe set require a new reviewed provider digest. Dynamic formulas, multi-step logic and macro parameters stay with their scripts. Three spell previews read the same base values as the corresponding effects.
 
@@ -193,11 +193,25 @@ This builds under `isolated/replay` and loads only that candidate. It leaves the
 
 Run the full local comparison for release or switch validation. A saved trace only covers the actions exercised by its scenarios. The GitHub workflow tests replay logic with synthetic inputs and never reads the private oracle.
 
+## M12 detached core
+
+The [detached check](engine/tests/test_isolated_core.py) is part of `--regression`. It also runs directly with Python 3.11 and Rust 1.92. Omit `--out` to discard temporary files, or supply a new folder to keep a local test copy.
+
+```powershell
+python -B -X utf8 engine/tests/test_isolated_core.py --out private/detached-core
+.\private\detached-core\bin\numeric_session.exe
+```
+
+The check builds an allowlisted source tree outside the repository using an empty Cargo home. It requires a single crate with no dependencies and runs the [example](engine/core/README.md) alone in a separate directory. Both choice orders, settlement, record publication and invalid input rejection are checked. The export keeps license and provenance files. No host, launcher, native plugins, legacy provider, catalog or personal files are copied.
+
+The numeric example is an engine diagnostic. The default ABI still returns `-2` on a start request without a provider. The old native session remains available separately for local comparison.
+
 ## Migration order
 
-1. Keep the 0.6.26 reference immutable and keep old/new switching available.
-2. Capture one session with matching command identifiers, task observations and visual evidence. Use the short-lived summon in seed 30 as a control. Keep new rules out of the compatibility oracle.
-3. Replace remaining host services one at a time, preserving an optional native adapter. Test every replacement without launching a client first.
-4. Evaluate season changes in a separately versioned provider after the refactor. Keep rules, data provenance and visual checks separate.
+1. **Host removal and engine independence in parallel.** Keep the detached target free of the host and isolate the remaining [native dependencies](native/README.md#host-dependencies). For the engine, require a complete headless session, a result, a readable replay and a second clean start without the private QA provider. Preserve 0.6.26 and the switch for comparisons. The two-seat check covers only the common session driver.
+2. **Integration.** Verify startup, session exit, recovery and a second game on a clean machine without the former host or an existing developer checkout. Check presentation separately with matching commands, task observations and visual evidence. Keep the native adapter optional. Limit the product to Battlegrounds.
+3. **Distribution review.** Inventory the exact files, dependencies, permissions and notices. Check installation and removal in a clean environment and confirm that the reviewed package contains no private QA inputs or personal data. Local test output stays private pending that review.
+
+Keep season changes out of the compatibility baseline.
 
 See [release notes and attribution](engine/RELEASE.md) for the origin of this work and the limits of the current build.

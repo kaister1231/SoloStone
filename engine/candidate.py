@@ -78,6 +78,7 @@ def regress(standard):
     tests = HERE / "tests"
     native = HERE.parent / "native"
     scripts = [
+        tests / "test_isolated_core.py",
         tests / "test_driver_faults.py",
         tests / "test_trace_buffs.py",
         tests / "test_effect_stream.py",
