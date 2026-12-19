@@ -154,6 +154,10 @@ public sealed partial class LocalLobby {
                         view.Add(e.Id,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
                 }else if(evt.HasFullEntity){
                     var e=evt.FullEntity;
+                    if(ourHero>=HeroFirst && e.Entity==7)
+                        Require(Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
+                            Value(1,GAME_TAG.TURN)==1 && Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_START,
+                            "Shop buttons only after turn one starts");
                     view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
                     names.Add(e.Entity,e.Name);
                 }else if(evt.HasChangeEntity){
@@ -291,7 +295,60 @@ public sealed partial class LocalLobby {
         t.ReadStep(-1);t.ReadStep(t.ActionId("pick",hero.ToString()));
         t.StartTable();t.Verify();return t;
     }
+    static void CheckOpening(ulong seed,int gold,params int[] tiers){
+        var t=new LocalLobby{seed=seed,drafting=true};
+        t.ReadStep(-4);t.StartTable();
+        t.TakeHero(t.draftId,new List<int>{HeroFirst});
+        var hand=new List<string>();
+        string power=t.names[PowerId(0)];
+        foreach(int tier in tiers){
+            t.Verify();
+            var offer=t.choice;
+            int version=t.revision;
+            Require(!t.drafting && t.M(1)==0 && t.Pending && offer!=null && offer.Source==PowerId(0) &&
+                offer.Entities.Count==3 && t.Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
+                t.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst && t.Value(2,GAME_TAG.CURRENT_PLAYER)==0 &&
+                t.options==null && t.commands.Count==0 && !t.names.ContainsKey(7) && !t.cards.Any(c=>c.zone=="S"),
+                "Opening choice before first turn and shop");
+            Require(offer.Entities.All(id=>t.Value(id,GAME_TAG.CARDTYPE)==(int)(tier==0?TAG_CARDTYPE.HERO_POWER:TAG_CARDTYPE.MINION)
+                && t.Value(id,GAME_TAG.TECH_LEVEL)==tier),"Opening choice type and tier");
+            if(tier==0){
+                var prompt=t.Rows("T").Single();
+                t.Rows("T").Clear();
+                bool rejected=false;
+                try{t.ValidateOpening(t.Rows("I")[0][2]);}catch(InvalidDataException){rejected=true;}
+                t.Rows("T").Add(prompt);
+                Require(rejected,"Turn zero requires a follow-up prompt");
+            }
+            int picked=offer.Entities[1];
+            t.Choose(version,new List<int>());
+            t.Pick(-1);
+            t.Choose(version-1,new List<int>{picked});
+            t.Choose(version,new List<int>{HeroFirst});
+            t.Choose(version,new List<int>{picked,picked});
+            Require(t.revision==version && t.choice==offer && t.M(1)==0,"Mandatory pick cannot be cancelled or bypassed");
+            if(tier==0)power=t.names[picked];else hand.Add(t.names[picked]);
+            t.Choose(version,new List<int>{picked});
+            t.Choose(version,new List<int>{picked});
+            Require(t.revision==version+1 && offer.Entities.All(id=>t.Value(id,GAME_TAG.ZONE)==5) &&
+                t.cards.Where(c=>c.zone=="H").Select(c=>c.row[2]).SequenceEqual(hand),"One receipt per opening choice");
+        }
+        t.Verify();
+        Require(t.M(1)==1 && t.M(2)==gold && !t.Pending && t.choice==null && t.Value(2,GAME_TAG.CURRENT_PLAYER)==1 &&
+            t.Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_ACTION && t.commands.Any(c=>c.key=="end") &&
+            t.cards.Count(c=>c.zone=="S")==4 && t.names[t.Value(HeroFirst,GAME_TAG.HERO_POWER_ENTITY)]==power,
+            "Initial recruit with selected power and shop");
+        t.Do("end");
+    }
     public static void Check(){
+        CheckOpening(61001,3,0);
+        CheckOpening(61003,0,6,4,2);
+        CheckOpening(61013,3,7);
+        CheckOpening(61000,3);
+        // The opening discover in this seed used to mask a same-card merge
+        // on a full board in round six. Keep the whole session playable.
+        new LocalLobby{seed=62053,probe=TextWriter.Null}.Sample(62053);
+        Console.WriteLine("Opening power replacement, chained discovers, mandatory picks, ordinary draft and same-card magnet OK");
         Require(NumberSlots("fixed","3 +{1}",2,true).SequenceEqual(new[]{-1,1}),"Fixed and dynamic preview");
         Require(NumberSlots("macro","#ALT(@2,@2,0)",1,true).SequenceEqual(new[]{1}),"Repeated one-based slot");
         Require(NumberSlots("BG31_818","{1}@{0} {1}",1,true).SequenceEqual(new[]{1}),"Stat variants");

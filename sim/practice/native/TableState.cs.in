@@ -274,12 +274,22 @@ public sealed partial class LocalLobby {
         if(i<0 || i>=2 || action<0)return;
         string expected=Rows("C")[i][2];
         ReadStep(action);
-        if(Rows("I").Count!=1 || Rows("I")[0][2]!=expected || M(1)!=1 || Rows("P").Count==0)
-            throw new InvalidDataException("Unexpected hero commit");
+        ValidateOpening(expected);
         ourHero=ids[0];drafting=false;
         Send(13,new PegasusGame.EntitiesChosen{PlayerId=1,ChoiceType=1,
             ChooseEntities=new PegasusGame.ChooseEntities{Id=version,Entities=new List<int>{ourHero}}});
         StartTable();
+    }
+    void ValidateOpening(string expected){
+        if(Done || Rows("I").Count!=1 || Rows("I")[0][2]!=expected || Rows("P").Count==0)
+            throw new InvalidDataException("Unexpected hero commit");
+        if(M(1)==1)return;
+        // Only a playable follow-up prompt can keep a committed hero on turn zero.
+        if(M(1)!=0 || Rows("T").Count!=1 || Rows("S").Count!=0 || !Rows("P").Any(r=>r[1]=="0" && r[2]!="") ||
+            !new[]{"选择技能","发现","选择任务"}.Contains(Rows("T")[0][1]) ||
+            !Rows("C").Any(r=>r[2]!="" && ActionId("pick",r[1])>=0) ||
+            actions.Keys.Any(k=>!k.StartsWith("pick:") && !k.StartsWith("cancel:")))
+            throw new InvalidDataException("Unexpected opening choice");
     }
     void CommitHero(PegasusGame.PowerHistory h){
         SetTag(h,2,GAME_TAG.MULLIGAN_STATE,(int)TAG_MULLIGAN.DEALING);
@@ -312,6 +322,8 @@ public sealed partial class LocalLobby {
         SetTag(h,2,GAME_TAG.MULLIGAN_STATE,(int)TAG_MULLIGAN.DONE);
         SetTag(h,1,GAME_TAG.NEXT_STEP,(int)TAG_STEP.MAIN_READY);
         EndBlock(h);
+    }
+    void BeginFirstTurn(PegasusGame.PowerHistory h){
         Send(19,h);
         // The dummy player's opening turn ends before the first shop is dealt.
         var turn=new PegasusGame.PowerHistory();
@@ -375,11 +387,27 @@ public sealed partial class LocalLobby {
         returnShelf.List.Clear();warpActive=false;warpSource=0;warpFunds=0;warpUsed=0;stock.Clear();warpBought=null;
         powers.Clear();trinkets.Clear();
         SyncPowers(h);
-        Standings(h,true);
+        // Opponent heroes are assigned only once the opening choices finish.
+        if(M(1)!=0)Standings(h,true);
         if(finisher>0 && ourHero<HeroFirst)SetTag(h,ourHero,GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher);
-
+        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;attachments.Clear();temporary.Clear();
+        if(ourHero>=HeroFirst)EndDraft(h);
+        OpenRecruit(h);
+    }
+    void OpenRecruit(PegasusGame.PowerHistory h){
         if(ourHero>=HeroFirst){
-            EndDraft(h);
+            if(M(1)==0){
+                // No shop, gold, turn transition or recruit options until the last pick.
+                commands.Clear();movable.Clear();abilities.Clear();blockedUses.Clear();
+                Project(h,null);
+                choiceSource=PowerId(0);
+                revision++;
+                PrepareChoice(h);
+                if(choice==null)throw new InvalidDataException("Missing opening choice");
+                Send(19,h);Send(17,choice);
+                return;
+            }
+            BeginFirstTurn(h);
             h=new PegasusGame.PowerHistory();
             SetTag(h,1,GAME_TAG.STEP,(int)TAG_STEP.MAIN_START);
             SetTag(h,1,GAME_TAG.NEXT_STEP,(int)TAG_STEP.MAIN_ACTION);
@@ -400,7 +428,6 @@ public sealed partial class LocalLobby {
         Full(h,9,"TB_BaconShopLockAll_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,1),Tag(GAME_TAG.COST,0));
         CreateDrop(h,DropBase,dropDefs[1],2,0);
         choiceSource=ourHero;
-        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;attachments.Clear();temporary.Clear();
         Project(h,null);
         SetTag(h,1,GAME_TAG.BOARD_VISUAL_STATE,(int)TAG_BOARD_VISUAL_STATE.SHOP);
         // Mission turns release the start-of-turn gate on NEXT_STEP.
@@ -705,7 +732,9 @@ public sealed partial class LocalLobby {
                 SetTag(h,discard.id,GAME_TAG.ZONE,(int)TAG_ZONE.GRAVEYARD);
             }
         }
-        string dest=command==null?"":command.key=="buy"?"H":(command.key=="play" || command.key=="move")?"B":"";
+        // A magnet merges into the existing host, even when both card IDs match.
+        string dest=command==null || command.magnetHost!=0?"":command.key=="buy"?"H":
+            (command.key=="play" || command.key=="move")?"B":"";
         if(moved!=null)old.Remove(moved);
         // The regular offers remain in the simulator. Only publish their
         // entities and drag sources after the special shop closes.
@@ -1138,7 +1167,9 @@ public sealed partial class LocalLobby {
                     info.Add(Tag(GAME_TAG.BACON_OVERRIDE_BG_COST,price));
                     info.Add(Tag(GAME_TAG.HAS_ACTIVATE_POWER,1));
                 }
-                Full(h,id,r[2],preview.Unit?4:Warp?(int)TAG_CARDTYPE.BATTLEGROUND_SPELL:5,1,0,info.ToArray());
+                int type=M(1)==0 && Rows("T")[0][1]=="选择技能"?(int)TAG_CARDTYPE.HERO_POWER:
+                    preview.Unit?4:Warp?(int)TAG_CARDTYPE.BATTLEGROUND_SPELL:5;
+                Full(h,id,r[2],type,1,0,info.ToArray());
                 h.List.Last().FullEntity.Tags.Single(t=>t.Name==(int)GAME_TAG.ZONE).Value=6;
                 if(!Warp)temporary.Add(id);
                 offer.Entities.Add(id);
@@ -1495,7 +1526,9 @@ public sealed partial class LocalLobby {
         applying=true;
         try{
             int turn=M(1),gold=M(2),tier=M(3),hp=M(4),armor=M(5),upgrade=M(6),refresh=M(7);
+            string openingHero=turn==0 && ourHero>=HeroFirst?Rows("I")[0][2]:null;
             if(!ReadStep(command.move,command.grant)){Trace("Rejected grant "+command.grant);return;}
+            if(openingHero!=null)ValidateOpening(openingHero);
             if(command.target!=0){
                 int pick=ActionId("pick",command.pick.ToString());
                 if(!Pending || Rows("T")[0][1]!="指定目标" || pick<0)throw new InvalidDataException("Unexpected target prompt");
@@ -1519,6 +1552,13 @@ public sealed partial class LocalLobby {
             }
             foreach(int id in temporary)SetTag(h,id,GAME_TAG.ZONE,5);
             temporary.Clear();
+            if(openingHero!=null){
+                SyncPowers(h);
+                HeroVitals(h,hp,armor);
+                if(M(1)==1)Standings(h,true);
+                OpenRecruit(h);
+                return;
+            }
             // Do not spend and then re-create a cancellable hand spell.
             // Keep its original entity through mode -> target -> final response.
             var wait=Rows("W").FirstOrDefault();
