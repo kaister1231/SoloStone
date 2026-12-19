@@ -153,6 +153,7 @@ public sealed partial class LocalLobby {
 #endif
             foreach(var evt in history.List){
                 if(evt.HasCreateGame){
+                    receivedRaces=false;
                     var game=evt.CreateGame;
                     Require(game.Players.Count==2,"Players");
                     Require(game.PlayerInfos.Count==8 && game.PlayerInfos.Select(x=>x.Id).Distinct().Count()==8 &&

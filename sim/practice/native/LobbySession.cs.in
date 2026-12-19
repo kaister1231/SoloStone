@@ -128,7 +128,20 @@ public sealed partial class LocalLobby {
         try{host.Trace("Timing reroll callUs="+elapsed);}catch(Exception){}
         return false;
     }
+    // Skip only the introductory bubbles. Normal tooltips and choice flows
+    // keep their own listeners. No option or save-data overrides.
+    static bool AllowIntroduction(){
+        if(!Table || host.leaving || host.meta==null || GameState.Get()==null)return true;
+        var manager=GameMgr.Get();
+        return manager==null || manager.GetGameType()!=PegasusShared.GameType.GT_BATTLEGROUNDS_PLAYER_VS_AI ||
+            manager.IsBattlegroundsTutorial();
+    }
+    static bool AllowDraftIntroduction(){return AllowIntroduction() || !host.drafting;}
     static void InstallTable(Harmony h){
+        Hook(h,typeof(MulliganManager),"ShowRerollButtonFTUENotificationIfNeeded","AllowDraftIntroduction");
+        Hook(h,typeof(BattlegroundsGuideButton),"StartGuideTutorial","AllowIntroduction");
+        Hook(h,typeof(BattlegroundsShopChoice),"StartTimewarpedTavernTutorial","AllowIntroduction");
+        Hook(h,typeof(TB_BaconShop),"StartDarkGiftTutorial","AllowIntroduction");
         BindPracticeBar(h);
         InstallGallery(h);
         Hook(h,typeof(MulliganManager),"RequestHeroReroll","DraftReroll");
