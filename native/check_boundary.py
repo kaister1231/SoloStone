@@ -47,7 +47,7 @@ def main():
     parser.add_argument("--check-host", type=Path, metavar="ROOT",
                         help="also check for a nonempty host file under ROOT; never load it")
     args = parser.parse_args()
-    print("NOT PLAYABLE standalone. HOST REQUIRED: SoloStone.Plugin.dll. Runtime untested.")
+    print("Native play requires SoloStone.Plugin.dll. This check does not run the client.")
     try:
         source_check()
         if args.check_host is not None:

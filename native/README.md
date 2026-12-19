@@ -25,9 +25,38 @@ Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. The lobby also
 
 ## Compile and packet checks
 
-The default Rust build does not run these Windows scripts. `build.ps1` requires a host, BepInEx, Harmony, managed client references and a trusted local board library. It defines `TAVERN_COMPILE_CHECK`, excluding plugin registration from both DLLs, and runs [the release audit](../engine/release_audit.py). It never deploys the outputs. Compilation cannot test reflected host members or a playable match.
+The default Rust build does not run these Windows scripts. `build.ps1` requires a host, BepInEx, Harmony, managed client references and a trusted local board library. By default it defines `TAVERN_COMPILE_CHECK`, excluding plugin registration from both DLLs, and runs [the release audit](../engine/release_audit.py). It never deploys the outputs. Compilation cannot test reflected host members or a playable match.
 
 `check_table.ps1` uses managed references and the board library for packet tests. It does not need the host plugin. Without `-Definitions` its coverage is synthetic. Optional `-Admission -AdmissionRoot PATH` requires .NET 10 and an explicit external SoloStone source checkout for the R7 validator. See [QA notes](QA.md) for scope and limitations.
+
+## M7 private native session
+
+Use Windows x64, PowerShell 7 (`pwsh.exe`), the [verified engine pair](../README.md#compare-against-0626) and an existing registered SoloStone offline installation with its launcher, host plugin and `LocalLobby.dll`. Close the game and launcher. From the repository root, use the same reference directory as the verification run.
+
+```powershell
+python -B -X utf8 native/play_local.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --prepare &&
+python -B -X utf8 native/play_local.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --play
+```
+
+1. `--prepare` rechecks the pairing receipt and frozen inputs, builds only the lobby with `TAVERN_LOCAL_PLAY` and checks two consecutive games through the candidate ABI. This step does not launch the client or verify rendering.
+2. `--play` checks the SHA-256 hashes of the candidate, prepared lobby, host plugin and original lobby. It backs up and temporarily replaces only `LocalLobby.dll`, then starts the installed offline launcher. Select **Play** there and start a match from the Battlegrounds lobby. F9 belongs to a separate practice board plugin. The lobby verifies the engine hash again when loading it. Only the launched session receives the local engine and catalog paths. No test seed or scripted moves are set.
+3. Keep the terminal open. Close both the game and launcher and wait for confirmation that the previous lobby was restored and verified. If the controller was interrupted, close both before running recovery.
+
+```powershell
+python -B -X utf8 native/play_local.py --restore
+```
+
+Keep `private/tavern/native/local` intact until restoration succeeds. It holds the backup and pending recovery record. The next `--play` attempts recovery first. A pending record blocks `--prepare` until recovery. Recovery refuses to overwrite a lobby changed by another program.
+
+### Verify an ordinary opening
+
+Use a fresh adapter log from the matching build. Pick a hero with a normal three-gold opening. Buy one minion for three gold, play it without extra summons or other actions, and end the turn. Wait for the four-gold recruit phase. Run the following from the repository root.
+
+```powershell
+python -B -X utf8 native/check_playable.py --readback "$log"
+```
+
+This checks the logged engine identifier and four successive actionable board readbacks in the first match. Each must agree on gold and visible entity counts. Intermediate animation frames can be incomplete. The check cannot identify individual cards from counts, prove combat outcomes, or verify rendering. The detailed handoff check in [QA notes](QA.md) needs additional traces that ordinary sessions do not emit.
 
 ## Local storage
 

@@ -40,6 +40,12 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     }
     void Awake(){
         if(!EngineBinding.MatchesRoot(Paths.GameRootPath))return;
+#if TAVERN_LOCAL_PLAY
+        // Load all checked symbols before enabling lobby input. No fallback
+        // to another simulator, and no profile writes during this probe.
+        try { Logger.LogInfo("Local session engine verified "+EngineBinding.VerifiedId()); }
+        catch(Exception error){ Logger.LogError("Local session unavailable "+error.GetType().Name);return; }
+#endif
         host=this;
         var h=new Harmony(Id);
         try{

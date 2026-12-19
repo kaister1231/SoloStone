@@ -2,7 +2,7 @@
 
 This is a local engineering workspace for the Battlegrounds practice engine. It preserves the 0.6.26 interface for comparison. The standard build is a core and an ABI shell. A full policy simulation requires a separate historical QA fixture. The native board still needs an external SoloStone host.
 
-This repository contains no ladder implementation, game client, card catalog, client extraction utility, installation flow or public game package. Nothing here changes an installed game.
+This repository contains no ladder implementation, game client, card catalog, client extraction utility, installer or public game package. The optional M7 session temporarily swaps one plugin in an existing offline installation.
 
 ## Project layout
 
@@ -43,6 +43,10 @@ python -B -X utf8 engine/trace_buffs.py --from-stage "$env:TAVERN_REFERENCE_ROOT
 ```
 
 The first command runs old against old as a control, then old against the candidate. It also runs query, replay, input isolation and failure tests. A successful Windows run writes a local pairing receipt. Only verified builds can participate in the switch and recovery checks. No native board launches. Re-run verification after changing either artifact.
+
+## M7 private native session
+
+After verifying the Windows pair above, follow the [native session instructions](native/README.md#m7-private-native-session). This requires an installed SoloStone offline launcher and its registered client. The session uses the verified QA candidate and a separate profile. The standard build remains independent of this workflow.
 
 ## Inspect committed effects
 

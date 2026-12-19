@@ -15,7 +15,8 @@ The extraction changes the directory layout, build and audit roots, external ref
 - The standard graph contains only two local packages. Check clean rebuilds and paths with `candidate.py --verify-clean`.
 - The QA graph uses an explicit external, frozen reference. The importer checks the source digest and prepares a separate code-only copy under ignored storage. The catalog stays external. There is no data discovery, fallback catalog or download. Only the QA graph enables the historical provider.
 - The candidate graph and the reference DLL are local test artifacts. The comparison, trace reports, receipts and build directories belong under `private/`. Never add these files, the fixture or player data to a source commit.
-- The native source uses its own per-user directory. It does not migrate old saves automatically. The adapter has not been tested in a live client as part of this checkpoint.
+- The [M7 native session](../native/README.md#m7-private-native-session) uses the verified private QA graph and an existing registered offline launcher. It leaves the standard graph unchanged. The session adapter, engine, external catalog, local receipts and recovery copies stay private. ABI checks alone cannot establish client behavior.
+- The native adapter keeps its own per-user profiles and does not migrate old saves automatically. Restoring the previous lobby plugin leaves those profiles in place.
 - A passing audit is evidence for the particular checks it ran. It grants no rights to third-party content or client integration. Distribution of a native build is outside this checkpoint.
 
 ## Season backlog

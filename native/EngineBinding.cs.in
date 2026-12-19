@@ -6,10 +6,17 @@ internal static class EngineBinding {
 #else
     internal static string LibraryPath {
         get {
+#if TAVERN_LOCAL_PLAY
+            string path=Environment.GetEnvironmentVariable("TAVERN_LOCAL_LIBRARY");
+            if(String.IsNullOrEmpty(path) || !Path.IsPathRooted(path))
+                throw new InvalidOperationException("Missing local session engine");
+            return path;
+#else
             string assembly=typeof(EngineBinding).Assembly.Location;
             if(String.IsNullOrEmpty(assembly) || !Path.IsPathRooted(assembly))
                 throw new InvalidOperationException("Missing plugin location");
             return Path.Combine(Path.GetDirectoryName(assembly),"practice_board.dll");
+#endif
         }
     }
     internal static bool MatchesRoot(string path) {
@@ -20,6 +27,12 @@ internal static class EngineBinding {
     }
 #endif
     static string Hex(byte[] value){return BitConverter.ToString(value).Replace("-","");}
+#if TAVERN_LOCAL_PLAY
+    internal static string VerifiedId(){
+        if(Api.lobby_step==null)throw new InvalidOperationException("Engine unavailable");
+        return "__HASH__".Substring(0,12);
+    }
+#endif
 
     [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
     static extern IntPtr LoadLibraryExW(string file,IntPtr reserved,uint flags);

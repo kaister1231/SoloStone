@@ -1,9 +1,10 @@
 param(
     [Parameter(Mandatory)][string]$OfflineRoot,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [Parameter(Mandatory)][string]$BoardLibrary
+    [Parameter(Mandatory)][string]$BoardLibrary,
+    [switch]$LocalSession
 )
-# Compile check only. Do not register a plugin without an approved player provider.
+# The default remains a compile check. A private session only builds the lobby.
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path -LiteralPath $OfflineRoot).Path.TrimEnd('\')
 $core = Join-Path $root 'BepInEx\core'
@@ -12,6 +13,14 @@ if (!(Test-Path -LiteralPath "$root\BepInEx\plugins\SoloStone.Plugin.dll")) {thr
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $lib = (Resolve-Path -LiteralPath $BoardLibrary).Path
 $hash = (Get-FileHash -LiteralPath $lib -Algorithm SHA256).Hash
+$names = @('LocalLobby','PracticeBoard')
+$define = '/define:TAVERN_COMPILE_CHECK'
+if ($LocalSession) {
+    & python -B -X utf8 "$PSScriptRoot\play_local.py" --validate-build $root $OutputDirectory $lib $hash
+    if ($LASTEXITCODE -ne 0) {throw 'Private session requires a verified engine and offline host'}
+    $names = @('LocalLobby')
+    $define = '/define:TAVERN_LOCAL_PLAY'
+}
 # Keep the offline-copy restriction without publishing the install path.
 $salt = [Guid]::NewGuid().ToString('N')
 $sha = [Security.Cryptography.SHA256]::Create()
@@ -24,7 +33,7 @@ $binding = $binding.Replace('__ROOT_SALT__',$salt).Replace('__ROOT_HASH__',$guar
 $refs = @('blizzard.bgsclient','blizzard.bgssdk','Blizzard.T5.Core','Blizzard.T5.UI.Core','Blizzard.T5.UberText.Runtime','Blizzard.T5.ServiceLocator','Assembly-CSharp','Assembly-CSharp-firstpass','PlayMaker','Blizzard.T5.Game',
     'UnityEngine','UnityEngine.CoreModule','UnityEngine.TextRenderingModule','UnityEngine.IMGUIModule',
     'UnityEngine.InputLegacyModule','UnityEngine.PhysicsModule') | ForEach-Object {"/r:$managed\$_.dll"}
-foreach ($name in 'LocalLobby','PracticeBoard') {
+foreach ($name in $names) {
     $source = Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8
     if ($name -eq 'LocalLobby') {
         foreach ($part in 'LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules') {
@@ -34,9 +43,16 @@ foreach ($name in 'LocalLobby','PracticeBoard') {
     $source += [Environment]::NewLine + $binding
     $src = Join-Path $OutputDirectory "$name.cs"
     [IO.File]::WriteAllText([IO.Path]::GetFullPath($src),$source,[Text.UTF8Encoding]::new($true))
-    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /define:TAVERN_COMPILE_CHECK /target:library "/out:$OutputDirectory\$name.dll" "/r:$core\BepInEx.dll" "/r:$core\0Harmony.dll" @refs $src
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo $define /target:library "/out:$OutputDirectory\$name.dll" "/r:$core\BepInEx.dll" "/r:$core\0Harmony.dll" @refs $src
     if ($LASTEXITCODE -ne 0) {throw "Build failed for $name"}
 }
 # Check only the explicit build outputs. No deployment or client data copying.
+if ($LocalSession) {
+    # play_local verifies the already audited QA provider separately. Never
+    # grant the provider exception to the adapter or to the public build.
+    & python -B -X utf8 "$PSScriptRoot\..\engine\release_audit.py" --prefix $root --prefix $HOME --prefix $lib "$OutputDirectory\LocalLobby.dll"
+    if ($LASTEXITCODE -ne 0) {throw 'Private adapter audit failed'}
+    return
+}
 & python -B -X utf8 "$PSScriptRoot\..\engine\release_audit.py" --prefix $root --prefix $HOME --prefix $lib $lib "$OutputDirectory\LocalLobby.dll" "$OutputDirectory\PracticeBoard.dll"
 if ($LASTEXITCODE -ne 0) {throw 'Private build needs review. Do not stage these binaries.'}

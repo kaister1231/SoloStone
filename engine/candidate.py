@@ -117,6 +117,9 @@ def verify(source, standard):
     check(native / "check.py", candidate)
     check(native / "check_custom.py", candidate)
     check(native / "test_qa.py")
+    check(native / "test_local_slot.py")
+    check(native / "test_play_local.py")
+    check(native / "test_playable.py")
     check(native / "check_boundary.py")
     check(HERE / "tests/test_switch.py")
     if sys.platform == "win32":
