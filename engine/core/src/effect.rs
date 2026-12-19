@@ -76,8 +76,58 @@ pub struct Battle {
     pub right: Option<usize>,
 }
 
+/// Compact identity and state at the exact mutation site. Identifiers are
+/// scoped to the current game, and card indexes are local to the provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Body {
+    pub id: u32,
+    pub card: u16,
+    pub state: MinionState,
+    pub ta: i32,
+    pub th: i32,
+    pub links: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LifeOp {
+    Summon,
+    Death,
+    Reborn,
+    Transform,
+    Magnetic,
+    Expire,
+    Reveal,
+    StripKeywords,
+    SetHealth,
+    Destroy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LifeWrite {
+    pub turn: u32,
+    pub phase: Phase,
+    pub op: LifeOp,
+    pub seat: Option<usize>,
+    pub zone: BuffZone,
+    pub target: u32,
+    pub source: Option<u16>,
+    /// Old entity on rebirth, killer on death, component on a magnetic merge.
+    pub actor: u32,
+    /// Slot when the mutation occurs. Earlier removals may shift positions.
+    pub position: Option<usize>,
+    pub before: Option<Body>,
+    pub after: Option<Body>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
+    Life(LifeWrite),
+    /// Index into the provider's actual combat frames. The observer keeps
+    /// the frame contents outside this small in-process event.
+    Frame {
+        battle: Battle,
+        index: usize,
+    },
     Buff(RecruitBuff),
     Minion(MinionWrite),
     Hero(HeroWrite),

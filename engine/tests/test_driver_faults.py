@@ -79,6 +79,8 @@ def check():
         run(replace_once(preview, "locate(current, id) else {\n                return Some(Vec::new());",
                          "locate(current, id) else {\n                continue;"),
             "unmapped_or_fully_masked_targets_produce_no_partial_list", query, "driver")
+        run(replace_once(original, "&& observer.capture_policy_replay()", "&& false"),
+            "policy_capture_is_transactional_and_opt_in")
         practice = root / "core/src/practice.rs"
         settings = practice.read_text(encoding="utf-8")
         run(replace_once(settings, "u8::try_from(raw).ok()?", "raw as u8"),

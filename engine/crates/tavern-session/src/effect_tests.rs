@@ -1,5 +1,8 @@
 //! Exercise the actual private provider writes, separate from ABI parity.
 use super::*;
+
+#[path = "lifecycle_tests.rs"]
+mod lifecycle;
 use tavern_core::effect::{Effect, HeroOp, MinionOp, Phase};
 use taverngym::{
     engine::Ctx,

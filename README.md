@@ -73,12 +73,36 @@ One regression case comes from seed 5, step 81, event 19. A recruit action tempo
 
 The [stream checks](engine/effect_stream.py) validate ordering, health and armor changes, shield consumption, active seats and battle boundaries. The full verification includes a 36-seed regression matrix, a same-seed replay, a comparison with untraced combat records and deliberate faults. The matrix fingerprint is a local regression check. Update it only after explaining a change in the per-seed reports. The [provider tests](engine/crates/tavern-session/src/effect_tests.rs) check effective writes separately.
 
-Instrumentation is confined to [specific methods](engine/observer_patch.py) in a separately prepared QA copy. It cannot see every direct assignment, expiry, transformation, scripted heal or keyword removal. No frame or rendering result is inferred. The historical ABI, catalog and original reference remain unchanged.
+Instrumentation is confined to [specific methods](engine/observer_patch.py) in a separately prepared QA copy. The historical ABI, catalog and original reference remain unchanged.
+
+## M6 lifecycle events and replay checks
+
+The [replay audit](engine/trace_lifecycle.py) runs without a client. Full verification includes the first command. Use the second to explore additional seeds and the third to inspect one game. The upper end of a range is exclusive.
+
+```powershell
+python -B -X utf8 engine/trace_lifecycle.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --matrix --report
+python -B -X utf8 engine/trace_lifecycle.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --range 32 68 --report
+python -B -X utf8 engine/trace_lifecycle.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --seed 30 --report
+```
+
+Reports stay under the ignored `private/tavern/checks` directory. Each report contains per-seed counts and hashes. A single-seed run also saves the numeric events and board snapshots in `trace.jsonl`. Use the seed, step, event and frame indices in a finding to locate the relevant interval. The same entity ID can occur in different games and on opposite sides.
+
+The observer records successful summons, death removals, rebirths linked to their previous bodies, [in-place transformations](engine/transform_patch.py), magnetic attachments and temporary effects expiring on the board, in hand or in the shop. Selection can trigger a starting summon or a hand keyword before turn one. The previous CSV and effect streams retain their own event numbering. Each run compares historical effects with and without replay capture and repeats its first seed. The fixed matrix also pins the full lifecycle stream.
+
+The [checker](engine/life_audit.py) validates event structure for the full table. In battles involving seat zero it compares writes against adjacent simulation frames in both directions. A missing frame, gap, contradictory write or unexplained entity or state change fails the check. Several writes can share a single interval. A unit can even arrive and leave within that interval. These cases remain available for review. Identity alone gives no evidence of a visible stat change.
+
+The checker also walks changes between an arrival and a death, including explicit destruction without damage. Three useful regression cases are preserved in the matrix.
+
+* Seed 4, turn 16, entity 222 lost stealth before losing a shield. Tracking only the shield left an unexplained change in the keyword mask.
+* Seed 30, turn 8, step 99, entity 844 was summoned, took damage and died between frames 0 and 1. Events 429, 436 and 446 belong to the same unit. Neither endpoint contains it.
+* Seed 30, turn 10, step 139, entity 1133 started at four health, was set to one, took three damage and died. Omitting the health change breaks the input state of the hit even though the final board still looks correct.
+
+Frame checks cannot prove that a native animation played. Recruit writes, hero presentation and non-player battles have no visual verdict. A scripted change that reverses before the next frame can escape detection if it bypasses every instrumented method. Replacements that allocate new shop handles and unrelated golden upgrades are outside the in-place transformation checks.
 
 ## Migration order
 
 1. Keep the 0.6.26 reference immutable and keep old/new switching available.
-2. Extend write coverage and correlate committed events with independent presentation observations. Keep new rules out of the compatibility oracle.
+2. Correlate committed events and replay intervals with independent presentation observations. Start with the short-lived summon in seed 30. Keep new rules out of the compatibility oracle.
 3. Replace remaining host services one at a time, preserving an optional native adapter. Test every replacement without launching a client first.
 4. Evaluate season changes in a separately versioned provider after the refactor. Keep rules, data provenance and visual checks separate.
 

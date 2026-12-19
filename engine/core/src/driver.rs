@@ -28,6 +28,10 @@ pub trait Observer<V, A> {
     fn begin_bot(&self, view: &V, seat: usize) -> Self::Decision;
     fn selected(&self, view: &V, decision: &mut Self::Decision, action: A);
     fn end_bot(&mut self, view: &V, decision: Self::Decision) -> Option<()>;
+    /// The offline frame probe opts in. The v1 policy path stays unrecorded.
+    fn capture_policy_replay(&self) -> bool {
+        false
+    }
     fn replay(&mut self, view: &V) -> Option<()>;
 }
 
@@ -86,9 +90,22 @@ impl<P: Rules, R> Session<P, R> {
     ) -> Option<T> {
         let mode = self.mode();
         let native = mode == Mode::Lobby;
-        // A policy-selected end does not request frames in v1.
-        let record = native && matches!(command, Command::Play(n) if n == P::end_index());
         self.commit(command, P::start, |next, mut step, trace| {
+            // Resolve the policy exactly once on the transaction copy. Leave the
+            // command stamp intact and record only a real end-turn action.
+            let command = if command == Command::Policy
+                && native
+                && trace.enabled()
+                && observer.capture_policy_replay()
+            {
+                if !next.ready(0) {
+                    return None;
+                }
+                Command::Play(P::index(next.choose(0)))
+            } else {
+                command
+            };
+            let record = native && matches!(command, Command::Play(n) if n == P::end_index());
             let capture = next.prepare(mode, record);
             match command {
                 Command::Start { .. } | Command::Read => {}

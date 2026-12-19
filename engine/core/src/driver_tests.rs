@@ -202,6 +202,7 @@ use Event::{Begin, End, Replay, Selected};
 #[derive(Default)]
 struct Probe {
     events: RefCell<Vec<Event>>,
+    capture_policy: bool,
     reject: Option<usize>,
     watching: Rc<Cell<bool>>,
 }
@@ -234,6 +235,9 @@ impl Observer<Counter, usize> for Probe {
         self.events.get_mut().push(End(seat));
         (self.reject != Some(seat)).then_some(())
     }
+    fn capture_policy_replay(&self) -> bool {
+        self.capture_policy
+    }
     fn replay(&mut self, view: &Counter) -> Option<()> {
         assert!(!self.watching.get());
         assert!(!view.recording && view.frames);
@@ -261,6 +265,52 @@ fn open(mode: Mode, flags: u8) -> Table {
     };
     submit(&mut table, cmd).unwrap();
     table
+}
+
+#[test]
+fn policy_capture_is_transactional_and_opt_in() {
+    for (tracing, capture, expected) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+    ] {
+        let mut table = open(Mode::Lobby, 0);
+        table.set_tracing(tracing);
+        let before = table.snapshot().unwrap().revision;
+        let probe = || Probe {
+            capture_policy: capture,
+            ..Probe::default()
+        };
+        let failed: Option<()> = table.dispatch(Command::Policy, probe(), |_, _, _| None);
+        assert_eq!(failed, None);
+        assert_eq!(table.snapshot().unwrap().revision, before);
+        assert_eq!(table.current().unwrap().value, 0);
+        table
+            .dispatch(Command::Policy, probe(), |state, observer, _| {
+                assert!(!state.recording && !state.frames);
+                Some(((), observer.events.into_inner()))
+            })
+            .unwrap();
+        let mut control = open(Mode::Lobby, 0);
+        submit(&mut control, Command::Policy).unwrap();
+        assert_eq!(table.current(), control.current());
+        let snapshots = table
+            .last()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, Replay(_)))
+            .count();
+        assert_eq!(snapshots, usize::from(expected));
+        let result = table.snapshot().unwrap();
+        assert_eq!(result.revision.step(), before.step() + 1);
+        assert_eq!(
+            result
+                .events
+                .unwrap_or_default()
+                .contains(&TraceEvent::ReplayReady),
+            expected
+        );
+    }
 }
 
 #[test]

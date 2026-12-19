@@ -115,6 +115,17 @@ def _battle(row, active):
     return None
 
 
+def turn_started(row, started):
+    # Selections can apply a starting summon or hand keyword before turn one.
+    # Never accept a turn-zero write once any numbered turn has been observed.
+    if _uint(row["turn"], "turn"):
+        return True
+    if (started or row["phase"] != "Recruit" or row.get("seat") is None
+            or (row["kind"], row.get("zone")) not in (("Summon", "Board"), ("Keyword", "Hand"))):
+        raise ValueError("invalid pregame write")
+    return False
+
+
 def audit(data: bytes, seed: int, *, full_table=False) -> Counter:
     """Count writes and battle boundaries. Event offsets may skip non-effect records."""
     _uint(seed, "seed", 64)
@@ -122,6 +133,7 @@ def audit(data: bytes, seed: int, *, full_table=False) -> Counter:
     previous = (0, 0)
     active = None
     started_at = None
+    started = False
     for n, line in enumerate(data.splitlines(), 1):
         try:
             row = json.loads(line.decode("utf-8"), object_pairs_hook=_object, parse_constant=_constant)
@@ -131,7 +143,7 @@ def audit(data: bytes, seed: int, *, full_table=False) -> Counter:
             if key <= previous:
                 raise ValueError("duplicate or out-of-order event")
             previous = key
-            _uint(row["turn"], "turn", minimum=1)
+            started = turn_started(row, started)
             if row["phase"] not in ("Recruit", "Combat", "Result"):
                 raise ValueError("unknown phase")
             kind = row["kind"]

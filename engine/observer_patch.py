@@ -95,5 +95,68 @@ def instrument(files, crate):
           "self.observed_effects.battle(self.turn, a, b, Some((out.winner, "
           "if out.winner == 2 { 0 } else { dmg })));", "combat")
 
+    # Record inserts after the capacity guard. Capture each removal before its
+    # callbacks can alter the board, including a simultaneous death wave.
+    change("engine", "pub struct Ctx<'g> {",
+           "pub struct Ctx<'g> {\n    pub(crate) observed_reborn: Option<(u32, u32)>,")
+    change("engine", "let mut ctx = Ctx {",
+           "let mut ctx = Ctx {\n            observed_reborn: None,")
+    after("summon", "self.boards[side].insert(pos, m);", "self.observed_slot(side, pos, true);")
+    before("resolve_deaths_inner", "let m = self.boards[s].remove(i);",
+           "self.observed_slot(s, i, false);")
+    change("engine", "if let Some(e) = self.summon(side, pos, m) {",
+           "let parent = self.observed_reborn.replace((dead.eid, m.eid));\n"
+           "        let spawned = self.summon(side, pos, m);\n"
+           "        self.observed_reborn = parent;\n"
+           "        if let Some(e) = spawned {", "reborn")
+    before("frame", "crate::FRAME_NS.set(", "self.observed_frame();")
+    before("destroy", "if let Some(m) = self.minion_mut(eid) {",
+           "let destroyed = self.observe_form(eid);")
+    after("destroy", "m.destroyed = true;\n        }",
+          "self.finish_change(destroyed, tavern_core::effect::LifeOp::Destroy);")
+
+    # These direct assignments bypass the shared keyword and stat writers.
+    # Observe the chosen target without sampling again or inserting a frame.
+    after("do_attack", "ctx.cs[side].attacks_made += 1;",
+          "let revealed = ctx.observe_form(attacker);", "combat")
+    after("do_attack", "m.remove(Kw::STEALTH);\n    }",
+          "ctx.finish_change(revealed, tavern_core::effect::LifeOp::Reveal);", "combat")
+    for file, depth, lookup, removed in (
+            ("neutral", 20, "minion_mut", ["REBORN", "TAUNT"]),
+            ("spells_p2", 24, "find_any_mut", ["TAUNT"])):
+        indent = " " * depth
+        target = f"if let Some(m) = c.{lookup}(t) {{\n"
+        target += "".join(f"{indent}    m.remove(Kw::{kw});\n" for kw in removed)
+        target += indent + "}"
+        change(f"content/{file}", target,
+               f"let stripped = c.observe_form(t);\n{indent}{target}\n{indent}"
+               "c.finish_change(stripped, tavern_core::effect::LifeOp::StripKeywords);")
+    change("content/spells_p2",
+           "if let Some(&t) = c.g.rng.pick(&foes)\n                    && let Some(m) = c.minion_mut(t)\n"
+           "                {\n                    m.hp = 1;\n                    m.max_hp = 1;\n                }",
+           "if let Some(&t) = c.g.rng.pick(&foes) {\n"
+           "                    let observed = c.observe_form(t);\n"
+           "                    if let Some(m) = c.minion_mut(t) {\n"
+           "                        m.hp = 1;\n                        m.max_hp = 1;\n"
+           "                        c.finish_change(observed, tavern_core::effect::LifeOp::SetHealth);\n"
+           "                    }\n                }")
+
+    after("magnetize_onto", "for _ in 0..times {",
+          "let observed_merge = ctx.observe_form(host);", "recruit")
+    after("magnetize_onto", "hm.gained_dr.extend(m.gained_dr.iter().copied());\n        }",
+          "ctx.finish_merge(observed_merge, &m);", "recruit")
+
+    for zone, container, handle in (("Board", "for m in pl.board.iter_mut() {", "m.eid"),
+                                    ("Hand", "if let Item::Minion(m) = &mut h.item {", "h.hid"),
+                                    ("Shop", "if let Item::Minion(m) = &mut s.item {", "s.sid")):
+        indent = " " * (12 if zone == "Board" else 16)
+        prefix = container + "\n" + indent
+        change("flow", prefix + "expire_temp(m);",
+               prefix + "self.observed_effects.expire(self.turn, p, "
+               f"tavern_core::BuffZone::{zone}, {handle}, m, expire_temp);", "start_turn_player")
+
+    from transform_patch import instrument_transforms
+    instrument_transforms(change)
     observer = stage.read(Path(__file__).with_name("observation.rs"))
+    observer += b"\n" + stage.read(Path(__file__).with_name("lifecycle.rs"))
     files[f"{crate}/src/lib.rs"] += b"\npub mod observation {\n" + observer + b"\n}\n"
