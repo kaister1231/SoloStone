@@ -2,6 +2,7 @@
 public sealed partial class LocalLobby {
     bool sessionOpen,sent,leaving;
     float stageAt,checkAt;
+    void Warn(string msg){Logger.LogWarning(msg);}
     void Trace(string msg){Logger.LogInfo(msg);}
     long launchStamp,lastFrame,maxGap,combatStamp,pickStamp;
     int currentTask;
@@ -79,9 +80,71 @@ public sealed partial class LocalLobby {
                 h.Patch(Need(typeof(PowerProcessor),name),prefix:new HarmonyMethod(Need(typeof(LocalLobby),"TaskEnter")),
                     finalizer:new HarmonyMethod(Need(typeof(LocalLobby),"TaskLeave")));
         }catch(Exception e){Logger.LogWarning("Task timing unavailable "+e.GetType().Name);}
+        WatchGift(h,typeof(BigCard),"Show","GiftFocus");
+        WatchGift(h,typeof(EnchantmentBanner),"UpdateEnchantments","GiftBanner");
+        WatchGift(h,typeof(BigCardEnchantmentPanel),"Show","GiftPanel");
+        WatchGift(h,typeof(BigCardEnchantmentPanel),"SetEnchantmentAsset","GiftAsset");
         AppDomain.CurrentDomain.UnhandledException+=Unhandled;
         AppDomain.CurrentDomain.ProcessExit+=ProcessExit;
         Application.logMessageReceived+=UnityError;
+    }
+    // Observe the existing UI only. Banner layout, panel activation and a
+    // visible, correctly formatted tooltip are separate pieces of evidence.
+    readonly HashSet<string> giftReads=new HashSet<string>();
+    void WatchGift(Harmony h,Type type,string name,string callback){
+        try{h.Patch(Need(type,name),postfix:new HarmonyMethod(Need(typeof(LocalLobby),callback)));}
+        catch(Exception ex){Warn("Gift probe unavailable "+callback+" "+ex.GetType().Name);}
+    }
+    void GiftLog(string line){
+        if(giftReads.Count<96 && giftReads.Add(line))Trace("Gift readback rev="+revision+" "+line);
+    }
+    static void GiftFocus(Card __0){GiftView(__0,null);}
+    static void GiftBanner(Card __0,EnchantmentBanner __instance){GiftView(__0,__instance);}
+    static void GiftView(Card card,EnchantmentBanner banner){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            var entity=card==null?null:card.GetEntity();
+            if(entity!=null)host.InspectGift(entity,banner==null?"focus":"banner count="+banner.GetEnchantmentCount());
+        }catch(Exception ex){host.GiftLog("view unavailable "+ex.GetType().Name);}
+    }
+    static void GiftPanel(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"show");}
+    static void GiftAsset(BigCardEnchantmentPanel __instance,bool __result){
+        GiftPanelState(__instance,"asset="+__result);
+    }
+    static void GiftPanelState(BigCardEnchantmentPanel panel,string stage){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            var e=panel.GetEnchantment();
+            if(e!=null && e.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)!=0)
+                host.GiftLog("panel "+stage+" host="+e.GetTag(GAME_TAG.ATTACHED)+" effect="+e.GetEntityId()+"/"+e.GetCardId()+
+                    " active="+panel.gameObject.activeInHierarchy);
+        }catch(Exception ex){host.GiftLog("panel unavailable "+ex.GetType().Name);}
+    }
+    static string GiftSourceState(Entity effect){
+        int id=effect.GetTag(GAME_TAG.CREATOR);
+        var state=GameState.Get();
+        var source=id==0 || state==null?null:state.GetEntity(id);
+        return id+"/"+(source==null?"missing":(TAG_ZONE)source.GetTag(GAME_TAG.ZONE)+"/"+
+            source.GetTag(numberTags[1])+","+source.GetTag(numberTags[2]));
+    }
+    void InspectGift(Entity entity,string stage){
+        if(giftReads.Count>=96)return;
+        try{
+            int id=entity.GetEntityId(),flag=entity.GetTag(GAME_TAG.HAS_DARK_GIFT);
+            List<EnchantmentLink> links;
+            attachments.TryGetValue(id,out links);
+            if(flag==0 && (links==null || !links.Any(x=>x.dark)))return;
+            var shown=entity.GetDisplayedEnchantments(false)??new List<Entity>();
+            var all=entity.GetAttachments()??new List<Entity>();
+            var rows=all.Where(x=>x!=null && x.IsEnchantment()).Take(12).Select(x=>
+                x.GetEntityId()+"/"+x.GetCardId()+"/"+(x.GetTag(GAME_TAG.ENCHANTMENT_INVISIBLE)!=0?"hidden":
+                    shown.Contains(x)?"listed":"filtered")+"/gift="+x.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)+
+                "/creator="+GiftSourceState(x)+"/nums="+x.GetTag(numberTags[0])+","+x.GetTag(numberTags[1]));
+            GiftLog(stage+" host="+id+" zone="+(TAG_ZONE)entity.GetTag(GAME_TAG.ZONE)+" flag="+flag+
+                " expected="+(links==null?"":String.Join(",",links.Where(x=>x.dark).Select(x=>x.id.ToString()).ToArray()))+
+                " displayed="+String.Join(",",shown.Take(12).Select(x=>x.GetEntityId().ToString()).ToArray())+
+                " attachments="+String.Join(" ",rows.ToArray()));
+        }catch(Exception ex){GiftLog(stage+" unavailable "+ex.GetType().Name);}
     }
     void ProcessExit(object sender,EventArgs e){
         if(sessionOpen)TimingMark("processExit",launchStamp);
@@ -444,7 +507,7 @@ public sealed partial class LocalLobby {
         try{
             if(wardrobe || ruleMenu || rulesAfter>=0)return;
             launchStamp=lastFrame=pickStamp=Stamp();maxGap=combatStamp=taskStamp=0;
-            unityErrors=new UnityDiagnostics();
+            unityErrors=new UnityDiagnostics();giftReads.Clear();
             currentTask=callDepth=0;activeTicks=activeStamp=0;
             firstTask=false;segment.Begin("beforeTask",launchStamp);InputMark("launch");
             ResetGallery();
@@ -661,6 +724,7 @@ public sealed partial class LocalLobby {
             if(e==null || e.GetCardId()!=piece.row[2] || e.GetTag(GAME_TAG.ZONE)!=piece.Zone ||
                 e.GetTag(GAME_TAG.CONTROLLER)!=piece.Owner || e.GetTag(GAME_TAG.ZONE_POSITION)!=piece.Position)continue;
             matching++;
+            if(attachments.ContainsKey(piece.id) && !front.IsResponsePacketBlocked())InspectGift(e,"state");
             if(!front.IsResponsePacketBlocked() && piece.zone!="B")InspectPreview(piece,e);
             if(observeInput){
                 var leaked=piece.cleared.Where(k=>e.GetTag(k)!=0).ToArray();

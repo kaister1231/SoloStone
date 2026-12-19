@@ -96,9 +96,43 @@ fn describe(mut s:String)->Option<String> {
 }
 fn unit(m:&Minion)->String {format!("{}|{} / {}",card(m.card),m.atk,m.hp)}
 fn item(v:&Item)->String {v.as_minion().map(unit).unwrap_or_else(||format!("{}|法术",card(v.card())))}
+// The same verified layout feeds Discover, recruit and each combat frame.
+// Columns after the definition: enchantment NUM_1/2, source spell NUM_2/3.
+// Printed slots defer to the client. No fallback based on a card ID suffix.
+#[derive(Clone,Copy)]
+enum GiftValue { Printed, Remaining(u32), GrowthAttack, GrowthHealth, Battlecries }
+const GIFT_LAYOUTS:&[(&str,&str,[GiftValue;4])]={
+    use GiftValue::*;
+    &[
+        ("BG36_MidGameEffect_000t18", "BG36_MidGameEffect_000t18e", [Remaining(2),Printed,Printed,Printed]),
+        ("BG36_MidGameEffect_000t28t","BG36_MidGameEffect_000t28te",[Printed,Battlecries,Battlecries,Printed]),
+        ("BG36_MidGameEffect_000t51", "BG36_MidGameEffect_000t51e", [GrowthAttack,GrowthHealth,GrowthAttack,GrowthHealth]),
+        ("BG36_MidGameEffect_000t52", "BG36_MidGameEffect_000t52e", [Printed;4]),
+        ("BG36_MidGameEffect_000t90", "BG36_MidGameEffect_000t90e", [Printed;4]),
+    ]
+};
+fn gift_fields(s:&mut String,id:&str,stage:i32,cycle:u32,battlecries:Option<i32>)->Option<()> {
+    use GiftValue::*;
+    s.push_str("|G|");
+    let Some((_,effect,slots))=GIFT_LAYOUTS.iter().find(|r|r.0==id) else{return Some(())};
+    s.push_str(effect);
+    for slot in *slots {
+        s.push('|');
+        let growth=||taverngym::content::STEADY_GROWTH[stage.clamp(0,2) as usize];
+        let value=match slot {
+            Printed=>continue,
+            Remaining(n)=>(n-cycle%n) as i32,
+            GrowthAttack=>growth().0,
+            GrowthHealth=>growth().1,
+            Battlecries=>match battlecries {Some(n)=>n,None=>{s.push('?');continue}},
+        };
+        write!(s,"{value}").ok()?;
+    }
+    Some(())
+}
 // Send current keywords rather than a list inferred from localized text.
 // The printed mechanics of enchantments (e.g. magnetized cards) also apply.
-fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8)->Option<()> {
+fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8,battlecries:Option<i32>)->Option<()> {
     use taverngym::types::{Kw,Mech};
     let mut flags=std::collections::BTreeSet::new();
     for name in Kw::NAMES {
@@ -132,14 +166,15 @@ fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8)->Option<()> {
     for (index,&source) in m.attached.iter().enumerate(){
         let def=db().get(source);
         let data=m.attachment_data_at(index);
-        let magnetic=m.effect_source(index).0!=m.eid && (def.mech.has(Mech::MAGNETIC) || def.kw.has(Kw::MAGNETIC));
-        let remaining=if def.id=="BG36_MidGameEffect_000t18"{2-m.cycle%2}else{0};
-        let (origin,mut a,mut h)=m.effect_source(index);
-        if def.id=="BG36_MidGameEffect_000t51"{
-            (a,h)=taverngym::content::STEADY_GROWTH[data.clamp(0,2) as usize];
-        }
-        writeln!(s,"ATT|{zone}|{i}|{}|{index}|{}|{}|{data}|{}|{remaining}|{origin}|{a}|{h}",
+        let (origin,a,h)=m.effect_source(index);
+        let magnetic=origin!=m.eid && (def.mech.has(Mech::MAGNETIC) || def.kw.has(Kw::MAGNETIC));
+        // Preserve the fixed ATT prefix for magnetic and direct attachments.
+        write!(s,"ATT|{zone}|{i}|{}|{index}|{}|{}|{data}|{}|0|{origin}|{a}|{h}",
             m.eid,def.id,def.dbf,magnetic as u8).ok()?;
+        if def.kind==taverngym::cards::CardKind::DarkGift {
+            gift_fields(s,&def.id,data,m.cycle,battlecries)?;
+        }
+        s.push('\n');
     }
     Some(())
 }
@@ -174,7 +209,7 @@ fn unit_values(s:&mut String,c:&taverngym::engine::Ctx,zone:char,i:usize,m:&Mini
         }
         _=>false,
     };
-    keywords(s,zone,i,m,if eligible{c.triple_hint(0,m)}else{0})?;
+    keywords(s,zone,i,m,if eligible{c.triple_hint(0,m)}else{0},Some(p.stats.battlecries_triggered))?;
     if let Some(f)=taverngym::script::script(m.card).and_then(|sc|sc.shown){
         let values=f(c,&taverngym::script::Shown{side:0,card:m.card,golden:m.golden,minion:Some(m),data:0});
         if !values.is_empty(){
@@ -422,7 +457,7 @@ fn view(g:&Game)->Option<String> {
                 if let Some(m)=options[i].as_minion(){
                     for &gift in &m.attached{
                         let d=db().get(gift);
-                        if !d.id.starts_with("BG36_MidGameEffect_"){continue}
+                        if d.kind!=taverngym::cards::CardKind::DarkGift{continue}
                         let text=if d.text_zh.is_empty(){&d.text}else{&d.text_zh};
                         writeln!(s,"J|{i}|{}|{}",card(gift),text.replace(['|','\n','\r']," ")).ok()?;
                     }
@@ -589,7 +624,7 @@ fn combat_view(g:&Game)->Option<String>{
             for (pos,m) in frame.boards[us^side].iter().enumerate(){
                 let d=db().get(m.card);
                 write!(s,"U|{}|{}|{}|{}|{}|{}|{}|{}|",m.eid,side+1,pos+1,d.id,d.tier,m.atk,m.hp,m.max_hp).ok()?;
-                keywords(&mut s,'X',pos,m,0)?;
+                keywords(&mut s,'X',pos,m,0,frame.observed_battlecries[us^side])?;
             }
         }
     }
@@ -819,6 +854,49 @@ fn native_awakening_frames(){
 }
 
 #[test]
+fn gift_layouts_are_explicit(){
+    let mut seen=std::collections::HashSet::new();
+    for &(id,_,_) in GIFT_LAYOUTS {
+        assert!(seen.insert(id));
+        assert_eq!(db().get(db().id(id)).kind,taverngym::cards::CardKind::DarkGift);
+    }
+    for (source,expected) in [
+        ("BG36_MidGameEffect_000t18","|G|BG36_MidGameEffect_000t18e|1|||"),
+        ("BG36_MidGameEffect_000t51","|G|BG36_MidGameEffect_000t51e|2|3|2|3"),
+        ("BG36_MidGameEffect_000t28t","|G|BG36_MidGameEffect_000t28te||?|?|"),
+        ("BG36_MidGameEffect_000t28","|G|"),
+    ]{
+        let mut fields=String::new();
+        gift_fields(&mut fields,source,1,1,None).unwrap();
+        assert_eq!(fields,expected);
+    }
+}
+
+#[test]
+fn scars_counts_battlecries_per_frame(){
+    let mut g=Game::new(722,RulesConfig::from_json(include_str!("preset.json")).unwrap());
+    g.cfg.record_log=true;
+    g.with_recruit(0,|c|{
+        let mut m=Minion::new(1000,db().id("BG31_177"));
+        m.attach(db().id("BG36_MidGameEffect_000t28t"),0);
+        c.boards[0].push(m);
+        for n in 1..=2 {
+            c.bump_player_stat(0,|st|st.battlecries_triggered=n);
+            c.frame();
+        }
+        for (frame,n) in c.frames.iter().zip(1..=2){
+            assert_eq!(frame.observed_battlecries,[Some(n),None]);
+            let m=&frame.boards[0][0];
+            assert_eq!((m.atk,m.hp),(3+2*n,1+2*n));
+            let mut out=String::new();
+            keywords(&mut out,'X',0,m,0,frame.observed_battlecries[0]).unwrap();
+            assert!(out.ends_with(&format!("|G|BG36_MidGameEffect_000t28te||{n}|{n}|\n")));
+        }
+        assert_eq!(c.frames.len(),2);
+    });
+}
+
+#[test]
 fn native_hint_rules(){
     use taverngym::types::Races;
     let mut g=Game::new(722,RulesConfig::from_json(include_str!("preset.json")).unwrap());
@@ -855,7 +933,7 @@ fn native_hint_rules(){
         mixed.attach(db().id("BG36_MidGameEffect_000t52"),7);
         mixed.attach(db().id("BG36_MidGameEffect_000t90"),9);
         let mut out=String::new();
-        keywords(&mut out,'X',2,&mixed,0).unwrap();
+        keywords(&mut out,'X',2,&mixed,0,Some(0)).unwrap();
         assert!(out.contains("ATT|X|2|1000|0|BG36_MidGameEffect_000t52|") &&
             out.contains("|7|0|0") && out.contains("|9|0|0"));
     });

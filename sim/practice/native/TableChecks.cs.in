@@ -88,6 +88,7 @@ public sealed partial class LocalLobby {
     }
     int rejectedId;
     void ShowInsufficient(int id){rejectedId=id;}
+    void Warn(string message){Trace(message);}
     void Trace(string message){
         if(probe!=null)probe.WriteLine("! "+message);
         if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);
@@ -192,7 +193,11 @@ public sealed partial class LocalLobby {
                         Require(BaseNumber(e.Name,GAME_TAG.CARDTYPE)==6 && names.ContainsKey(host) &&
                             Value(host,GAME_TAG.CONTROLLER)==Value(e.Entity,GAME_TAG.CONTROLLER) &&
                             Value(e.Entity,GAME_TAG.CREATOR_DBID)>0 && (creator==0 || names.ContainsKey(creator)) &&
-                            Value(e.Entity,GAME_TAG.SPAWN_TIME_COUNT)==1 && Value(e.Entity,GAME_TAG.ZONE)==1,
+                            Value(e.Entity,GAME_TAG.SPAWN_TIME_COUNT)==1 && (Value(e.Entity,GAME_TAG.IS_NIGHTMARE_BONUS)==1?
+                                Value(e.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE &&
+                                history.List.Skip(history.List.IndexOf(evt)+1).Take(1).Any(next=>next.HasTagChange &&
+                                    next.TagChange.Entity==e.Entity && next.TagChange.Tag==(int)GAME_TAG.ZONE &&
+                                    next.TagChange.Value==(int)TAG_ZONE.PLAY):Value(e.Entity,GAME_TAG.ZONE)==1),
                             "Enchantment definition, host order, controller and origin");
                     }
                 }else if(evt.HasChangeEntity){
@@ -581,16 +586,69 @@ public sealed partial class LocalLobby {
             Require(rejected && funds.list[0].coins==1 && PlayerBook.Read(file).list[0].coins==1,"Rejected roll refunded");
         }finally{if(File.Exists(file))File.Delete(file);if(File.Exists(file+".bak"))File.Delete(file+".bak");}
     }
+    static void CheckGiftOffer(){
+        if(facts.Count==0)return;
+        var t=Begin(0);
+        t.choiceSource=t.ourHero;t.Rows("T").Add(new[]{"T","发现"});t.actions.Clear();
+        string[] sources={"BG36_MidGameEffect_000t51","BG36_MidGameEffect_000t28t","BG36_MidGameEffect_000t52"};
+        string[] defs={"BG36_MidGameEffect_000t51e","BG36_MidGameEffect_000t28te","BG36_MidGameEffect_000t52e"};
+        string[] dbids={"132733","133476","132734"};
+        for(int i=0;i<sources.Length;i++){
+            string slot=i.ToString(),uid=(500+i).ToString();
+            t.Rows("C").Add(new[]{"C",slot,"BG31_177","","2","3 / 1",""});
+            t.Rows("K").Add(new[]{"K","C",slot,"",uid});
+            t.Rows("J").Add(new[]{"J",slot,sources[i]});
+            string slots=new[]{"2|3|2|3","|1|1|","|||"}[i];
+            t.Rows("ATT").Add(new[]{"ATT","C",slot,uid,"0",sources[i],dbids[i],"0","0","0",uid,
+                "0","0","G",defs[i]}.Concat(slots.Split('|')).ToArray());
+            t.actions.Add("pick:"+slot+":0",30+i);
+        }
+        t.Publish(new PegasusGame.PowerHistory());
+        for(int i=0;i<sources.Length;i++){
+            int id=t.choice.Entities[i],source=t.Value(id,GAME_TAG.DARK_GIFT_ENTITY);
+            int effect=t.attachments[id].Single().id;
+            Require(t.names[source]==sources[i] && t.names[effect]==defs[i] &&
+                t.Value(id,GAME_TAG.HAS_DARK_GIFT)==1 && t.Value(effect,GAME_TAG.ATTACHED)==id &&
+                t.Value(effect,GAME_TAG.CREATOR)==source && t.Value(effect,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
+                t.Value(effect,GAME_TAG.IS_NIGHTMARE_BONUS)==1,"Native gift preview");
+            if(i==0)Require(t.Value(source,numberTags[1])==2 && t.Value(source,numberTags[2])==3 &&
+                t.Value(effect,numberTags[0])==2 && t.Value(effect,numberTags[1])==3,"Growth source vs effect slots");
+            if(i==1)Require(t.Value(source,numberTags[1])==1 && t.Value(effect,numberTags[1])==1,"Battlecry count");
+            if(i==2)Require(t.Value(effect,numberTags[5])==120225,"Refresh definition");
+        }
+    }
+    static void CheckGiftTriple(){
+        if(facts.Count==0)return;
+        var t=new LocalLobby();
+        foreach(int a in new[]{-1,30,8,2,0,9,0,1,1,0,1,1})t.ReadStep(a);
+        t.StartTable();
+        var cmd=t.commands.First(c=>c.key=="buy");
+        var before=t.cards.ToList();
+        t.ReadStep(cmd.move);
+        var state=t.Rows("K").Single(x=>x[1]=="H");
+        t.Rows("ATT").Add(new[]{"ATT","H",state[2],state[4],"0","BG36_MidGameEffect_000t18",
+            "132445","0","0","0",state[4],"0","0","G","BG36_MidGameEffect_000t18e","2","","",""});
+        var h=new PegasusGame.PowerHistory();
+        t.Project(h,cmd);t.TripleHistory(h,cmd,before);
+        int gold=t.cards.Single(c=>c.zone=="H").id,link=t.attachments[gold].Single().id;
+        int birth=h.List.FindIndex(x=>x.HasFullEntity && x.FullEntity.Entity==gold);
+        int attach=h.List.FindIndex(x=>x.HasFullEntity && x.FullEntity.Entity==link);
+        Require(birth>=0 && attach>birth && h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==link)>attach &&
+            h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==gold && x.TagChange.Tag==(int)GAME_TAG.HAS_DARK_GIFT)>attach,
+            "Golden host, inherited gift, activation and host flag must move together");
+    }
     static void CheckLinks(){
         if(facts.Count==0)return;
         var t=Begin(0);
         var host=t.cards.First(c=>c.Unit);
         var h=new PegasusGame.PowerHistory();
-        foreach(string suffix in new[]{"52","90","18","18"}){
-            string source="BG36_MidGameEffect_000t"+suffix;
-            host.effects.Add(new[]{"ATT",host.zone,host.row[1],host.instance,"0",source,
-                suffix=="52"?"132734":suffix=="90"?"134733":"132445","0","0",
-                suffix=="18"?"2":"0",host.instance,"0","0"});
+        foreach(var pair in new[]{
+            new[]{"BG36_MidGameEffect_000t52","132734","BG36_MidGameEffect_000t52e",""},
+            new[]{"BG36_MidGameEffect_000t90","134733","BG36_MidGameEffect_000t90e",""},
+            new[]{"BG36_MidGameEffect_000t18","132445","BG36_MidGameEffect_000t18e","2"},
+            new[]{"BG36_MidGameEffect_000t18","132445","BG36_MidGameEffect_000t18e","2"}}){
+            host.effects.Add(new[]{"ATT",host.zone,host.row[1],host.instance,"0",pair[0],
+                pair[1],"0","0","0",host.instance,"0","0","G",pair[2],pair[3],"","",""});
         }
         t.SyncEffects(h,host,host.Owner);
         t.Send(19,h);
@@ -600,14 +658,21 @@ public sealed partial class LocalLobby {
         h=new PegasusGame.PowerHistory();
         t.SyncEffects(h,host,host.Owner);
         Require(h.List.Count==0,"No duplicate attachments");
-        Require(EffectDefinition("BG36_731",false)==null &&
-            EffectDefinition("BG36_MidGameEffect_000t64",false)==null,"Unknown mappings stay absent");
-        host.effects[2][9]="1";
+        Require(EffectDefinition(new[]{"ATT","S","0","0","0","BG36_731","0","0","0"})==null,
+            "Minions cannot be used as enchantments");
+        host.effects[2][EffectSlots]="1";
         t.SyncEffects(h,host,host.Owner);
         Require(h.List.Count==1 && h.List[0].TagChange.Value==1,"Only changed countdown");
         t.RemoveEffects(h,host.id);t.Send(19,h);
-        Require(t.attachments.Count==0 && !t.names.Keys.Any(i=>t.Value(i,GAME_TAG.ATTACHED)==host.id &&
+        Require(t.Value(host.id,GAME_TAG.HAS_DARK_GIFT)==0 && t.attachments.Count==0 &&
+            !t.names.Keys.Any(i=>t.Value(i,GAME_TAG.ATTACHED)==host.id &&
             t.Value(i,GAME_TAG.ZONE)==1),"No live links after cleanup");
+        host.effects.Clear();
+        string missing="BG36_MidGameEffect_000t_unmapped";
+        host.effects.Add(new[]{"ATT",host.zone,"0","0","0",missing,"0","0","0","0","0","0","0","G",""});
+        h=new PegasusGame.PowerHistory();
+        t.SyncEffects(h,host,host.Owner);t.SyncEffects(h,host,host.Owner);
+        Require(t.unknownEffects.SetEquals(new[]{missing}) && h.List.Count==0,"Unknown gift warns without a fake banner");
     }
     static void CheckHandPower(){
         var t=new LocalLobby{seed=383063730,drafting=true};
@@ -639,6 +704,8 @@ public sealed partial class LocalLobby {
         CheckHandPower();
         CheckDraftFailure();
         CheckLinks();
+        CheckGiftOffer();
+        CheckGiftTriple();
         var segment=new FrameSegment();
         segment.Begin("beforeTask",10);segment.Frame(90);segment.Frame(100);
         Require(segment.Peak(120)==80,"Preserve peak before first task");

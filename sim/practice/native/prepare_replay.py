@@ -102,6 +102,8 @@ edit('flow.rs', 'pub fn end_turn(', '        pl.last_board = pl.board.clone();',
 # The owner and the hand instance distinguish mirror matches and duplicates.
 edit('engine.rs', 'pub struct CombatFrame {', '    pub attacks: Vec<(EntityId, EntityId)>,', """
     #[serde(skip)]
+    pub observed_battlecries: [Option<i32>; 2],
+    #[serde(skip)]
     pub observed_rally: Option<(EntityId, EntityId)>,
     #[serde(skip)]
     pub observed_gains: Vec<(EntityId, EntityId, bool)>,
@@ -132,7 +134,7 @@ edit('engine.rs','fn add_to_hand_impl(', '        self.emit(Event::CardAdded { s
         }
 """,False)
 edit('engine.rs', 'pub fn frame(&mut self)', '        self.frames.push(CombatFrame {',
-     '\n            observed_rally: None, deity_entry: None, awakening: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
+     '\n            observed_battlecries: self.owner.map(|id| id.map(|p| self.g.players[p].stats.battlecries_triggered)),\n            observed_rally: None, deity_entry: None, awakening: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
 edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
             if ctx.g.cfg.record_log {
                 let hits = std::mem::take(&mut ctx.frame_attacks);
