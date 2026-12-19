@@ -58,7 +58,37 @@ public sealed partial class LocalLobby {
             " dispatchUs="+Micros(dispatchTicks)+" packets="+packetCount+" entries="+historyEntries);
     }
     bool opening;
+    static IEnumerable<int> RaceIds(string names){
+        foreach(var name in names.Split(',')){
+            TAG_RACE race;
+            if(Enum.TryParse<TAG_RACE>(name,out race))yield return (int)race;
+        }
+    }
+    void SendRaces(){
+        var row=Rows("RACES").Single();
+        var packet=new PegasusGame.GameRealTimeBattlefieldRaces();
+        var seen=new HashSet<int>();
+        foreach(int column in new[]{1,3,2}){
+            foreach(var name in row[column].Split(',')){
+                if(name.Length==0)continue;
+                int race=RaceIds(name).FirstOrDefault();
+                if(race<=0 || race==26 || !Enum.IsDefined(typeof(TAG_RACE),(TAG_RACE)race)){
+                    Trace("Unknown lobby race "+name);continue;
+                }
+                if(seen.Add(race))packet.Races.Add(new PegasusGame.GameRealTimeRaceCount{
+                    Race=race,Count=column==1?0:column==3?-2:-1});
+            }
+        }
+        Send((int)PegasusGame.GameRealTimeBattlefieldRaces.PacketID.ID,packet);
+    }
     void Send(int id,IProtoBuf packet){
+        Dispatch(id,packet);
+        // The gameplay listener requested initial state. Only CREATE_GAME
+        // owns this response, never the hero commit or a later shop rebuild.
+        var history=packet as PegasusGame.PowerHistory;
+        if(history!=null && history.List.Count>0 && history.List[0].HasCreateGame)SendRaces();
+    }
+    void Dispatch(int id,IProtoBuf packet){
         if(id==14 && opening)return;
         if(packStart==0){Deliver(id,packet);return;}
         long start=Stamp();

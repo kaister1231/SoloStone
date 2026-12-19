@@ -21,6 +21,7 @@ static class RunChecks {
 public sealed partial class LocalLobby {
     readonly Dictionary<int,Dictionary<int,int>> view=new Dictionary<int,Dictionary<int,int>>();
     readonly Dictionary<int,string> names=new Dictionary<int,string>();
+    bool receivedRaces;
     PegasusGame.AllOptions options;
     List<PegasusGame.PowerHistoryData> latest;
 #if ADMISSION
@@ -115,6 +116,17 @@ public sealed partial class LocalLobby {
                 }
                 return;
             }
+            if(id==31){
+                var races=new PegasusGame.GameRealTimeBattlefieldRaces();races.Deserialize(stream);
+                var data=Rows("RACES").Single();
+                Require(view.ContainsKey(1) && !receivedRaces && races.Races.Count>0 &&
+                    races.Races.All(r=>r.Race>0 && r.Race!=26 && (r.Count==0 || r.Count==-1)) &&
+                    races.Races.Select(r=>r.Race).Distinct().Count()==races.Races.Count &&
+                    races.Races.Where(r=>r.Count==0).Select(r=>r.Race).SequenceEqual(RaceIds(data[1])) &&
+                    races.Races.Count==data[2].Split(',').Length,"One complete lobby race packet");
+                receivedRaces=true;return;
+            }
+            if(id==17 || id==14)Require(receivedRaces,"Race packet before choice/menu");
             if(id==17){
                 var ask=new PegasusGame.EntityChoices();ask.Deserialize(stream);
                 Require(ask.Id==revision && ask.Entities.Count>0 && ask.Entities.All(names.ContainsKey),"Choice");

@@ -121,12 +121,6 @@ public sealed partial class LocalLobby {
         h.Patch(Need(manager,"OnFilterEvent"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"GalleryFilter")));
         h.Patch(Need(manager,"OnBigCardHidden"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"CardHidden")));
     }
-    static IEnumerable<int> RaceIds(string names){
-        foreach(var name in names.Split(',')){
-            TAG_RACE race;
-            if(Enum.TryParse<TAG_RACE>(name,out race))yield return (int)race;
-        }
-    }
     void PrepareGallery(){
         if(gallery!=null || drafting || opening || Done)return;
         var manager=BattlegroundsMinionGalleryManager.Get();

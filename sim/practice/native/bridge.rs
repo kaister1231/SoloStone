@@ -331,6 +331,10 @@ fn view(g:&Game)->Option<String> {
     let done=g.is_over() || !p.alive;
     let mut s=format!("M|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",g.turn,p.gold,p.tier,p.health,p.armor,g.upgrade_price(0),
         g.refresh_price(0),g.cfg.dark_gift_cost,p.placement,g.players.iter().filter(|q|q.alive).count(),done as u8);
+    use taverngym::types::Races;
+    let pool=Game::draft_types().into_iter().fold(g.lobby_races, Races::union);
+    // No explicit inactive list in this ruleset. Do not infer one from NAGA.
+    writeln!(s,"RACES|{}|{}|",expanded_tribes(g.lobby_races),expanded_tribes(pool)).ok()?;
     let health=if g.refresh_price(0)>0 { g.malchezaar(0).map_or(0,|i|p.board[i].counter) }else{0};
     writeln!(s,"REF|{}|{health}",p.free_refreshes).ok()?;
     for (i,q) in g.players.iter().enumerate(){
@@ -461,6 +465,10 @@ fn gallery(g:&Game)->impl Iterator<Item=CardId>+'_ {
 fn tribes(r:taverngym::types::Races)->String{
     use taverngym::types::Races;
     if r==Races::ALL {return "ALL".into()}
+    expanded_tribes(r)
+}
+fn expanded_tribes(r:taverngym::types::Races)->String{
+    use taverngym::types::Races;
     Races::NAMES.iter().copied().filter(|&name|r.intersects(Races::from_name(name))).collect::<Vec<_>>().join(",")
 }
 #[unsafe(no_mangle)]

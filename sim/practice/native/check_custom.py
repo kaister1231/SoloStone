@@ -37,6 +37,9 @@ for flags in range(16):
     r = read(lib.lobby_custom, 722, flags)
     assert len(group(r, 'C')) == 4 and len(group(r, 'A')) == 2
     pool = read(lib.lobby_pool)
+    races, = group(r, 'RACES')
+    assert races[1] == pool[0][1] and not races[3]
+    assert len(set(races[1].split(','))) == 5 and set(races[1].split(',')) < set(races[2].split(','))
     ids = [int(t[1]) for t in pool[1:]]
     assert len(ids) == len(set(ids)) and max(int(t[3]) for t in pool[1:]) == (7 if flags & 1 else 6)
     reject(ids[0])

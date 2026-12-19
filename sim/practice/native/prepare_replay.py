@@ -382,3 +382,23 @@ engine.write_text(code[:start] + helper + code[start:a] + """
             let gsurprise = db().golden_of(surprise);
             let (pick, _, _) = self.triple_match(side, p, None);
 """ + code[b:], encoding='utf8')
+
+# Share the exact draft pool (including the separately appended type).
+flow = crate/'src/flow.rs'
+code = flow.read_text(encoding='utf8')
+a = code.index('        let optional = [')
+b = code.index('        let mut lobby =', a)
+pool = code[a:b]
+append = '        optional.push(Races::ABERRATION);'
+assert append in code
+code = code[:a] + code[b:].replace('let mut optional = optional.to_vec();',
+    'let mut optional = Self::draft_types();', 1).replace(append, '', 1)
+method = '    pub fn draft_types() -> Vec<Races> {\n' + pool + """
+        let mut optional = optional.to_vec();
+""" + append + """
+        optional
+    }
+
+"""
+anchor = code.index('    /// Create a lobby:')
+flow.write_text(code[:anchor] + method + code[anchor:], encoding='utf8')
