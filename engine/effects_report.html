@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>战棋引擎 · 加成与提示核查</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f4;color:#152f33;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{max-width:1480px;margin:auto;padding:30px clamp(14px,4vw,64px)}
+header,nav,section,footer{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+header{justify-content:space-between}h1{font-size:clamp(24px,4vw,34px);margin:.1em 0;letter-spacing:.03em}
+small,p{color:#496267}small{font-weight:600;letter-spacing:.09em}a,summary{color:#006859}
+details{background:#fff;padding:12px 16px;border-left:4px solid #ba6925;margin:16px 0}
+summary{cursor:pointer;font-weight:bold}li{margin:6px 0}p{margin:10px 0}
+button,input,select{font:inherit;color:inherit;background:white;border:1px solid #cbd9d9;border-radius:7px;padding:6px 12px}
+button,select{cursor:pointer}button[aria-pressed=true]{background:#095652;color:white;border-color:#095652}
+button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled){border-color:#006859}
+section{margin:16px 0}input{flex:1;min-width:180px}#count{margin-left:auto;font-weight:600}
+.grid{max-height:60vh;overflow:auto;border-radius:8px;border:1px solid #cbd9d9;background:white}
+table{width:100%;border-collapse:separate;border-spacing:0;font-size:14px}
+th,td{min-width:83px;max-width:325px;padding:10px 12px;vertical-align:top;border-bottom:1px solid #e5eaea;text-align:left;overflow-wrap:anywhere}
+th{position:sticky;top:0;background:#e0eae9;white-space:nowrap;z-index:1}td:first-child,th:first-child{position:sticky;left:0;min-width:170px;font-weight:650}
+td:first-child{background:#fff}th:first-child{z-index:2}tr:hover td{background:#f2faf9}td.wide{min-width:195px}
+td.flag{color:#9a480a;font-weight:600}footer{justify-content:flex-end;margin-top:12px}
+</style>
+<main>
+<header><div><small>SOLOSTONE　/　0.6.26　/　仅限本地验收</small><h1>加成与提示核查</h1></div>
+<div><a href="keywords.csv">关键词 CSV</a>　<a href="catalog.csv">全部定义 CSV</a>　<a href="sites.csv">规则位置 CSV</a></div></header>
+<details><summary>已核对规则和输出字段，原生动画与颜色待实机确认。展开查看加成和高亮样例</summary>
+<ul>
+<li><b>黑暗之赐</b>　把每项定义挂在测试宿主上，核对手牌、商店、场上、候选和战斗编码。四槽样本用阶段 1、周期 1，战吼、亡语、法术、弃牌分别计 11、13、17、19 次。· 表示沿用卡面。缺映射项保留空值。</li>
+<li><b>同一随从的加成明细示例</b>　宝石额外 +2/+4，手牌和实际获得均为 +3/+5。法术额外 +7/+9，给定基础 +1/+2 后获得 +8/+11。零星对照只得 +1/+2。重设回原值后净变化为零，开启记录仍有三次增加和一次重设。</li>
+<li><b>双抉择绿光</b>　普通和双选两张同名手牌并存，移出双选牌后检查标记清除。分别使用发现、场上次数、饰品三类来源打出成长牌，均结算双效果。只有发现所得牌在手牌 F 行显式标出双选，另两类待查原生读回。</li>
+<li><b>三连箭头</b>　商店和发现各取一个普通候选，已有张数按 0 → 1 → 2 → 1 → 0 变化。三连关联列出了普通版与金色版的定义关系，实际亮起还受持有数量、锁定和选择类型影响。</li>
+<li><b>商店黄圈</b>　逐个查询已注册发动费用，包含零费。另查在店、上场和金币不足时的操作。购买高亮、发动能力和当前允许发动分开判定。</li>
+</ul></details>
+<nav aria-label="清单分类" id="filters"></nav>
+<section><input id="query" type="search" placeholder="搜名称、定义、触发方法、源文件或行号" aria-label="搜索">
+<select id="trait" aria-label="基础或自带关键词"><option value="">全部基础关键词</option></select>
+<select id="reach" aria-label="可达性"><option value="">全部可达性</option><option value="是">标记可达</option><option value="否">标记不可达</option></select>
+<span id="count" aria-live="polite"></span></section>
+<p id="scope"></p>
+<div class="grid"><table><thead></thead><tbody></tbody></table></div>
+<footer><button id="prev">上一页</button><span id="page"></span><button id="next">下一页</button></footer>
+</main>
+<script>
+const [columns, cards, siteColumns, sites, caseColumns, cases] = /*PRIVATE_DATA*/;
+const el = id => document.getElementById(id);
+const matrix = '关键词验收';
+let active = matrix, page = 0;
+const limit = 60, all = '全部定义', locations = '规则位置';
+const tabs = [matrix,'随从','随从数值线索','黑暗之赐','动态槽','缺映射','法术相关','宝石相关','抉择','双选来源线索','抉择差异','三连关联','发动','缺发动脚本','光环','手牌触发',all,locations];
+const has = (row,tab) => tab===all || row[6].split('、').includes(tab);
+for(const name of [...cases.map(c=>c[0]).slice(0,-1),'攻击时免疫','超级风怒（历史）']){
+ el('trait').add(new Option(name+' · '+cards.filter(r=>has(r,name)).length,name));
+}
+for(const name of tabs){
+ const b=document.createElement('button');
+ b.textContent=name+' '+(name===matrix?cases.length:name===locations?sites.length:cards.filter(r=>has(r,name)).length);
+ b.onclick=()=>{active=name;page=0;render()};el('filters').append(b);
+}
+function render(){
+ const raw=active===locations, guide=active===matrix, q=el('query').value.trim().toLowerCase().split(/\s+/);
+ el('trait').disabled=el('reach').disabled=raw||guide;
+ const data=(guide?cases:raw?sites:cards).filter(r=>(guide||raw||has(r,active)&&(!el('reach').value||el('reach').value===r[5])
+    &&(!el('trait').value||has(r,el('trait').value)))
+    && q.every(k=>r.join(' ').toLowerCase().includes(k)));
+ const order=guide?[0,1,2,3]:raw?[0,1]:[0,3,4,5,6,7,9,10,11,12,1,8,2,13];
+ const head=document.querySelector('thead'),body=document.querySelector('tbody');
+ head.replaceChildren();body.replaceChildren();
+ function row(parent,values,tag){
+   const tr=parent.insertRow();
+   for(const i of order){
+     const cell=document.createElement(tag);
+     cell.textContent=values[i]===''?'—':values[i];
+     if([1,6,9,10,13].includes(i)||guide&&i>1) cell.classList.add('wide');
+     if(i===6&&/缺|差异/.test(values[i]))cell.classList.add('flag');
+     tr.append(cell);
+   }
+ }
+ row(head,guide?caseColumns:raw?siteColumns:columns,'th');
+ for(const r of data.slice(page*limit,(page+1)*limit))row(body,r,'td');
+ el('scope').textContent=guide?'冻结参照使用 37.0.2 数据。37.2 的坚韧仅供对照。选择「随从」后可按初始或脚本自带的关键词筛选，战斗中临时获得的效果另验。':
+ raw?'按行搜索历史 Rust 规则，包含定义、调用、临时增益、重设和可能的伤害写入。多项可同处一行，行数不等于触发次数。':
+ '普通、金色、衍生和未分类定义分别保留。数值、法术、宝石与双选来源按文字筛选，可能包含只提及该效果的牌。引用位置仅供定位。可达标记不保证本局入池。';
+ el('count').textContent=data.length+' 条';
+ el('page').textContent=(data.length?page+1:0)+' / '+Math.ceil(data.length/limit);
+ el('prev').disabled=page===0;el('next').disabled=(page+1)*limit>=data.length;
+ [...el('filters').children].forEach((b,i)=>b.setAttribute('aria-pressed',String(tabs[i]===active)));
+ document.querySelector('.grid').scrollTop=0;
+}
+el('prev').onclick=()=>{page--;render()};el('next').onclick=()=>{page++;render()};
+el('query').oninput=el('trait').onchange=el('reach').onchange=()=>{page=0;render()};render();
+</script></html>

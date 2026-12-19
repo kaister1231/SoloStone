@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["practice_board", "tavern-session", "tavern-catalog"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+# Historical comparison only. Keep this graph out of the standard workspace.
+[workspace.dependencies]
+taverngym = { path = "../../private/tavern/candidate/rules-71c65fdfbc31/crates/taverngym" }
+
+[profile.release]
+strip = "symbols"
+debug = false

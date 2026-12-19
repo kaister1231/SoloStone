@@ -1,0 +1,15 @@
+[package]
+name = "practice_board"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tavern-core = { path = "../../core" }
+tavern-catalog = { path = "../tavern-catalog" }
+taverngym.workspace = true
+tavern-session = { path = "../tavern-session" }

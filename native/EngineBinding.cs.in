@@ -1,0 +1,81 @@
+// Windows lab only. Keep the path guard, but never compile a local path into a plugin.
+// Never resolve the engine through PATH or the process working directory.
+internal static class EngineBinding {
+#if TAVERN_QA
+    internal static string LibraryPath; // Set by the standalone assertion runner.
+#else
+    internal static string LibraryPath {
+        get {
+            string assembly=typeof(EngineBinding).Assembly.Location;
+            if(String.IsNullOrEmpty(assembly) || !Path.IsPathRooted(assembly))
+                throw new InvalidOperationException("Missing plugin location");
+            return Path.Combine(Path.GetDirectoryName(assembly),"practice_board.dll");
+        }
+    }
+    internal static bool MatchesRoot(string path) {
+        if(String.IsNullOrEmpty(path) || !Path.IsPathRooted(path))return false;
+        string key="__ROOT_SALT__"+Path.GetFullPath(path).TrimEnd('\\').ToUpperInvariant();
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            return Hex(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(key)))=="__ROOT_HASH__";
+    }
+#endif
+    static string Hex(byte[] value){return BitConverter.ToString(value).Replace("-","");}
+
+    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Unicode)]
+    static extern IntPtr LoadLibraryExW(string file,IntPtr reserved,uint flags);
+    [DllImport("kernel32.dll",ExactSpelling=true,CharSet=CharSet.Ansi)]
+    static extern IntPtr GetProcAddress(IntPtr module,string name);
+
+    static IntPtr Open(){
+        string path=LibraryPath;
+        if(!Path.IsPathRooted(path) || (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+            throw new InvalidDataException("Invalid local engine path");
+        using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+        using(var sha=System.Security.Cryptography.SHA256.Create()){
+            if(Hex(sha.ComputeHash(stream))!="__HASH__")
+                throw new InvalidDataException("Local engine version mismatch");
+            // Keep a single reference for the lifetime of these managed delegates.
+            const uint System32Only=0x800;
+            var handle=LoadLibraryExW(path,IntPtr.Zero,System32Only);
+            if(handle==IntPtr.Zero)throw new DllNotFoundException("Cannot load verified engine");
+            return handle;
+        }
+    }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int Step(ulong seed,int action,IntPtr output,UIntPtr capacity);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int Custom(ulong seed,uint flags,IntPtr output,UIntPtr capacity);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int Grant(uint id,IntPtr output,UIntPtr capacity);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int Targets(int action,IntPtr output,UIntPtr capacity);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int Record(IntPtr output,UIntPtr capacity);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate ulong TimeNs(uint index);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl,CharSet=CharSet.Ansi)]
+    internal delegate int Cost(string id);
+
+    // Explicit static constructor delays verification until the first call,
+    // after the offline guard or independent test harness has run.
+    internal static class Api {
+        static readonly IntPtr module=Open();
+        static Api(){}
+        static T Bind<T>(string name) where T: class {
+            var pointer=GetProcAddress(module,name);
+            if(pointer==IntPtr.Zero)throw new EntryPointNotFoundException(name);
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(pointer,typeof(T));
+        }
+        internal static readonly Step board_step=Bind<Step>("board_step");
+        internal static readonly Step lobby_step=Bind<Step>("lobby_step");
+        internal static readonly Custom lobby_custom=Bind<Custom>("lobby_custom");
+        internal static readonly Grant lobby_grant=Bind<Grant>("lobby_grant");
+        internal static readonly Targets lobby_targets=Bind<Targets>("lobby_targets");
+        internal static readonly Record lobby_pool=Bind<Record>("lobby_pool");
+        internal static readonly Record lobby_history=Bind<Record>("lobby_history");
+        internal static readonly Record lobby_replay=Bind<Record>("lobby_replay");
+        internal static readonly Record lobby_end_steps=Bind<Record>("lobby_end_steps");
+        internal static readonly TimeNs lobby_time_ns=Bind<TimeNs>("lobby_time_ns");
+        internal static readonly Cost lobby_activation_cost=Bind<Cost>("lobby_activation_cost");
+    }
+}

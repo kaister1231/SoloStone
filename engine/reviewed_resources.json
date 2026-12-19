@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "approved": [],
+  "excluded": [
+    {
+      "resource": "AutoTavern 1c2086a, original and prepared card catalogs",
+      "reason": "Based on a content pack compiled from client build 253216. The local QA copy has a patch overlay.",
+      "evidence": "https://github.com/MCG-NJU/AutoTavern/blob/1c2086a997afde46d68c6c5992cab194ddcfce88/tools/gen_carddb.py#L1-L12"
+    },
+    {
+      "resource": "HearthSim hsdata and HearthstoneJSON exports",
+      "reason": "Converted from game files. A mirror or format change preserves this source.",
+      "evidence": "https://hearthstonejson.com/"
+    },
+    {
+      "resource": "Inherited SoloStone facts and translations",
+      "reason": "Upstream identifies the client as the source and embeds per-version data. Its license excludes game text.",
+      "evidence": "https://github.com/KeyStarr/SoloStone/blob/main/facts/README.md"
+    },
+    {
+      "resource": "Blizzard API snapshots",
+      "reason": "API grant, transfer and data retention limits do not establish permission for a permanent redistributable offline pack.",
+      "evidence": "https://www.blizzard.com/en-us/legal/a2989b50-5f16-43b1-abec-2ae17cc09dd6/blizzard-developer-api-terms-of-use"
+    }
+  ]
+}

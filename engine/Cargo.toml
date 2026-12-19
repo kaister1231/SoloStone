@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["core"]
+# Cargo resolves optional path dependencies even when their feature is off.
+# The historical comparison has its own workspace and dependency lock.
+exclude = ["crates"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.92"
+publish = false
+license = "AGPL-3.0-or-later"
+
+[package]
+name = "practice_board"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tavern-core = { path = "core" }
+
+[profile.release]
+strip = "symbols"
+debug = false

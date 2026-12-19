@@ -1,0 +1,11 @@
+{
+  "version": "0.6.26",
+  "solostone": "b32af97841eb1fe17be0fbad2b22cae55c5d97e8",
+  "autotavern": "1c2086a997afde46d68c6c5992cab194ddcfce88",
+  "upstream_sha256": "71c9dcbb0554eba6f0a53b007d34e6f7e7611bfee5d9fbb638cf786f0a663067",
+  "inputs_sha256": "73aa1a9554c1305eecfcbc0423979ff229f8e56c0272ed8e2424d2d4b832a109",
+  "prepared_sha256": "e89ffaa2d30898cdb991db7dcd7dc9ec54173dc6adb4cbd40055b2968829615d",
+  "build_sha256": "86935b766bb294f9c5f56fdf24e8643568a880c8c09f6d372123ff883f15f074",
+  "bridge_sha256": "4efdbe6b9092235376c3128c0615e736cdfb38d51b4e0185e00095cf946de9a2",
+  "windows_dll_sha256": "dd925cf38dfcd9d59dfdca069966a95b9f7cd82212eb5c0e41013fbafa42943c"
+}

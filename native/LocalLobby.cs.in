@@ -1,0 +1,323 @@
+using System.Collections.Generic;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System;
+using System.Collections;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using BepInEx;
+using HarmonyLib;
+using UnityEngine;
+
+// Standalone adapter for the installed SoloStone build. Its normal home route,
+// login, matchmaking, profile and entitlement checks remain unmodified.
+#if !TAVERN_COMPILE_CHECK
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.26")]
+[BepInDependency("solostone.plugin")]
+#endif
+public sealed partial class LocalLobby : BaseUnityPlugin {
+    const string Id="practice.native.lobby";
+    static LocalLobby host;
+    static bool enabledHere, requested;
+    static float began;
+    static BoxMenuButton bound;
+    static bool clicked,hover,down;
+    static FieldInfo localDisplayReady;
+    static PropertyInfo active;
+    static bool Offline(){
+        return enabledHere && (bool)active.GetValue(null,null);
+    }
+    static MethodInfo Need(Type type,string name){
+        var m=AccessTools.DeclaredMethod(type,name);
+        if(m==null)throw new MissingMethodException(type.Name,name);
+        return m;
+    }
+    static void Hook(Harmony h,Type type,string name,string handler){
+        var prefix=new HarmonyMethod(Need(typeof(LocalLobby),handler));
+        prefix.priority=Priority.First;
+        h.Patch(Need(type,name),prefix:prefix);
+    }
+    void Awake(){
+        if(!EngineBinding.MatchesRoot(Paths.GameRootPath))return;
+        host=this;
+        var h=new Harmony(Id);
+        try{
+            Type home=AccessTools.TypeByName("NativeHomeUI");
+            active=AccessTools.Property(AccessTools.TypeByName("NativeUIProbe"),"Active");
+            localDisplayReady=AccessTools.DeclaredField(typeof(BasicScene),"m_gameSaveDataReceived");
+            if(home==null || active==null || localDisplayReady==null || localDisplayReady.FieldType!=typeof(bool))
+                throw new MissingMemberException("Offline lobby bindings");
+            // Use the client's common display loader, with no rating or account save requests.
+            h.CreateReversePatcher(Need(typeof(BasicScene),"NotifySceneLoadedWhenReady"),
+                new HarmonyMethod(Need(typeof(LocalLobby),"LoadDisplay"))).Patch();
+            Hook(h,typeof(PlayErrors),"DisplayPlayError","ObservePlayError");
+            Hook(h,typeof(BaconScene),"Start","StartDisplay");
+            Hook(h,typeof(BaconBoard),"LoadInitialTavernBoard","LocalTavernBoard");
+            h.Patch(Need(typeof(BaconDisplay),"IsFinishedLoading"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"LoadedCheck")));
+            Hook(h,typeof(BaconDisplay),"Awake","BeforeDisplay");
+            Hook(h,typeof(BaconDisplay),"BackButtonRelease","Back");
+            Hook(h,typeof(BaconDisplay),"PlayButtonRelease","Play");
+            Hook(h,typeof(BaconDisplay),"OpenBattlegroundsCollection","LocalCollection");
+            foreach(string name in new[]{"OnNetCacheReady","OpenBattlegroundsShop",
+                "ToggleDuosRelease","JoinDuosSlot","PlayBaconTutorial","OnStatsButtonReleased","InfoButtonRelease",
+                "ShowSeasonPassShopFromLockedHeroFTUEIfNeeded"})
+                Hook(h,typeof(BaconDisplay),name,"NoRemoteAction");
+            Hook(h,typeof(Box),"OnBattleGroundsButtonPressed","Press");
+            Hook(h,home,"ShowModeTooltip","Tooltip");
+            Hook(h,home,"HideModeTooltip","LeftButton");
+            Hook(h,typeof(CollectionManager),"HasAnyNewBattlegroundsSkins","NoBadges");
+            Hook(h,typeof(BaconDisplay),"OnDuosToggleModeButtonReady","NoRemoteAction");
+            Hook(h,typeof(BaconDisplay),"HidePopups","HideHints");
+            Hook(h,home,"LabelFanModes","LeaveNativeLabel");
+            Hook(h,home,"DisableMode","EnableButton");
+            InstallTable(h);
+            InstallDiagnostics(h);
+            enabledHere=true;
+            Logger.LogInfo("Offline lobby bindings ready");
+        }catch(Exception ex){
+            enabledHere=false;
+            h.UnpatchSelf();
+            Logger.LogError(ex.GetType().Name);
+        }
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static IEnumerator LoadDisplay(BasicScene instance){throw new NotSupportedException();}
+    static bool LeaveNativeLabel(){return !Offline();}
+    static bool EnableButton(Box __0,BoxMenuButton __1){
+        if(!Offline() || __0==null || __1==null || __1!=__0.m_BattleGroundsButton)return true;
+        if(!__1.gameObject.activeSelf)__1.gameObject.SetActive(true);
+        if(__1.GetText()!="酒馆战棋")__1.SetText("酒馆战棋");
+        __0.SetBoxButtonInteractions(true,__1,true);
+        if(bound!=__1){
+            if(bound!=null)bound.RemoveEventListener(UIEventType.RELEASE,Released);
+            hover=false;down=false;bound=__1;
+            bool hooked=bound.AddEventListener(UIEventType.RELEASE,Released);
+            host.Logger.LogInfo("Lobby button bound="+hooked);
+        }
+        __1.SetEnabled(UIEventType.PRESS,true);
+        __1.SetEnabled(UIEventType.RELEASE,true);
+        __1.SetEnabled(UIEventType.ROLLOVER,true);
+        __1.SetEnabled(UIEventType.ROLLOUT,true);
+        return false;
+    }
+    static bool NoBadges(ref bool __result){
+        if(!requested || !Offline())return true;
+        __result=false;return false;
+    }
+    static bool HideHints(BaconDisplay __instance){
+        return !Offline() || __instance.GetComponent<BaconLobbyTutorial>()!=null;
+    }
+    static void LeftButton(Box __0,PegUIElement __1){
+        if(__0!=null && __1==__0.m_BattleGroundsButton){hover=false;down=false;}
+    }
+    static bool Tooltip(Box __0,PegUIElement __1,ref bool __result){
+        if(!Offline() || __0==null || __1==null || __1!=__0.m_BattleGroundsButton)return true;
+        hover=true;
+        TooltipZone zone=__1.GetComponent<TooltipZone>();
+        if(zone!=null && __0.IsInStateWithButtons())zone.ShowBoxTooltip("酒馆战棋","本地模拟对局");
+        __result=false;
+        return false;
+    }
+    void OnGUI(){
+        if(requested)DrawPlayerUI();
+        if(sessionOpen){
+            if(galleryOpen)return;
+            try{TableMouse(Event.current);}catch(Exception error){Fail(error);}
+            return;
+        }
+        if(!enabledHere || requested || !hover || bound==null || !bound.gameObject.activeInHierarchy)return;
+        var e=Event.current;
+        if(e.button!=0)return;
+        if(e.type==EventType.MouseDown)down=true;
+        if(e.type==EventType.MouseUp && down){clicked=true;down=false;}
+    }
+    static void Released(UIEvent ev){
+        if(Offline() && bound!=null && ev.GetElement()==bound){
+            clicked=true;
+            host.Logger.LogInfo("Lobby release");
+        }
+    }
+    static bool Press(){
+        if(!Offline())return true;
+        clicked=true;
+        return false;
+    }
+    static bool Open(){
+        if(!Offline())return true;
+        var scene=SceneMgr.Get();
+        if(requested || ProfileBusy() || scene==null || scene.GetMode()!=SceneMgr.Mode.HUB || scene.IsTransitionNowOrPending()
+            || DialogManager.Get()==null || DialogManager.Get().ShowingDialog()){
+            host.Logger.LogInfo("Lobby press deferred: scene busy or dialog visible");
+            return false;
+        }
+        try{
+            hover=false;down=false;requested=true;began=Time.realtimeSinceStartup;
+            scene.SetNextMode(SceneMgr.Mode.BACON);
+            host.Logger.LogInfo("Offline lobby requested");
+        }catch(Exception e){requested=false;host.Logger.LogError(e.GetType().Name);}
+        return false;
+    }
+    static bool WidgetReady(BaconDisplay display,string name){
+        var field=AccessTools.DeclaredField(typeof(BaconDisplay),name);
+        return field!=null && (bool)field.GetValue(display);
+    }
+    // Run the generic loader until the local lobby has its own widgets.
+    // The offline preview has no party, collection badges or online stats.
+    static bool ActivateDesktop(BaconDisplay display){
+        // The stock prefab contains both layouts. Resolve the desktop instance
+        // before its child references can complete. Do not activate phone or stats.
+        foreach(var child in display.GetComponentsInChildren<Transform>(true)){
+            if(child.gameObject.name!="BaconLobby_PC")continue;
+            var root=child.gameObject;
+            if(!root.activeSelf)root.SetActive(true);
+            host.Logger.LogInfo("Desktop lobby active="+root.activeInHierarchy+" parent="+
+                (child.parent!=null ? child.parent.gameObject.name : "(root)"));
+            return root.activeInHierarchy;
+        }
+        return false;
+    }
+    static string waiting;
+    static void LoadedCheck(bool __result,string __0){
+        if(requested)waiting=__result ? "finished" : (__0??"unspecified");
+    }
+    static void Report(BaconDisplay display){
+        var all=display.GetComponentsInChildren<Renderer>(true);
+        int activeCount=0,visible=0;
+        foreach(var r in all){
+            if(!r.enabled || !r.gameObject.activeInHierarchy)continue;
+            activeCount++;
+            if(r.isVisible)visible++;
+        }
+        host.Logger.LogInfo("Renderers total/active/visible "+all.Length+"/"+activeCount+"/"+visible+" waiting="+waiting);
+        foreach(var c in display.GetComponentsInChildren<Hearthstone.UI.WidgetInstance>(true)){
+            if(c.IsActive && !c.IsReady)host.Logger.LogInfo("Unready "+c.name);
+        }
+    }
+    // SoloStone hides the draw's contents. Leave its optional wrapper inactive
+    // too so the lobby doesn't wait for a child which cannot initialize.
+    static void BeforeDisplay(BaconDisplay __instance){
+        if(requested && Offline())HideDrawSlot(__instance);
+    }
+    static void HideDrawSlot(BaconDisplay display){
+        foreach(var child in display.GetComponentsInChildren<Hearthstone.UI.WidgetInstance>(true)){
+            if(child.name!="LuckyDrawButton" || !child.gameObject.activeSelf)continue;
+            child.gameObject.SetActive(false);
+            host.Logger.LogInfo("Hidden offline draw slot");
+        }
+    }
+    static IEnumerator Display(BaconScene scene){
+        waiting="not checked";
+        IEnumerator load=LoadDisplay(scene);
+        float nextLog=0;
+        bool desktop=false;int attempts=0;float retryAt=began+0.5f;
+        while(requested && scene!=null){
+            bool more=load.MoveNext();
+            if(!more){host.Logger.LogInfo("Lobby display loader completed");yield break;}
+            var display=BaconDisplay.Get();
+            if(display!=null){
+                bool back=WidgetReady(display,"m_backButtonFinishedLoading");
+                bool play=WidgetReady(display,"m_playButtonFinishedLoading");
+                bool panel=WidgetReady(display,"m_lobbyFinishedLoading");
+                if(Time.realtimeSinceStartup>=nextLog){
+                    host.Logger.LogInfo("Lobby widgets back="+back+" play="+play+" panel="+panel);
+                    host.Logger.LogInfo("Lobby components="+display.GetComponentsInChildren<Transform>(true).Length);
+                    if(Time.realtimeSinceStartup-began>2)try{Report(display);}catch(Exception e){host.Logger.LogWarning(e.GetType().Name);}
+                    nextLog=Time.realtimeSinceStartup+4;
+                }
+                if(Time.realtimeSinceStartup>=retryAt && !panel && attempts<3)HideDrawSlot(display);
+                if(!panel && attempts<3 && Time.realtimeSinceStartup>=retryAt){
+                    try{desktop=ActivateDesktop(display);}
+                    catch(Exception e){host.Logger.LogWarning(e.GetType().Name);}
+                    attempts++;
+                    retryAt=Time.realtimeSinceStartup+(desktop?2f:0.5f);
+                }
+            }
+            yield return load.Current;
+        }
+    }
+    static bool StartDisplay(BaconScene __instance){
+        if(!requested || !Offline())return true;
+        try{
+            // The preview uses no profile data. Only the generic scene's local wait is satisfied.
+            localDisplayReady.SetValue(__instance,true);
+            __instance.StartCoroutine(Display(__instance));
+            host.Logger.LogInfo("Offline lobby display started");
+        }catch(Exception e){host.Logger.LogError(e.GetType().Name);ReturnHome();}
+        return false;
+    }
+    static bool NoRemoteAction(){return !Offline();}
+    static bool Play(){
+        if(!Offline())return true;
+        if(requested && began<0 && host!=null)host.LaunchSession();
+        return false;
+    }
+    static void ReturnHome(){
+        var scene=SceneMgr.Get();
+        if(scene!=null && scene.GetMode()==SceneMgr.Mode.BACON && scene.GetNextMode()==SceneMgr.Mode.INVALID)
+            scene.SetNextMode(SceneMgr.Mode.HUB);
+    }
+    static bool Back(){
+        if(!Offline())return true;
+        if(host!=null && host.ruleMenu){host.ToggleRules();return false;}
+        if(host!=null && host.wardrobe){host.ToggleBook();return false;}
+        if(host!=null && host.PauseSession())return false;
+        ReturnHome();return false;
+    }
+    // Optional one-shot smoke test scoped to the process launched for it.
+    bool previewOnce=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_PREVIEW_ONCE")=="1";
+    float readySince=-1;
+    IEnumerator CheckDraw(){
+        yield return new WaitForSeconds(2f);
+        if(requested && BaconDisplay.Get()!=null)Report(BaconDisplay.Get());
+    }
+    void Update(){
+        if(!enabledHere || !SceneMgr.IsInitialized())return;
+        if(sessionOpen){MeasureFrame();TableFrame();return;}
+        OpenPendingRules();
+        if(ruleMenu){if(Input.GetKeyDown(KeyCode.Escape))ToggleRules();return;}
+        if(previewOnce){
+            if(requested || clicked || Input.GetKeyDown(KeyCode.F10))previewOnce=false;
+            else if(bound!=null && bound.gameObject.activeInHierarchy && SceneMgr.Get()!=null &&
+                SceneMgr.Get().GetMode()==SceneMgr.Mode.HUB && !SceneMgr.Get().IsTransitionNowOrPending()){
+                if(readySince<0)readySince=Time.realtimeSinceStartup;
+                if(Time.realtimeSinceStartup-readySince>2.5f){
+                    previewOnce=false;
+                    if(GameObject.Find("OfflineBoardInput")==null){
+                        Logger.LogInfo("Lobby startup test");
+                        Open();
+                    }
+                    return;
+                }
+            }else readySince=-1;
+        }
+        if(!requested && hover && bound!=null){
+            if(Input.GetMouseButtonDown(0))down=true;
+            if(Input.GetMouseButtonUp(0)){clicked|=down;down=false;}
+        }
+        if(!requested && (clicked || Input.GetKeyDown(KeyCode.F10))){
+            clicked=false;
+            if(bound!=null && bound.gameObject.activeInHierarchy && GameObject.Find("OfflineBoardInput")==null){
+                host.Logger.LogInfo("Lobby input "+(Input.GetKeyDown(KeyCode.F10)?"keyboard":"mouse"));
+                Open();
+            }
+            return;
+        }
+        clicked=false;
+        if(!requested)return;
+        var scene=SceneMgr.Get();if(scene==null)return;
+        if(scene.GetMode()==SceneMgr.Mode.BACON){
+            if(began>=0 && !scene.IsTransitionNowOrPending()){
+                began=-1;Logger.LogInfo("Offline lobby scene loaded");
+                try{Report(BaconDisplay.Get());StartCoroutine(CheckDraw());}catch(Exception e){Logger.LogWarning(e.GetType().Name);}
+            }
+            if(began<0 && !scene.IsTransitionNowOrPending()){
+                if(Input.GetKeyDown(KeyCode.F7))ToggleBook();
+                if(wardrobe){if(Input.GetKeyDown(KeyCode.Escape))ToggleBook();return;}
+                if(ProbeSession())return;
+            }
+            if((began>=0 && Time.realtimeSinceStartup-began>20) || Input.GetKeyDown(KeyCode.F10))ReturnHome();
+        }else if(scene.GetMode()==SceneMgr.Mode.HUB && !scene.IsTransitionNowOrPending() &&
+                (began<0 || Time.realtimeSinceStartup-began>1f))requested=false;
+    }
+}

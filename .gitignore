@@ -1,0 +1,17 @@
+/private/
+/target/
+**/target/
+__pycache__/
+*.py[cod]
+*.dll
+*.pdb
+*.exe
+*.so
+*.dylib
+*.log
+*.zip
+cards.json
+.env
+.env.*
+.vscode/
+.idea/

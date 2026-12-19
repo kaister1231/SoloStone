@@ -1,0 +1,10 @@
+[package]
+name = "tavern-session"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tavern-core = { path = "../../core" }
+taverngym.workspace = true

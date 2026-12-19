@@ -1,0 +1,415 @@
+// Playback uses a disposable copy of each side. It never writes into the
+// simulator or infers attacks from the recruit-phase differences.
+public sealed partial class LocalLobby {
+
+    // Project the actual sequence before combat, even on lethal rounds. The
+    // post-combat hand can be empty and has no information about who generated it.
+    void ClosingTriggers(PegasusGame.PowerHistory packet,int turn){
+        int size=EngineBinding.Api.lobby_end_steps(IntPtr.Zero,UIntPtr.Zero);
+        if(size<=0 || size>16*1024*1024)return;
+        var buffer=Marshal.AllocHGlobal(size);
+        string result;
+        try{
+            if(EngineBinding.Api.lobby_end_steps(buffer,(UIntPtr)size)!=size)return;
+            var bytes=new byte[size];Marshal.Copy(buffer,bytes,0,size);
+            result=System.Text.Encoding.UTF8.GetString(bytes);
+        }finally{Marshal.FreeHGlobal(buffer);}
+        var after=groups.ToArray();
+        try{
+            foreach(var record in ("\n"+result).Split(new[]{"\nE|"},StringSplitOptions.None)){
+                if(record.Length==0)continue;
+                var lines=record.Split('\n');
+                var key=lines[0].Split('|');
+                if(key.Length!=2 || key[1]!=turn.ToString())continue;
+                var prior=cards;
+                var bonusBefore=bonuses;
+                var host=prior.FirstOrDefault(p=>p.zone=="B" && p.instance==key[0]);
+                int source=host==null?ourHero:host.id;
+                groups.Clear();
+                foreach(var line in lines.Skip(1)){
+                    if(line.Length==0)continue;
+                    var row=line.Split('|');
+                    Rows(row[0]).Add(row);
+                }
+                var cmd=new Command{key="closing",source=source};
+                var diff=new PegasusGame.PowerHistory();
+                Project(diff,cmd);
+                HandHistory(diff,prior);
+                SyncSigil(diff,source,false);
+                if(diff.List.Count==0)continue;
+                GrowthHistory(diff,cmd,bonusBefore);
+                BeginBlock(packet,PegasusGame.HistoryBlock.Type.TRIGGER,source,0);
+                packet.List.Last().PowerStart.TriggerKeyword=(int)GAME_TAG.END_OF_TURN_TRIGGER;
+                var targets=BuffTargets(prior);
+                if(targets.Length!=0)Pulse(packet,arcaneImpact,source,targets);
+                bool give=GeneratesHand(diff);
+                // Keep any nested trigger outside the hand subspell.
+                foreach(var entry in diff.List){
+                    bool spawn=give && entry.HasFullEntity && cards.Any(a=>a.zone=="H" && a.id==entry.FullEntity.Entity);
+                    if(spawn)StartEffect(packet,toHand,source);
+                    packet.List.Add(entry);
+                    if(spawn)StopEffect(packet);
+                }
+                EndBlock(packet);
+                Trace("Turn end source="+(host==null?"player":host.row[2])+" hand="+
+                    string.Join(",",cards.Where(a=>a.zone=="H").Select(a=>a.row[2]).ToArray())+" events="+diff.List.Count);
+            }
+        }finally{
+            groups.Clear();
+            foreach(var group in after)groups.Add(group.Key,group.Value);
+        }
+    }
+    sealed class Fighter {
+        public string key,def;
+        public int max,wounds,side,slot;
+        public Piece piece;
+        public int Id {get{return piece.id;}}
+    }
+    sealed class FightFrame {
+        public readonly Dictionary<string,Fighter> units=new Dictionary<string,Fighter>();
+        public string[] rally,awakening;
+        public string deityEntry;
+        public readonly List<string[]> sigil=new List<string[]>();
+        public readonly List<string[]> gains=new List<string[]>();
+        public readonly List<string[]> strikes=new List<string[]>();
+    }
+    void CombatSigil(PegasusGame.PowerHistory h,FightFrame frame,Dictionary<string,Fighter> old){
+        foreach(var gain in frame.sigil){
+            Fighter host;
+            int source=old.TryGetValue(gain[1],out host) && host.side==1?host.Id:SigilId;
+            bool died=source!=SigilId && !frame.units.ContainsKey(gain[1]) && host.piece.flags.ContainsKey(GAME_TAG.DEATHRATTLE);
+            SigilGain(h,source,int.Parse(gain[2]),int.Parse(gain[3]),true,died);
+        }
+    }
+    void CombatGains(PegasusGame.PowerHistory h,PegasusGame.PowerHistory packet,FightFrame step,
+        Dictionary<string,Fighter> old,bool rally){
+        foreach(var gain in step.gains.Where(v=>v[3]==(rally?"1":"0"))){
+            Fighter host;
+            var hand=Rows("HID").FirstOrDefault(r=>r[2]==gain[2]);
+            var card=hand==null?null:cards.FirstOrDefault(p=>p.zone=="H" && p.row[1]==hand[1]);
+            var evt=card==null?null:packet.List.FirstOrDefault(e=>e.HasFullEntity && e.FullEntity.Entity==card.id);
+            // Do not create a new instance for a full hand, a consumed card,
+            // or a card we cannot tie back to its actual combat source.
+            if(evt==null || !old.TryGetValue(gain[1],out host) || host.side!=1 ||
+                (rally && (step.rally==null || step.rally[1]!=gain[1]))){
+                Trace("Combat gain deferred hand="+gain[2]+" source="+gain[1]);continue;
+            }
+            packet.List.Remove(evt);
+            if(!rally){
+                BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,host.Id,0);
+                h.List.Last().PowerStart.TriggerKeyword=(int)GAME_TAG.DEATHRATTLE;
+            }
+            if(!evt.FullEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.CREATOR))
+                evt.FullEntity.Tags.Add(Tag(GAME_TAG.CREATOR,host.Id));
+            StartEffect(h,toHand,host.Id);
+            h.List.Add(evt);
+            StopEffect(h);
+            if(!rally)EndBlock(h);
+            Trace("Combat gain source="+host.def+" via="+(rally?"rally":"deathrattle")+" card="+card.row[2]+" entity="+card.id);
+        }
+    }
+    bool Fight(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor){
+        int size=EngineBinding.Api.lobby_replay(IntPtr.Zero,UIntPtr.Zero);
+        if(size<=0 || size>16*1024*1024)return false;
+        var buffer=Marshal.AllocHGlobal(size);
+        string result;
+        try{
+            if(EngineBinding.Api.lobby_replay(buffer,(UIntPtr)size)!=size)return false;
+            result=Marshal.PtrToStringAnsi(buffer,size);
+        }finally{Marshal.FreeHGlobal(buffer);}
+        return FightHistory(packet,prior,turn,startHp,startArmor,result);
+    }
+    bool FightHistory(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor,string result){
+        var frames=new List<FightFrame>();
+        var meta=result.Split('\n');
+        var header=meta[0].Split('|');
+        if(header.Length!=7 || header[1]!=turn.ToString())return false;
+        FightFrame frame=null;
+        foreach(var line in meta.Skip(1)){
+            if(line.Length==0)continue;
+            var r=line.Split('|');
+            if(r[0]=="F"){frame=new FightFrame();frames.Add(frame);continue;}
+            if(r[0]=="DEITY_IN"){frame.deityEntry=r[1];continue;}
+            if(r[0]=="AWAKEN"){frame.awakening=r;continue;}
+            if(r[0]=="RALLY"){frame.rally=r;continue;}
+            if(r[0]=="SIGIL"){frame.sigil.Add(r);continue;}
+            if(r[0]=="GAIN"){frame.gains.Add(r);continue;}
+            if(r[0]=="A"){frame.strikes.Add(r);continue;}
+            if(r[0]=="ATT"){frame.units[r[3]].piece.effects.Add(r);continue;}
+            if(r[0]!="U")continue;
+            var slot=int.Parse(r[3]);
+            string[] row={"X",(slot-1).ToString(),r[4],"",r[5],r[6]+" / "+r[7],""};
+            var piece=ReadPiece("X",row,r.Skip(9).ToArray());
+            frame.units.Add(r[1],new Fighter{key=r[1],def=r[4],max=int.Parse(r[8]),
+                wounds=Math.Max(0,int.Parse(r[8])-int.Parse(r[7])),side=int.Parse(r[2]),slot=slot,piece=piece});
+        }
+        if(frames.Count==0)return false;
+        var h=new PegasusGame.PowerHistory();
+        BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+        if(boardSkin>0){
+            if(turn>1)SetTag(h,1,GAME_TAG.BACON_CHOSEN_BOARD_SKIN_ID,0);
+            SetTag(h,1,GAME_TAG.BACON_CHOSEN_BOARD_SKIN_ID,boardSkin);
+        }
+        SetTag(h,1,GAME_TAG.BOARD_VISUAL_STATE,(int)TAG_BOARD_VISUAL_STATE.COMBAT);
+        SetTag(h,1,GAME_TAG.BACON_IN_COMBAT_PHASE,1);
+        ShowGift(h,false);
+        for(int id=7;id<=9;id++){
+            SetTag(h,id,GAME_TAG.ZONE,(int)TAG_ZONE.SETASIDE);
+            SetTag(h,id,GAME_TAG.GAME_MODE_BUTTON_SLOT,0);
+        }
+        foreach(var card in prior.Where(p=>p.zone!="H")){
+            SetTag(h,card.id,GAME_TAG.ZONE_POSITION,0);
+            SetTag(h,card.id,GAME_TAG.ZONE,(int)TAG_ZONE.SETASIDE);
+        }
+        int opp=nextId++;
+        int outcome=int.Parse(header[5]),damage=int.Parse(header[6]);
+        SetTag(h,5,GAME_TAG.ZONE,(int)TAG_ZONE.SETASIDE);
+        Full(h,opp,OpponentArt(header[2]),3,2,0,Tag(GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,OpponentStrike(header[2])),Tag(GAME_TAG.HEALTH,Math.Max(1,int.Parse(header[4])+(outcome==1?damage:0))),
+            Tag(GAME_TAG.BACON_COMBAT_PHASE_HERO,1));
+        SetTag(h,3,GAME_TAG.HERO_ENTITY,opp);SetTag(h,3,GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(header[3]));
+        int hits=0,skipped=0,fallen=0,summoned=0;
+        foreach(var u in frames[0].units.Values)SpawnFighter(h,u);
+        CombatSigil(h,frames[0],frames[0].units);
+        Pause(h,1500);
+        EndBlock(h);
+        var old=frames[0].units;
+        int announced=0,announcedTarget=0,rallies=0;
+        for(int index=1;index<frames.Count;index++){
+            var step=frames[index];
+            var now=step.units;
+            var dead=old.Values.Where(x=>!now.ContainsKey(x.key) || now[x.key].def!=x.def).ToList();
+            var added=now.Values.Where(x=>!old.ContainsKey(x.key) || old[x.key].def!=x.def).ToList();
+            // Actual attack -> proposed attacker -> each Rally trigger
+            // (including summons) -> ATTACKING/DEFENDING -> damage.
+            int attacker=0,defender=0,source=0;
+            Fighter host,target;
+            if(step.rally!=null && old.TryGetValue(step.rally[1],out host)){
+                source=host.Id;
+                int next=index+1;
+                while(next<frames.Count && frames[next].rally!=null)next++;
+                var hit=next<frames.Count?frames[next].strikes.FirstOrDefault():null;
+                if(announced==0 && hit!=null && hit[1]==step.rally[1] && hit[2]==step.rally[2] &&
+                    old.TryGetValue(hit[2],out target)){
+                    announced=source;announcedTarget=target.Id;
+                    Propose(h,source,target.Id);
+                }
+                BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,source,0);
+                h.List.Last().PowerStart.TriggerKeyword=(int)GAME_TAG.BACON_RALLY;
+                CombatGains(h,packet,step,old,true);
+                Trace("Rally "+host.def+" before impact spawned="+added.Count);
+                rallies++;
+            }
+            foreach(var attack in step.strikes){
+                Fighter left,right;
+                if(!old.TryGetValue(attack[1],out left) || !old.TryGetValue(attack[2],out right)){
+                    skipped++;continue;
+                }
+                if(attacker!=0)AttackEnd(h,attacker,defender);
+                attacker=left.Id;defender=right.Id;
+                if(announced==attacker && announcedTarget==defender){
+                    Engage(h,attacker,defender);announced=0;
+                }else{
+                    if(announced!=0){AttackEnd(h,announced,announcedTarget);announced=0;}
+                    AttackBegin(h,attacker,defender);
+                }
+                hits++;
+            }
+            if(attacker!=0 && step.strikes.Count==1){
+                var victim=old[step.strikes[0][2]];
+                Fighter remaining;
+                Trace("Strike "+old[step.strikes[0][1]].def+" -> "+victim.def+" hp="+victim.piece.Health+"->"+
+                    (now.TryGetValue(victim.key,out remaining)?remaining.piece.Health:0));
+            }
+            if(step.rally==null && announced!=0){AttackEnd(h,announced,announcedTarget);announced=0;}
+            if(step.awakening!=null){
+                // The observed callback follows the actual summon, including
+                // summons deferred until space opened. Never attribute growth
+                // on other fighters to the attack or guess targets by delta.
+                var wake=step.awakening;
+                if(attacker!=0 || source!=0 || !old.TryGetValue(wake[1],out host))
+                    throw new InvalidDataException("Missing awakening source");
+                var targets=wake.Skip(2).Select(key=>old[key]).ToList();
+                if(targets.Any(t=>t.side!=host.side || t.Id==host.Id))
+                    throw new InvalidDataException("Invalid awakening target");
+                BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,host.Id,0);
+                if(targets.Count>0)Pulse(h,arcaneImpact,host.Id,targets.Select(t=>t.Id).ToArray());
+                Trace("Awaken source="+host.Id+" targets="+String.Join(",",targets.Select(t=>t.Id)));
+            }else if(attacker==0 && source==0)BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+            foreach(var u in old.Values.OrderBy(u=>u.Id==defender?0:u.Id==attacker?1:2)){
+                int cause=source!=0?source:u.Id==attacker?defender:attacker;
+                if(dead.Contains(u)){
+                    if(u.piece.flags.ContainsKey(GAME_TAG.DIVINE_SHIELD)){
+                        SetTag(h,u.Id,GAME_TAG.DIVINE_SHIELD_DAMAGE,1);
+                        SetTag(h,u.Id,GAME_TAG.DIVINE_SHIELD,0);
+                    }
+                    Hit(h,u.Id,cause,u.wounds,u.max);
+                    continue;
+                }
+                var cur=now[u.key];cur.piece.id=u.Id;
+                bool shield=u.piece.flags.ContainsKey(GAME_TAG.DIVINE_SHIELD) && !cur.piece.flags.ContainsKey(GAME_TAG.DIVINE_SHIELD);
+                if(shield)SetTag(h,u.Id,GAME_TAG.DIVINE_SHIELD_DAMAGE,1);
+                StatusChanges(h,u.piece,cur.piece);
+                SyncEffects(h,cur.piece,cur.side);
+                if(shield)DamageInfo(h,u.Id,0);
+                Delta(h,u.Id,GAME_TAG.ATK,u.piece.Attack,cur.piece.Attack);
+                Delta(h,u.Id,GAME_TAG.HEALTH,u.max,cur.max);
+                Hit(h,u.Id,cause,u.wounds,cur.wounds);
+            }
+            if(attacker!=0)AttackEnd(h,attacker,defender);else if(source==0)EndBlock(h);
+            if(dead.Count>0 || added.Count>0){
+                if(source==0 || dead.Count!=0)BeginBlock(h,dead.Count==0?PegasusGame.HistoryBlock.Type.TRIGGER:PegasusGame.HistoryBlock.Type.DEATHS,
+                    dead.Count==0?ourHero:1,0);
+                foreach(var u in dead){
+                    RemoveEffects(h,u.Id);
+                    SetTag(h,u.Id,GAME_TAG.ZONE_POSITION,0);
+                    SetTag(h,u.Id,GAME_TAG.ZONE,(int)TAG_ZONE.GRAVEYARD);
+                    fallen++;
+                }
+                foreach(var u in now.Values.Where(v=>!added.Contains(v)))
+                    Delta(h,u.Id,GAME_TAG.ZONE_POSITION,old[u.key].slot,u.slot);
+                CombatGains(h,packet,step,old,false);
+                CombatSigil(h,step,old);
+                foreach(var u in added.OrderBy(x=>x.key==step.deityEntry)){
+                    // A deity is summoned by its own rule after rebirths and
+                    // deathrattles, never by the last observed dead minion.
+                    if(u.key==step.deityEntry){
+                        SpawnFighter(h,u);summoned++;
+                        continue;
+                    }
+                    // A reborn unit is a new entity. Keep the old body in
+                    // the graveyard and attribute the summon to that body.
+                    var parent=dead.FirstOrDefault(d=>d.side==u.side && d.def==u.def &&
+                        d.piece.flags.ContainsKey(GAME_TAG.REBORN) && !u.piece.flags.ContainsKey(GAME_TAG.REBORN));
+                    bool reborn=parent!=null;
+                    if(parent==null){
+                        var candidates=dead.Where(d=>d.side==u.side && d.piece.flags.ContainsKey(GAME_TAG.DEATHRATTLE)).ToList();
+                        if(candidates.Count==1)parent=candidates[0];
+                    }
+                    if(parent!=null){
+                        BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,parent.Id,0);
+                        h.List.Last().PowerStart.TriggerKeyword=(int)(reborn?GAME_TAG.REBORN:GAME_TAG.DEATHRATTLE);
+                    }
+                    var entity=SpawnFighter(h,u);summoned++;
+                    if(source!=0 && parent==null)entity.Tags.Add(Tag(GAME_TAG.CREATOR,source));
+                    if(parent!=null){
+                        entity.Tags.Add(Tag(GAME_TAG.CREATOR,parent.Id));
+                        EndBlock(h);
+                    }
+                }
+                if(source==0 || dead.Count!=0)EndBlock(h);
+            }
+            else {
+                CombatGains(h,packet,step,old,false);
+                CombatSigil(h,step,old);
+            }
+            if(source!=0)EndBlock(h);
+            old=now;
+        }
+        if(announced!=0)AttackEnd(h,announced,announcedTarget);
+        if(outcome!=0 && damage>0){
+            int winner=outcome==1?ourHero:opp,loser=outcome==1?opp:ourHero;
+            BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,winner,0);
+            var surviving=old.Values.Where(u=>u.side==(outcome==1?1:2)).OrderBy(u=>u.slot).Select(u=>u.Id).ToArray();
+            if(surviving.Length>0)StartEffect(h,"Bacon_EndRound_BuffHeroAttack_Super:f82ca36d0e2b0cd43a93ff481e08061a",winner,surviving);
+            SetTag(h,winner,GAME_TAG.ATK,damage);
+            if(surviving.Length>0)StopEffect(h);
+            EndBlock(h);
+            AttackBegin(h,winner,loser);
+            if(loser==ourHero){
+                SetTag(h,ourHero,GAME_TAG.PREDAMAGE,damage);
+                SetTag(h,ourHero,GAME_TAG.PREDAMAGE,0);
+                DamageInfo(h,ourHero,damage);
+                SetTag(h,ourHero,GAME_TAG.LAST_AFFECTED_BY,winner);
+                HeroVitals(h,startHp,startArmor);
+            }else Hit(h,loser,winner,0,damage);
+            AttackEnd(h,winner,loser);
+            BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+            Pause(h,1000);
+            SetTag(h,winner,GAME_TAG.ATK,0);
+            EndBlock(h);
+        }
+        if(outcome!=2 || damage<=0)HeroVitals(h,startHp,startArmor);
+        Trace("Fight turn="+turn+" frames="+frames.Count+" rallies="+rallies+" strikes="+hits+" skipped="+skipped+" deaths="+fallen+
+            " summoned="+summoned+" damage="+damage+" outcome="+outcome);
+        if(Done){
+            // There is no recruit phase after the final strike. Keep the
+            // fighters visible for the client's own game-over sequence.
+            packet.List.Clear();
+            packet.List.AddRange(h.List);
+            return true;
+        }
+        BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+        foreach(var u in old.Values){
+            RemoveEffects(h,u.Id);
+            SetTag(h,u.Id,GAME_TAG.ZONE_POSITION,0);SetTag(h,u.Id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
+        }
+        SetTag(h,opp,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
+        // Restore the original warband while the shop transition still covers
+        // the board. Shop entities and buttons are exposed after the return beat.
+        foreach(var card in prior.Where(p=>p.zone=="B" && cards.Any(c=>c.id==p.id))){
+            SetTag(h,card.id,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+            SetTag(h,card.id,GAME_TAG.ZONE_POSITION,card.Position);
+        }
+        SetTag(h,1,GAME_TAG.BOARD_VISUAL_STATE,(int)TAG_BOARD_VISUAL_STATE.SHOP);
+        SetTag(h,5,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+        SetTag(h,3,GAME_TAG.HERO_ENTITY,5);SetTag(h,3,GAME_TAG.PLAYER_TECH_LEVEL,1);
+        Pause(h,1500);
+        EndBlock(h);
+        BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+        SetTag(h,1,GAME_TAG.BACON_IN_COMBAT_PHASE,0);
+        for(int id=7;id<=9;id++){
+            SetTag(h,id,GAME_TAG.GAME_MODE_BUTTON_SLOT,10-id);
+            SetTag(h,id,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+        }
+        foreach(var card in prior.Where(p=>p.zone=="S" && cards.Any(c=>c.id==p.id))){
+            SetTag(h,card.id,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+            SetTag(h,card.id,GAME_TAG.ZONE_POSITION,card.Position);
+        }
+        EndBlock(h);
+        packet.List.InsertRange(0,h.List);
+        return true;
+    }
+    PegasusGame.PowerHistoryEntity SpawnFighter(PegasusGame.PowerHistory h,Fighter f){
+        f.piece.id=nextId++;
+        var tags=new List<PegasusGame.Tag>(StateTags(f.piece));
+        tags.Add(Tag(GAME_TAG.ATK,f.piece.Attack));tags.Add(Tag(GAME_TAG.HEALTH,f.max));
+        tags.Add(Tag(GAME_TAG.TECH_LEVEL,int.Parse(f.piece.row[4])));
+        if(f.wounds>0)tags.Add(Tag(GAME_TAG.DAMAGE,f.wounds));
+        Full(h,f.Id,f.def,4,f.side,f.slot,tags.ToArray());
+        var entity=h.List.Last().FullEntity;
+        SyncEffects(h,f.piece,f.side);
+        return entity;
+    }
+    void Pause(PegasusGame.PowerHistory h,int milliseconds){
+        h.List.Add(new PegasusGame.PowerHistoryData{MetaData=new PegasusGame.PowerHistoryMetaData{
+            Type=PegasusGame.HistoryMeta.Type.ARTIFICIAL_PAUSE,Data=milliseconds,Info=new List<int>{ourHero}}});
+    }
+    static void DamageInfo(PegasusGame.PowerHistory h,int target,int amount){
+        h.List.Add(new PegasusGame.PowerHistoryData{MetaData=new PegasusGame.PowerHistoryMetaData{
+            Type=PegasusGame.HistoryMeta.Type.DAMAGE,Data=amount,Info=new List<int>{target}}});
+    }
+    static void Hit(PegasusGame.PowerHistory h,int target,int source,int prev,int value){
+        if(value>prev){
+            SetTag(h,target,GAME_TAG.PREDAMAGE,value-prev);
+            SetTag(h,target,GAME_TAG.PREDAMAGE,0);
+            DamageInfo(h,target,value-prev);
+            if(source!=0)SetTag(h,target,GAME_TAG.LAST_AFFECTED_BY,source);
+        }
+        Delta(h,target,GAME_TAG.DAMAGE,prev,value);
+    }
+    static void AttackBegin(PegasusGame.PowerHistory h,int a,int b){
+        Propose(h,a,b);Engage(h,a,b);
+    }
+    static void Propose(PegasusGame.PowerHistory h,int a,int b){
+        BeginBlock(h,PegasusGame.HistoryBlock.Type.ATTACK,a,b);
+        SetTag(h,1,GAME_TAG.PROPOSED_ATTACKER,a);SetTag(h,1,GAME_TAG.PROPOSED_DEFENDER,b);
+    }
+    static void Engage(PegasusGame.PowerHistory h,int a,int b){
+        SetTag(h,a,GAME_TAG.ATTACKING,1);SetTag(h,b,GAME_TAG.DEFENDING,1);
+    }
+    static void AttackEnd(PegasusGame.PowerHistory h,int a,int b){
+        SetTag(h,1,GAME_TAG.PROPOSED_ATTACKER,0);SetTag(h,1,GAME_TAG.PROPOSED_DEFENDER,0);
+        SetTag(h,a,GAME_TAG.ATTACKING,0);SetTag(h,b,GAME_TAG.DEFENDING,0);
+        EndBlock(h);
+    }
+}
