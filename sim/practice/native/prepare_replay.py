@@ -328,3 +328,57 @@ edit("recruit.rs","pub fn feed_fodder(","                    .insert(pos, ShopSl
             if let Some((record,food,a,h))=frame && let Some(host)=self.minion(demon){
                 record(pos,&food,demon,a,h,host.atk,host.hp,refill);
             }""")
+
+# Extract the engine's read-only eligibility and priority rules. A hypothetical
+# copy is considered last. No hand insertion, triggers, or RNG in this path.
+engine = crate/'src/engine.rs'
+code = engine.read_text(encoding='utf8')
+start = code.index('    /// Merge copies of a non-golden minion')
+a = code.index('            let mut counts:', start)
+b = code.index('            let Some(card) = pick', a)
+matcher = code[a:b].replace('            // Elemental of Surprise', """
+            if let Some(m) = extra {
+                if !m.golden && !m.combat_only && db().get(m.card).golden.is_some() {
+                    bump(m.card);
+                }
+            }
+            // Elemental of Surprise""", 1).replace(
+    'let wild = normal_wild + golden_wild;', """
+            let wild = normal_wild + golden_wild
+                + usize::from(extra.is_some_and(|m| m.card == gsurprise));""", 1)
+helper = """
+    fn triple_match(&self, side: Side, p: usize, extra: Option<&Minion>)
+        -> (Option<CardId>, Vec<(CardId, usize)>, usize) {
+""" + matcher + """
+            (pick, counts, wild)
+    }
+
+    pub fn triple_hint(&self, side: Side, m: &Minion) -> u8 {
+        let Some(p) = self.owner[side] else { return 0 };
+        let surprise = crate::cardid!("BG26_175");
+        let wild_card = m.card == surprise || m.card == db().golden_of(surprise);
+        if m.combat_only || (!wild_card && (m.golden || db().get(m.card).golden.is_none())) {
+            return 0;
+        }
+        let (before, counts, wild) = self.triple_match(side, p, None);
+        let (after, _, _) = self.triple_match(side, p, Some(m));
+        if after != before && after.is_some_and(|id| id == m.card || wild_card) {
+            return 2;
+        }
+        let related = |card| db().get(card).races.intersects(Races::ELEMENTAL);
+        let matches = if wild_card {
+            wild + counts.iter().filter(|(id,_)| *id != surprise && related(*id))
+                .map(|x| x.1).max().unwrap_or(0)
+        } else {
+            counts.iter().find(|x| x.0 == m.card).map_or(0, |x| x.1)
+                + if related(m.card) {wild} else {0}
+        };
+        u8::from(matches > 0 && matches + 2 == self.triple_need(side, m.card))
+    }
+
+"""
+engine.write_text(code[:start] + helper + code[start:a] + """
+            let surprise = crate::cardid!("BG26_175");
+            let gsurprise = db().golden_of(surprise);
+            let (pick, _, _) = self.triple_match(side, p, None);
+""" + code[b:], encoding='utf8')

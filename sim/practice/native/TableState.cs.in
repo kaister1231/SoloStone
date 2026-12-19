@@ -614,7 +614,7 @@ public sealed partial class LocalLobby {
     }
     // Static display hints belong to the installed card definition. Current
     // keywords (including removals) and all mutable numbers come from the engine.
-    static readonly GAME_TAG[] printedHints={GAME_TAG.TRIGGER_VISUAL,GAME_TAG.ADJACENT_BUFF,
+    static readonly GAME_TAG[] printedHints={GAME_TAG.BACON_DONT_SHOW_PAIR_TRIPLE_DISCOVER_VFX,GAME_TAG.TRIGGER_VISUAL,GAME_TAG.ADJACENT_BUFF,
         GAME_TAG.BACON_SPELLCRAFT_ID,GAME_TAG.OVERKILL,GAME_TAG.FRENZY,GAME_TAG.CHARGE,
         GAME_TAG.MAGNETIC_TO_RACE,GAME_TAG.CLASS,GAME_TAG.MULTIPLE_CLASSES,GAME_TAG.IS_BACON_POOL_MINION};
     Piece ReadPiece(string zone,string[] row,string[] snapshot=null){
@@ -656,10 +656,6 @@ public sealed partial class LocalLobby {
                 else if(family.StartsWith("BG25_807t"))flags[GAME_TAG.MAGNETIC_TO_RACE]=(int)TAG_RACE.DEMON;
             }
             if(IsBattlecry(row[2]))flags[GAME_TAG.BATTLECRY]=1;
-            if(zone=="S" && flags.ContainsKey(GAME_TAG.BACON_TRIPLE_UPGRADE_MINION_ID)){
-                int copies=Rows("H").Concat(Rows("B")).Count(a=>a[2]==row[2]);
-                if(copies>0)flags[copies>=2?GAME_TAG.BACON_TRIPLE_CANDIDATE:GAME_TAG.BACON_PAIR_CANDIDATE]=1;
-            }
         }
         if(zone=="H"){
             var extra=Rows("F").FirstOrDefault(x=>x[1]==row[1]);

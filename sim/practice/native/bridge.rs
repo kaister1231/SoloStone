@@ -98,7 +98,7 @@ fn unit(m:&Minion)->String {format!("{}|{} / {}",card(m.card),m.atk,m.hp)}
 fn item(v:&Item)->String {v.as_minion().map(unit).unwrap_or_else(||format!("{}|法术",card(v.card())))}
 // Send current keywords rather than a list inferred from localized text.
 // The printed mechanics of enchantments (e.g. magnetized cards) also apply.
-fn keywords(s:&mut String,zone:char,i:usize,m:&Minion)->Option<()> {
+fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8)->Option<()> {
     use taverngym::types::{Kw,Mech};
     let mut flags=std::collections::BTreeSet::new();
     for name in Kw::NAMES {
@@ -114,6 +114,11 @@ fn keywords(s:&mut String,zone:char,i:usize,m:&Minion)->Option<()> {
         }
     }
     if !m.gained_dr.is_empty(){flags.insert("DEATHRATTLE");}
+    match hint {
+        1=>{flags.insert("BACON_PAIR_CANDIDATE");}
+        2=>{flags.insert("BACON_TRIPLE_CANDIDATE");}
+        _=>{}
+    }
     if m.golden {flags.insert("PREMIUM");}
     let state=flags.into_iter().collect::<Vec<_>>().join(",");
     use taverngym::types::Races;
@@ -140,7 +145,24 @@ fn choice_face(parent:CardId,i:usize)->CardId {
 // Per-instance text uses the engine's numeric hooks. Extra casts remain
 // independent effects, not a multiplication of the preview.
 fn unit_values(s:&mut String,c:&taverngym::engine::Ctx,zone:char,i:usize,m:&Minion)->Option<()> {
-    keywords(s,zone,i,m)?;
+    let p=&c.g.players[0];
+    let eligible=match (zone,p.pending.last()){
+        ('S',_)=>true,
+        ('C',Some(Pending::Discover{source,..}))=>{
+            let limit=if c.g.cfg.experimental_mode {c.g.cfg.hand_size.max(p.timewarp_hand_limit)}else{c.g.cfg.hand_size};
+            // Virtual, locked, transformed and script-consumed picks are not a free copy.
+            p.hand.len()<limit && taverngym::script::script(*source).is_none_or(|s|s.discover_pick.is_none())
+                && !matches!(db().get(db().normal_of(*source)).id.as_str(),
+                    "TB_BaconShop_HP_011"|"BG25_HERO_100p"|"BG25_HERO_100pt"|"BG23_HERO_303p2"|
+                    "BG34_330"|"BG34_Treasure_301"|"BG30_MagicItem_416t"|"BG22_HERO_001p"|
+                    "TB_BaconShop_HP_081"|"BG22_HERO_201p"|"BG24_Reward_363"|"BG33_Reward_011"|
+                    "TB_BaconShop_HP_020"|"BG27_HERO_801p2"|"BG36_HERO_101p"|"BG21_HERO_000p"|
+                    "BG31_HERO_802p"|"BG31_HERO_811p"|"BG31_HERO_811p2"|"BG31_HERO_811p3")
+                && c.g.legal_mask(0).get(Action::Choose(i).encode()).copied().unwrap_or(false)
+        }
+        _=>false,
+    };
+    keywords(s,zone,i,m,if eligible{c.triple_hint(0,m)}else{0})?;
     if let Some(f)=taverngym::script::script(m.card).and_then(|sc|sc.shown){
         let values=f(c,&taverngym::script::Shown{side:0,card:m.card,golden:m.golden,minion:Some(m),data:0});
         if !values.is_empty(){
@@ -534,7 +556,7 @@ fn combat_view(g:&Game)->Option<String>{
             for (pos,m) in frame.boards[us^side].iter().enumerate(){
                 let d=db().get(m.card);
                 write!(s,"U|{}|{}|{}|{}|{}|{}|{}|{}|",m.eid,side+1,pos+1,d.id,d.tier,m.atk,m.hp,m.max_hp).ok()?;
-                keywords(&mut s,'X',pos,m)?;
+                keywords(&mut s,'X',pos,m,0)?;
             }
         }
     }
