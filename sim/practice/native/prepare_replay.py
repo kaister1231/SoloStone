@@ -98,11 +98,25 @@ edit('flow.rs', 'pub fn end_turn(', '        pl.last_board = pl.board.clone();',
 # Keep pre-impact effects separate from the exchange, including repeated
 # triggers and effects inherited from an attachment. The pending attack
 # belongs to the next damage frame. No RNG, rules, or card effects change.
+# A small immutable projection, shared by recruit and combat. Reading the
+# final player totals for an earlier frame would expose future triggers.
+edit('state.rs', 'pub struct PlayerStats {', '\n}', """
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GiftCounts {
+    pub battlecries: i32, pub deathrattles: i32, pub spells: i32, pub discards: i32,
+}
+impl PlayerStats {
+    pub fn gift_counts(&self) -> GiftCounts {
+        GiftCounts { battlecries: self.battlecries_triggered, deathrattles: self.deathrattles_triggered,
+            spells: self.tavern_spells_cast, discards: self.cards_discarded }
+    }
+}
+""")
 # Capture successful additions, not the contents of a full hand after combat.
 # The owner and the hand instance distinguish mirror matches and duplicates.
 edit('engine.rs', 'pub struct CombatFrame {', '    pub attacks: Vec<(EntityId, EntityId)>,', """
     #[serde(skip)]
-    pub observed_battlecries: [Option<i32>; 2],
+    pub observed_gifts: [Option<crate::state::GiftCounts>; 2],
     #[serde(skip)]
     pub observed_rally: Option<(EntityId, EntityId)>,
     #[serde(skip)]
@@ -134,7 +148,7 @@ edit('engine.rs','fn add_to_hand_impl(', '        self.emit(Event::CardAdded { s
         }
 """,False)
 edit('engine.rs', 'pub fn frame(&mut self)', '        self.frames.push(CombatFrame {',
-     '\n            observed_battlecries: self.owner.map(|id| id.map(|p| self.g.players[p].stats.battlecries_triggered)),\n            observed_rally: None, deity_entry: None, awakening: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
+     '\n            observed_gifts: self.owner.map(|id| id.map(|p| self.g.players[p].stats.gift_counts())),\n            observed_rally: None, deity_entry: None, awakening: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
 edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
             if ctx.g.cfg.record_log {
                 let hits = std::mem::take(&mut ctx.frame_attacks);

@@ -679,6 +679,23 @@ public sealed partial class LocalLobby {
         if(!syncing && links.Any(x=>x.dark))SetTag(h,host,GAME_TAG.HAS_DARK_GIFT,0);
         attachments.Remove(host);
     }
+    // Match the native discover sequence. Reveal the definition and ATTACHED
+    // together so HandleEntityChange sees a real attachment delta. Never expose
+    // the final card on the real-time placeholder before the host's task runs.
+    static void RevealGift(PegasusGame.PowerHistory h,int id,string def,int owner,List<PegasusGame.Tag> tags){
+        var shell=new PegasusGame.PowerHistoryEntity{Entity=id,Name=""};
+        shell.Tags.Add(Tag(GAME_TAG.ZONE,(int)TAG_ZONE.SETASIDE));
+        shell.Tags.Add(Tag(GAME_TAG.CONTROLLER,owner));
+        shell.Tags.Add(Tag(GAME_TAG.ENTITY_ID,id));
+        h.List.Add(new PegasusGame.PowerHistoryData{FullEntity=shell});
+        int cls=BaseNumber(def,GAME_TAG.CLASS);
+        if(cls!=0)tags.Add(Tag(GAME_TAG.CLASS,cls));
+        var revealed=EntityRow(id,(int)TAG_CARDTYPE.ENCHANTMENT,owner,tags.ToArray());
+        revealed.Tags.Single(t=>t.Name==(int)GAME_TAG.ZONE).Value=(int)TAG_ZONE.SETASIDE;
+        h.List.Add(new PegasusGame.PowerHistoryData{ShowEntity=new PegasusGame.PowerHistoryEntity{
+            Entity=id,Name=def,Tags=revealed.Tags}});
+        SetTag(h,id,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+    }
     void SyncEffects(PegasusGame.PowerHistory h,Piece host,int owner,Command command=null,int gift=0){
         List<EnchantmentLink> old;
         if(!attachments.TryGetValue(host.id,out old))old=new List<EnchantmentLink>();
@@ -719,16 +736,20 @@ public sealed partial class LocalLobby {
                 if(dark)tags.Add(Tag(GAME_TAG.IS_NIGHTMARE_BONUS,1));
                 foreach(var tag in numberTags.Concat(new[]{GAME_TAG.ENCHANTMENT_INVISIBLE})){
                     int value=BaseNumber(def,tag);
-                    if(tag==numberTags[0])value=first;
-                    if(tag==numberTags[1])value=second;
+                    if(!dark && tag==numberTags[0])value=first;
+                    if(!dark && tag==numberTags[1])value=second;
                     if(value!=0)tags.Add(Tag(tag,value));
                 }
-                Full(h,link.id,def,6,owner,0,tags.ToArray());
                 if(dark){
-                    Park(h);
-                    SetTag(h,link.id,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+                    // Spell NUM_1 refers to its host. A granted card has a new
+                    // entity ID. Combat copies must not retarget the original.
+                    if(creator!=0 && (gift!=0 || host.zone=="H"))
+                        SetTag(h,creator,numberTags[0],host.id);
+                    RevealGift(h,link.id,def,owner,tags);
                     if(creator!=0)SetTag(h,host.id,GAME_TAG.LAST_AFFECTED_BY,creator);
-                }
+                    Delta(h,link.id,numberTags[0],BaseNumber(def,numberTags[0]),first);
+                    Delta(h,link.id,numberTags[1],BaseNumber(def,numberTags[1]),second);
+                }else Full(h,link.id,def,6,owner,0,tags.ToArray());
             }
             link.owner=owner;link.first=first;link.second=second;active.Add(link);
         }
@@ -1640,12 +1661,15 @@ public sealed partial class LocalLobby {
     static HashSet<int> BirthGroup(PegasusGame.PowerHistory history,int host){
         var ids=new HashSet<int>{host};
         foreach(var x in history.List)
-            if(x.HasFullEntity && x.FullEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.ATTACHED && t.Value==host))
-                ids.Add(x.FullEntity.Entity);
+        {
+            var e=x.HasShowEntity?x.ShowEntity:x.HasFullEntity?x.FullEntity:null;
+            if(e!=null && e.Tags.Any(t=>t.Name==(int)GAME_TAG.ATTACHED && t.Value==host))ids.Add(e.Entity);
+        }
         return ids;
     }
     static bool InGroup(PegasusGame.PowerHistoryData x,HashSet<int> ids){
         return (x.HasFullEntity && ids.Contains(x.FullEntity.Entity)) ||
+            (x.HasShowEntity && ids.Contains(x.ShowEntity.Entity)) ||
             (x.HasTagChange && ids.Contains(x.TagChange.Entity));
     }
     // A real triple consumes exactly three copies. Generated golden cards,

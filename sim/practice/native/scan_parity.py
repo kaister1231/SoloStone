@@ -8,7 +8,7 @@ import re
 
 # IDs of the printed tags consulted by TableState.ReadPiece and CreateDrop.
 TAGS = {2,3,2889,2919,2920,2921,2519,3778,202,1440,1464,1456,32,197,
-        350,218,199,476,923,1637,2859,2129,2359}
+        350,218,199,476,923,1637,2859,2129,2359,976,3567}
 TARGETS = {'TB_BaconShop_DragBuy','TB_BaconShop_DragSell','TB_BaconShop_DragBuy_Spell'}
 
 def shape(text):
@@ -30,7 +30,10 @@ def catalog(args, db):
     out={}
     for row in records('CARD'):
         card=row['m_noteMiniGuid']
-        if card not in want:continue
+        # Include alternate definitions (e2 etc.) for the native gift audit.
+        # This selects metadata only. The bridge owns all source/effect pairs.
+        if card not in want and not (card.startswith('BG36_MidGameEffect_000') and
+                                     tags[row['m_ID']].get(202)==6):continue
         locales=row['m_textInHand']['m_locValues']
         value=(locales[args.locale] if len(locales)>args.locale else '') or (locales[0] if locales else '')
         tagmap=tags[row['m_ID']]
@@ -55,13 +58,25 @@ def inputs(args):
     print('Drop slots',sorted((k,cards[k][1][1464]) for k in TARGETS))
     print('Battlecries',sum(218 in data[1] for k,data in cards.items() if k in db))
     if args.probe:
+        gifts={}
         values=defaultdict(dict)
         for line in args.probe.read_text(encoding='utf-8-sig').splitlines():
+            if line.startswith('GIFT|'):
+                _,source,effect=line.split('|')
+                if source in gifts or source not in db or effect not in cards:
+                    raise ValueError('Duplicate or missing gift definition '+source+' '+effect)
+                tags=cards[effect][1]
+                if cards[source][1].get(202)!=5 or tags.get(202)!=6 or tags.get(976):
+                    raise ValueError('Expected a gift spell and a visible enchantment '+source+' '+effect)
+                gifts[source]=effect
             if line.startswith('PREVIEW|'):
                 _,card,idx,nums=line.split('|')
                 if idx in values[card] or card not in db or not re.fullmatch(r'-?\d+(,-?\d+)*',nums):
                     raise ValueError('Inconsistent catalog output')
                 values[card][idx]=nums
+        if not gifts:
+            raise ValueError('Missing gift audit. Rebuild the matching preview_catalog probe.')
+        print('Gift definitions',len(gifts))
         if not values or not all(set(v)=={'0','1'} for v in values.values()):
             raise ValueError('Missing or incomplete preview run')
         previews=['\t'.join((k,'1' if db[k]['hp']>0 else '0',v['0'],v['1'])) for k,v in sorted(values.items())]

@@ -1,5 +1,5 @@
 use std::{cell::RefCell,fmt::Write};
-use taverngym::{Action,Game,RulesConfig,bot,cards::{db,CardId},state::{Item,Pending,Minion,Continuation}};
+use taverngym::{Action,Game,RulesConfig,bot,cards::{db,CardId},state::{Item,Pending,Minion,Continuation,GiftCounts}};
 include!("policy.inc");
 
 thread_local! {
@@ -100,18 +100,61 @@ fn item(v:&Item)->String {v.as_minion().map(unit).unwrap_or_else(||format!("{}|æ
 // Columns after the definition: enchantment NUM_1/2, source spell NUM_2/3.
 // Printed slots defer to the client. No fallback based on a card ID suffix.
 #[derive(Clone,Copy)]
-enum GiftValue { Printed, Remaining(u32), GrowthAttack, GrowthHealth, Battlecries }
+enum GiftValue { Printed, Remaining(u32), GrowthAttack, GrowthHealth, Battlecries, Deathrattles, Spells, Discards }
+// Display definitions only. A stat enchantment with the same stem is not a
+// substitute for the gift. Incubation needs a one-shot timer, not m.cycle.
 const GIFT_LAYOUTS:&[(&str,&str,[GiftValue;4])]={
     use GiftValue::*;
     &[
+        ("BG36_MidGameEffect_000t", "BG36_MidGameEffect_000te2", [Printed;4]),
+        ("BG36_MidGameEffect_000t2", "BG36_MidGameEffect_000t2e2", [Printed;4]),
+        ("BG36_MidGameEffect_000t3", "BG36_MidGameEffect_000t3e2", [Printed;4]),
+        ("BG36_MidGameEffect_000t5", "BG36_MidGameEffect_000t5e2", [Printed;4]),
+        ("BG36_MidGameEffect_000t7", "BG36_MidGameEffect_000t7e2", [Printed;4]),
+        ("BG36_MidGameEffect_000t9", "BG36_MidGameEffect_000t9e2", [Printed;4]),
+        ("BG36_MidGameEffect_000t10", "BG36_MidGameEffect_000t10e2", [Printed;4]),
+        ("BG36_MidGameEffect_000t12", "BG36_MidGameEffect_000t12e", [Printed;4]),
+        ("BG36_MidGameEffect_000t13", "BG36_MidGameEffect_000t13e", [Printed;4]),
+        ("BG36_MidGameEffect_000t14", "BG36_MidGameEffect_000t14e", [Printed;4]),
+        ("BG36_MidGameEffect_000t15", "BG36_MidGameEffect_000t15e", [Printed;4]),
+        ("BG36_MidGameEffect_000t16", "BG36_MidGameEffect_000t16e", [Printed;4]),
         ("BG36_MidGameEffect_000t18", "BG36_MidGameEffect_000t18e", [Remaining(2),Printed,Printed,Printed]),
-        ("BG36_MidGameEffect_000t28t","BG36_MidGameEffect_000t28te",[Printed,Battlecries,Battlecries,Printed]),
+        ("BG36_MidGameEffect_000t21", "BG36_MidGameEffect_000t21e", [Printed;4]),
+        ("BG36_MidGameEffect_000t11", "BG36_MidGameEffect_000t11e", [Printed;4]),
+        ("BG36_MidGameEffect_000t28", "BG36_MidGameEffect_000t28e", [Printed,Battlecries,Battlecries,Printed]),
+        ("BG36_MidGameEffect_000t29", "BG36_MidGameEffect_000t29e", [Printed,Deathrattles,Deathrattles,Printed]),
+        ("BG36_MidGameEffect_000t30", "BG36_MidGameEffect_000t30e", [Printed,Spells,Spells,Printed]),
+        ("BG36_MidGameEffect_000t50", "BG36_MidGameEffect_000t50e", [Printed;4]),
         ("BG36_MidGameEffect_000t51", "BG36_MidGameEffect_000t51e", [GrowthAttack,GrowthHealth,GrowthAttack,GrowthHealth]),
         ("BG36_MidGameEffect_000t52", "BG36_MidGameEffect_000t52e", [Printed;4]),
+        ("BG36_MidGameEffect_000t22", "BG36_MidGameEffect_000t22e", [Printed;4]),
+        ("BG36_MidGameEffect_000t60", "BG36_MidGameEffect_000t60e", [Printed;4]),
+        ("BG36_MidGameEffect_000t61", "BG36_MidGameEffect_000t61e", [Printed;4]),
+        ("BG36_MidGameEffect_000t62", "BG36_MidGameEffect_000t62e", [Printed;4]),
+        ("BG36_MidGameEffect_000t65", "BG36_MidGameEffect_000t65e", [Printed;4]),
+        ("BG36_MidGameEffect_000t66", "BG36_MidGameEffect_000t66e", [Printed;4]),
+        ("BG36_MidGameEffect_000t69", "BG36_MidGameEffect_000t69e", [Printed;4]),
+        ("BG36_MidGameEffect_000t71", "BG36_MidGameEffect_000t71e", [Printed;4]),
+        ("BG36_MidGameEffect_000t64", "BG36_MidGameEffect_000t64e", [Printed;4]),
+        ("BG36_MidGameEffect_000t72", "BG36_MidGameEffect_000t72e", [Printed;4]),
+        ("BG36_MidGameEffect_000t73", "BG36_MidGameEffect_000t73e", [Printed;4]),
+        ("BG36_MidGameEffect_000t74", "BG36_MidGameEffect_000t74e", [Printed;4]),
+        ("BG36_MidGameEffect_000t75", "BG36_MidGameEffect_000t75e", [Printed;4]),
+        ("BG36_MidGameEffect_000t64t", "BG36_MidGameEffect_000t64te", [Printed;4]),
+        ("BG36_MidGameEffect_000t78", "BG36_MidGameEffect_000t78e", [Printed;4]),
+        ("BG36_MidGameEffect_000t79", "BG36_MidGameEffect_000t79e", [Printed;4]),
+        ("BG36_MidGameEffect_000t80", "BG36_MidGameEffect_000t80e", [Printed;4]),
+        ("BG36_MidGameEffect_000t28t", "BG36_MidGameEffect_000t28te", [Printed,Battlecries,Battlecries,Printed]),
+        ("BG36_MidGameEffect_000t29t", "BG36_MidGameEffect_000t29te", [Printed,Deathrattles,Deathrattles,Printed]),
+        ("BG36_MidGameEffect_000t30t", "BG36_MidGameEffect_000t30te", [Printed,Spells,Spells,Printed]),
+        ("BG36_MidGameEffect_000t81", "BG36_MidGameEffect_000t81e", [Printed;4]),
+        ("BG36_MidGameEffect_000t82", "BG36_MidGameEffect_000t82e", [Remaining(2),Printed,Printed,Printed]),
+        ("BG36_MidGameEffect_000t88", "BG36_MidGameEffect_000t88e", [Printed,Discards,Discards,Printed]),
+        ("BG36_MidGameEffect_000t89", "BG36_MidGameEffect_000t89e", [Printed;4]),
         ("BG36_MidGameEffect_000t90", "BG36_MidGameEffect_000t90e", [Printed;4]),
     ]
 };
-fn gift_fields(s:&mut String,id:&str,stage:i32,cycle:u32,battlecries:Option<i32>)->Option<()> {
+fn gift_fields(s:&mut String,id:&str,stage:i32,cycle:u32,counts:Option<GiftCounts>)->Option<()> {
     use GiftValue::*;
     s.push_str("|G|");
     let Some((_,effect,slots))=GIFT_LAYOUTS.iter().find(|r|r.0==id) else{return Some(())};
@@ -124,7 +167,14 @@ fn gift_fields(s:&mut String,id:&str,stage:i32,cycle:u32,battlecries:Option<i32>
             Remaining(n)=>(n-cycle%n) as i32,
             GrowthAttack=>growth().0,
             GrowthHealth=>growth().1,
-            Battlecries=>match battlecries {Some(n)=>n,None=>{s.push('?');continue}},
+            counter=>{
+                let Some(c)=counts else{s.push('?');continue};
+                match counter {
+                    Battlecries=>c.battlecries, Deathrattles=>c.deathrattles,
+                    Spells=>c.spells, Discards=>c.discards,
+                    _=>unreachable!(),
+                }
+            }
         };
         write!(s,"{value}").ok()?;
     }
@@ -132,7 +182,7 @@ fn gift_fields(s:&mut String,id:&str,stage:i32,cycle:u32,battlecries:Option<i32>
 }
 // Send current keywords rather than a list inferred from localized text.
 // The printed mechanics of enchantments (e.g. magnetized cards) also apply.
-fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8,battlecries:Option<i32>)->Option<()> {
+fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8,counts:Option<GiftCounts>)->Option<()> {
     use taverngym::types::{Kw,Mech};
     let mut flags=std::collections::BTreeSet::new();
     for name in Kw::NAMES {
@@ -172,7 +222,7 @@ fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8,battlecries:Option
         write!(s,"ATT|{zone}|{i}|{}|{index}|{}|{}|{data}|{}|0|{origin}|{a}|{h}",
             m.eid,def.id,def.dbf,magnetic as u8).ok()?;
         if def.kind==taverngym::cards::CardKind::DarkGift {
-            gift_fields(s,&def.id,data,m.cycle,battlecries)?;
+            gift_fields(s,&def.id,data,m.cycle,counts)?;
         }
         s.push('\n');
     }
@@ -209,7 +259,7 @@ fn unit_values(s:&mut String,c:&taverngym::engine::Ctx,zone:char,i:usize,m:&Mini
         }
         _=>false,
     };
-    keywords(s,zone,i,m,if eligible{c.triple_hint(0,m)}else{0},Some(p.stats.battlecries_triggered))?;
+    keywords(s,zone,i,m,if eligible{c.triple_hint(0,m)}else{0},Some(p.stats.gift_counts()))?;
     if let Some(f)=taverngym::script::script(m.card).and_then(|sc|sc.shown){
         let values=f(c,&taverngym::script::Shown{side:0,card:m.card,golden:m.golden,minion:Some(m),data:0});
         if !values.is_empty(){
@@ -624,7 +674,7 @@ fn combat_view(g:&Game)->Option<String>{
             for (pos,m) in frame.boards[us^side].iter().enumerate(){
                 let d=db().get(m.card);
                 write!(s,"U|{}|{}|{}|{}|{}|{}|{}|{}|",m.eid,side+1,pos+1,d.id,d.tier,m.atk,m.hp,m.max_hp).ok()?;
-                keywords(&mut s,'X',pos,m,0,frame.observed_battlecries[us^side])?;
+                keywords(&mut s,'X',pos,m,0,frame.observed_gifts[us^side])?;
             }
         }
     }
@@ -788,6 +838,9 @@ pub unsafe extern "C" fn lobby_activation_cost(name:*const std::ffi::c_char)->i3
 // testing entry points are linked into the deployed library.
 #[test]
 fn preview_catalog() {
+    for &(source,effect,_) in GIFT_LAYOUTS {
+        println!("GIFT|{source}|{effect}");
+    }
     use taverngym::{cards::CardKind,script::{script,Shown}};
     let mut g=Game::new(722,RulesConfig::from_json(include_str!("preset.json")).unwrap());
     for pass in 0..2 {
@@ -864,7 +917,9 @@ fn gift_layouts_are_explicit(){
         ("BG36_MidGameEffect_000t18","|G|BG36_MidGameEffect_000t18e|1|||"),
         ("BG36_MidGameEffect_000t51","|G|BG36_MidGameEffect_000t51e|2|3|2|3"),
         ("BG36_MidGameEffect_000t28t","|G|BG36_MidGameEffect_000t28te||?|?|"),
-        ("BG36_MidGameEffect_000t28","|G|"),
+        ("BG36_MidGameEffect_000t28","|G|BG36_MidGameEffect_000t28e||?|?|"),
+        ("BG36_MidGameEffect_000t82","|G|BG36_MidGameEffect_000t82e|1|||"),
+        ("BG36_MidGameEffect_000t4","|G|"),
     ]{
         let mut fields=String::new();
         gift_fields(&mut fields,source,1,1,None).unwrap();
@@ -881,15 +936,24 @@ fn scars_counts_battlecries_per_frame(){
         m.attach(db().id("BG36_MidGameEffect_000t28t"),0);
         c.boards[0].push(m);
         for n in 1..=2 {
-            c.bump_player_stat(0,|st|st.battlecries_triggered=n);
+            c.bump_player_stat(0,|st|{
+                st.battlecries_triggered=n;st.deathrattles_triggered=n+1;
+                st.tavern_spells_cast=n+2;st.cards_discarded=n+3;
+            });
             c.frame();
         }
         for (frame,n) in c.frames.iter().zip(1..=2){
-            assert_eq!(frame.observed_battlecries,[Some(n),None]);
+            assert_eq!(frame.observed_gifts,[Some(GiftCounts{battlecries:n,deathrattles:n+1,spells:n+2,discards:n+3}),None]);
+            for (gift,count) in [("BG36_MidGameEffect_000t29t",n+1),("BG36_MidGameEffect_000t30",n+2),
+                                  ("BG36_MidGameEffect_000t88",n+3)]{
+                let mut fields=String::new();
+                gift_fields(&mut fields,gift,0,0,frame.observed_gifts[0]).unwrap();
+                assert!(fields.ends_with(&format!("||{count}|{count}|")));
+            }
             let m=&frame.boards[0][0];
             assert_eq!((m.atk,m.hp),(3+2*n,1+2*n));
             let mut out=String::new();
-            keywords(&mut out,'X',0,m,0,frame.observed_battlecries[0]).unwrap();
+            keywords(&mut out,'X',0,m,0,frame.observed_gifts[0]).unwrap();
             assert!(out.ends_with(&format!("|G|BG36_MidGameEffect_000t28te||{n}|{n}|\n")));
         }
         assert_eq!(c.frames.len(),2);
@@ -933,7 +997,7 @@ fn native_hint_rules(){
         mixed.attach(db().id("BG36_MidGameEffect_000t52"),7);
         mixed.attach(db().id("BG36_MidGameEffect_000t90"),9);
         let mut out=String::new();
-        keywords(&mut out,'X',2,&mixed,0,Some(0)).unwrap();
+        keywords(&mut out,'X',2,&mixed,0,Some(GiftCounts::default())).unwrap();
         assert!(out.contains("ATT|X|2|1000|0|BG36_MidGameEffect_000t52|") &&
             out.contains("|7|0|0") && out.contains("|9|0|0"));
     });

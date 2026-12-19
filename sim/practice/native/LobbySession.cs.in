@@ -2,7 +2,10 @@
 public sealed partial class LocalLobby {
     bool sessionOpen,sent,leaving;
     float stageAt,checkAt;
-    void Warn(string msg){Logger.LogWarning(msg);}
+    void Warn(string msg){
+        Logger.LogWarning(msg);
+        if(msg.StartsWith("Unmapped dark gift ",StringComparison.Ordinal))SaveGiftLine(msg);
+    }
     void Trace(string msg){Logger.LogInfo(msg);}
     long launchStamp,lastFrame,maxGap,combatStamp,pickStamp;
     int currentTask;
@@ -80,9 +83,13 @@ public sealed partial class LocalLobby {
                 h.Patch(Need(typeof(PowerProcessor),name),prefix:new HarmonyMethod(Need(typeof(LocalLobby),"TaskEnter")),
                     finalizer:new HarmonyMethod(Need(typeof(LocalLobby),"TaskLeave")));
         }catch(Exception e){Logger.LogWarning("Task timing unavailable "+e.GetType().Name);}
+        WatchGift(h,typeof(Entity),"AddAttachment","GiftAttach");
         WatchGift(h,typeof(BigCard),"Show","GiftFocus");
+        WatchGift(h,typeof(BigCard),"CanUseBonesForBigCardPlacement","GiftBones");
+        WatchGift(h,typeof(TooltipPanelManager),"SetupKeywordPanelIfNecessary","GiftKeyword");
         WatchGift(h,typeof(EnchantmentBanner),"UpdateEnchantments","GiftBanner");
         WatchGift(h,typeof(BigCardEnchantmentPanel),"Show","GiftPanel");
+        WatchGift(h,typeof(BigCardEnchantmentPanel),"OnEnchantmentCardDefLoaded","GiftLoaded");
         WatchGift(h,typeof(BigCardEnchantmentPanel),"SetEnchantmentAsset","GiftAsset");
         AppDomain.CurrentDomain.UnhandledException+=Unhandled;
         AppDomain.CurrentDomain.ProcessExit+=ProcessExit;
@@ -95,18 +102,60 @@ public sealed partial class LocalLobby {
         try{h.Patch(Need(type,name),postfix:new HarmonyMethod(Need(typeof(LocalLobby),callback)));}
         catch(Exception ex){Warn("Gift probe unavailable "+callback+" "+ex.GetType().Name);}
     }
-    void GiftLog(string line){
-        if(giftReads.Count<96 && giftReads.Add(line))Trace("Gift readback rev="+revision+" "+line);
+    // Keep only compact diagnostics, never match actions or account information.
+    string giftFile;
+    bool giftFileFailed;
+    void SaveGiftLine(string line){
+        if(giftFileFailed)return;
+        try{
+            if(giftFile==null){
+                string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "SoloStone","GiftReadback");
+                Directory.CreateDirectory(dir);
+                giftFile=Path.Combine(dir,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff")+"-"+Guid.NewGuid().ToString("N")+".log");
+                Trace("Gift diagnostics "+giftFile);
+            }
+            File.AppendAllText(giftFile,DateTime.UtcNow.ToString("O")+" "+line+Environment.NewLine);
+        }catch(Exception e){
+            giftFileFailed=true;
+            Logger.LogWarning("Gift diagnostics unavailable "+e.GetType().Name);
+        }
     }
-    static void GiftFocus(Card __0){GiftView(__0,null);}
-    static void GiftBanner(Card __0,EnchantmentBanner __instance){GiftView(__0,__instance);}
-    static void GiftView(Card card,EnchantmentBanner banner){
+    void GiftLog(string line){
+        if(giftReads.Count>=96 || !giftReads.Add(line))return;
+        string text="Gift readback rev="+revision+" "+line;
+        Trace(text);SaveGiftLine(text);
+    }
+    static void GiftAttach(Entity __instance,Entity __0){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            if(__0!=null && __0.HasTag(GAME_TAG.IS_NIGHTMARE_BONUS))
+                host.InspectGift(__instance,"attach "+__0.GetEntityId(),true);
+        }catch(Exception ex){host.GiftLog("attach unavailable "+ex.GetType().Name);}
+    }
+    static void GiftKeyword(GAME_TAG __1,bool __result){
+        if(host!=null && host.sessionOpen && __1==GAME_TAG.HAS_DARK_GIFT)
+            host.GiftLog("keyword accepted="+__result);
+    }
+    static void GiftBones(Card ___m_card,bool __result){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            if(___m_card!=null && ___m_card.GetEntity()!=null)
+                host.InspectGift(___m_card.GetEntity(),"bones usable="+__result);
+        }catch(Exception ex){host.GiftLog("bones unavailable "+ex.GetType().Name);}
+    }
+    static void GiftFocus(Card __0){GiftView(__0,null,null);}
+    static void GiftBanner(Card __0,Actor __1,EnchantmentBanner __instance){GiftView(__0,__instance,__1);}
+    static void GiftView(Card card,EnchantmentBanner banner,Actor actor){
         if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
         try{
             var entity=card==null?null:card.GetEntity();
-            if(entity!=null)host.InspectGift(entity,banner==null?"focus":"banner count="+banner.GetEnchantmentCount());
+            if(entity==null || (!host.attachments.ContainsKey(entity.GetEntityId()) && !entity.HasTag(GAME_TAG.HAS_DARK_GIFT)))return;
+            host.InspectGift(entity,banner==null?"focus":"banner count="+banner.GetEnchantmentCount()+
+                " bone="+(actor!=null && actor.FindBone("EnchantmentTooltip")!=null)+" active="+banner.IsBannerVisible());
         }catch(Exception ex){host.GiftLog("view unavailable "+ex.GetType().Name);}
     }
+    static void GiftLoaded(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"definition callback");}
     static void GiftPanel(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"show");}
     static void GiftAsset(BigCardEnchantmentPanel __instance,bool __result){
         GiftPanelState(__instance,"asset="+__result);
@@ -125,20 +174,22 @@ public sealed partial class LocalLobby {
         var state=GameState.Get();
         var source=id==0 || state==null?null:state.GetEntity(id);
         return id+"/"+(source==null?"missing":(TAG_ZONE)source.GetTag(GAME_TAG.ZONE)+"/"+
-            source.GetTag(numberTags[1])+","+source.GetTag(numberTags[2]));
+            source.GetTag(numberTags[0])+","+source.GetTag(numberTags[1])+","+source.GetTag(numberTags[2]));
     }
-    void InspectGift(Entity entity,string stage){
+    void InspectGift(Entity entity,string stage,bool attaching=false){
         if(giftReads.Count>=96)return;
         try{
             int id=entity.GetEntityId(),flag=entity.GetTag(GAME_TAG.HAS_DARK_GIFT);
             List<EnchantmentLink> links;
             attachments.TryGetValue(id,out links);
-            if(flag==0 && (links==null || !links.Any(x=>x.dark)))return;
+            if(!attaching && flag==0 && (links==null || !links.Any(x=>x.dark)))return;
             var shown=entity.GetDisplayedEnchantments(false)??new List<Entity>();
             var all=entity.GetAttachments()??new List<Entity>();
-            var rows=all.Where(x=>x!=null && x.IsEnchantment()).Take(12).Select(x=>
+            var rows=all.Where(x=>x!=null).Take(12).Select(x=>
                 x.GetEntityId()+"/"+x.GetCardId()+"/"+(x.GetTag(GAME_TAG.ENCHANTMENT_INVISIBLE)!=0?"hidden":
                     shown.Contains(x)?"listed":"filtered")+"/gift="+x.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)+
+                "/type="+x.GetTag(GAME_TAG.CARDTYPE)+"/zone="+(TAG_ZONE)x.GetTag(GAME_TAG.ZONE)+
+                "/owner="+x.GetTag(GAME_TAG.CONTROLLER)+"/attached="+x.GetTag(GAME_TAG.ATTACHED)+
                 "/creator="+GiftSourceState(x)+"/nums="+x.GetTag(numberTags[0])+","+x.GetTag(numberTags[1]));
             GiftLog(stage+" host="+id+" zone="+(TAG_ZONE)entity.GetTag(GAME_TAG.ZONE)+" flag="+flag+
                 " expected="+(links==null?"":String.Join(",",links.Where(x=>x.dark).Select(x=>x.id.ToString()).ToArray()))+
@@ -507,7 +558,8 @@ public sealed partial class LocalLobby {
         try{
             if(wardrobe || ruleMenu || rulesAfter>=0)return;
             launchStamp=lastFrame=pickStamp=Stamp();maxGap=combatStamp=taskStamp=0;
-            unityErrors=new UnityDiagnostics();giftReads.Clear();
+            unityErrors=new UnityDiagnostics();giftReads.Clear();giftFile=null;giftFileFailed=false;
+            SaveGiftLine("session begin");
             currentTask=callDepth=0;activeTicks=activeStamp=0;
             firstTask=false;segment.Begin("beforeTask",launchStamp);InputMark("launch");
             ResetGallery();
@@ -724,7 +776,7 @@ public sealed partial class LocalLobby {
             if(e==null || e.GetCardId()!=piece.row[2] || e.GetTag(GAME_TAG.ZONE)!=piece.Zone ||
                 e.GetTag(GAME_TAG.CONTROLLER)!=piece.Owner || e.GetTag(GAME_TAG.ZONE_POSITION)!=piece.Position)continue;
             matching++;
-            if(attachments.ContainsKey(piece.id) && !front.IsResponsePacketBlocked())InspectGift(e,"state");
+            if(attachments.ContainsKey(piece.id))InspectGift(e,front.IsResponsePacketBlocked()?"pending":"state");
             if(!front.IsResponsePacketBlocked() && piece.zone!="B")InspectPreview(piece,e);
             if(observeInput){
                 var leaked=piece.cleared.Where(k=>e.GetTag(k)!=0).ToArray();

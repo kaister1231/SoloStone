@@ -179,14 +179,21 @@ public sealed partial class LocalLobby {
                     Require(game.GameEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.STEP && t.Value==(int)(drafting?TAG_STEP.BEGIN_DRAW:TAG_STEP.MAIN_BEGIN)),"Opening phase");
                     foreach(var e in game.Players.Select(p=>p.Entity).Concat(new[]{game.GameEntity}))
                         view.Add(e.Id,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
-                }else if(evt.HasFullEntity){
-                    var e=evt.FullEntity;
+                }else if(evt.HasFullEntity || evt.HasShowEntity){
+                    var e=evt.HasShowEntity?evt.ShowEntity:evt.FullEntity;
                     if(ourHero>=HeroFirst && (e.Entity==7 || e.Entity==SigilId))
                         Require(Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
                             Value(1,GAME_TAG.TURN)==1 && Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_START,
                             "Shop buttons and sigil only after turn one starts");
-                    view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
-                    names.Add(e.Entity,e.Name);
+                    if(evt.HasShowEntity){
+                        Require(names[e.Entity]=="" && Value(e.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE &&
+                            Value(e.Entity,GAME_TAG.ATTACHED)==0,"Reveal requires an unattached hidden entity");
+                        foreach(var tag in e.Tags)view[e.Entity][tag.Name]=tag.Value;
+                        names[e.Entity]=e.Name;
+                    }else{
+                        view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
+                        names.Add(e.Entity,e.Name);
+                    }
                     int host=Value(e.Entity,GAME_TAG.ATTACHED);
                     if(host>3 && Value(e.Entity,GAME_TAG.CARDTYPE)==6){
                         int creator=Value(e.Entity,GAME_TAG.CREATOR);
@@ -194,7 +201,7 @@ public sealed partial class LocalLobby {
                             Value(host,GAME_TAG.CONTROLLER)==Value(e.Entity,GAME_TAG.CONTROLLER) &&
                             Value(e.Entity,GAME_TAG.CREATOR_DBID)>0 && (creator==0 || names.ContainsKey(creator)) &&
                             Value(e.Entity,GAME_TAG.SPAWN_TIME_COUNT)==1 && (Value(e.Entity,GAME_TAG.IS_NIGHTMARE_BONUS)==1?
-                                Value(e.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE &&
+                                evt.HasShowEntity && Value(e.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE &&
                                 history.List.Skip(history.List.IndexOf(evt)+1).Take(1).Any(next=>next.HasTagChange &&
                                     next.TagChange.Entity==e.Entity && next.TagChange.Tag==(int)GAME_TAG.ZONE &&
                                     next.TagChange.Value==(int)TAG_ZONE.PLAY):Value(e.Entity,GAME_TAG.ZONE)==1),
@@ -608,7 +615,8 @@ public sealed partial class LocalLobby {
             int id=t.choice.Entities[i],source=t.Value(id,GAME_TAG.DARK_GIFT_ENTITY);
             int effect=t.attachments[id].Single().id;
             Require(t.names[source]==sources[i] && t.names[effect]==defs[i] &&
-                t.Value(id,GAME_TAG.HAS_DARK_GIFT)==1 && t.Value(effect,GAME_TAG.ATTACHED)==id &&
+                t.Value(source,numberTags[0])==id && t.Value(id,GAME_TAG.HAS_DARK_GIFT)==1 &&
+                t.Value(effect,GAME_TAG.ATTACHED)==id &&
                 t.Value(effect,GAME_TAG.CREATOR)==source && t.Value(effect,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
                 t.Value(effect,GAME_TAG.IS_NIGHTMARE_BONUS)==1,"Native gift preview");
             if(i==0)Require(t.Value(source,numberTags[1])==2 && t.Value(source,numberTags[2])==3 &&
@@ -633,7 +641,8 @@ public sealed partial class LocalLobby {
         int gold=t.cards.Single(c=>c.zone=="H").id,link=t.attachments[gold].Single().id;
         int birth=h.List.FindIndex(x=>x.HasFullEntity && x.FullEntity.Entity==gold);
         int attach=h.List.FindIndex(x=>x.HasFullEntity && x.FullEntity.Entity==link);
-        Require(birth>=0 && attach>birth && h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==link)>attach &&
+        Require(birth>=0 && attach>birth && h.List[attach+1].HasShowEntity && h.List[attach+1].ShowEntity.Entity==link &&
+            h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==link)>attach+1 &&
             h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==gold && x.TagChange.Tag==(int)GAME_TAG.HAS_DARK_GIFT)>attach,
             "Golden host, inherited gift, activation and host flag must move together");
     }

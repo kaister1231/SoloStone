@@ -10,9 +10,9 @@ public sealed partial class LocalLobby {
     void Capture(List<PegasusGame.PowerHistoryData> list){
         probe.WriteLine("@ packet "+revision+" "+M(1));
         foreach(var evt in list){
-            if(evt.HasFullEntity || evt.HasChangeEntity){
-                var e=evt.HasFullEntity?evt.FullEntity:evt.ChangeEntity;
-                probe.WriteLine((evt.HasFullEntity?"FULL_ENTITY":"CHANGE_ENTITY")+" ID="+e.Entity+" CardID="+e.Name);
+            if(evt.HasFullEntity || evt.HasShowEntity || evt.HasChangeEntity){
+                var e=evt.HasFullEntity?evt.FullEntity:evt.HasShowEntity?evt.ShowEntity:evt.ChangeEntity;
+                probe.WriteLine((evt.HasFullEntity?"FULL_ENTITY":evt.HasShowEntity?"SHOW_ENTITY":"CHANGE_ENTITY")+" ID="+e.Entity+" CardID="+e.Name);
                 foreach(var t in e.Tags)
                     probe.WriteLine("tag="+(GAME_TAG)t.Name+" value="+ProbeValue(t.Name,t.Value));
             }else if(evt.HasTagChange){
