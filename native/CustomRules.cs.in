@@ -74,10 +74,9 @@ public sealed partial class LocalLobby {
     }
     static bool KeepLocalGuide(object __0,ref bool __result){
         // Keep the local guide visible without enabling any store or account routes.
-        if(!Table || __0==null || (string)guideId.GetValue(__0)!="bar.bg-guide")return true;
+        if(!Table || __0==null || LegacyHost.EntryId(__0)!="bar.bg-guide")return true;
         __result=false;return false;
     }
-    static FieldInfo guideId;
     static bool KeepLocalToken(object __0){
         var frame=__0 as CurrencyFrame;
         return !Table || !host.drafting || frame==null || frame.CurrentCurrencyType!=CurrencyType.BG_TOKEN;
@@ -96,12 +95,7 @@ public sealed partial class LocalLobby {
     static void BindPracticeBar(Harmony h){
         h.Patch(Need(typeof(GameMenu),"Hide"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"MenuClosed")));
         h.Patch(Need(typeof(GameMenu),"GetButtons"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"SettingsRows")){priority=Priority.Last});
-        h.Patch(Need(AccessTools.TypeByName("NativeCollectionStatus"),"BarVisible"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"LobbyGear")));
-        var hidden=AccessTools.TypeByName("NativeHiddenEntries");
-        var applies=Need(hidden,"Applies");
-        guideId=AccessTools.Field(applies.GetParameters()[0].ParameterType,"Id");
-        if(guideId!=null)Hook(h,hidden,"Applies","KeepLocalGuide");
-        Hook(h,hidden,"Hide","KeepLocalToken");
+        LegacyHost.BindBar(h);
         Hook(h,typeof(CurrencyManager),"GetBalance","WalletAmount");
         Hook(h,typeof(CurrencyManager),"IsBalanceAvailable","WalletReady");
         Hook(h,typeof(BnetBar),"ShouldBGGuideBeActive","LocalGuideVisible");
@@ -207,9 +201,8 @@ public sealed partial class LocalLobby {
             var gear=bar.m_menuButton;
             // Use the offline bar's native button factory, including its camera
             // and input setup. A draft can start without ever opening Settings.
-            var create=Need(AccessTools.TypeByName("NativeHelpUI"),"Create");
             Func<bool> press=()=>{TakeCard();return true;};
-            grantButton=(UIBButton)create.Invoke(null,new object[]{bar,gear,"PracticeTakeCard","获取",press});
+            grantButton=LegacyHost.CreateButton(bar,gear,"PracticeTakeCard","获取",press);
             grantCamera=CameraUtils.FindFirstByLayerMask(1<<gear.gameObject.layer);
             layoutFrames=0;
         }
@@ -227,9 +220,7 @@ public sealed partial class LocalLobby {
         if(layoutFrames>=4)return;
         // A disabled collider has empty bounds, and physics can be one frame
         // behind the transform. Use the same render bounds as the bar buttons.
-        var measure=AccessTools.DeclaredMethod(AccessTools.TypeByName("NativeHelpUI"),"ScreenRect",
-            new[]{typeof(GameObject),typeof(bool)});
-        var rect=(Rect)measure.Invoke(null,new object[]{go,false});
+        var rect=LegacyHost.Measure(go);
         if(rect.height<1 || grantCamera==null){
             if(++layoutFrames>=4)throw new InvalidOperationException("No visible grant button geometry");
             return;
@@ -237,7 +228,7 @@ public sealed partial class LocalLobby {
         float scale=grantHeight*.054f/rect.height;
         if(Math.Abs(scale-1f)>.02f){
             go.transform.localScale*=scale;
-            rect=(Rect)measure.Invoke(null,new object[]{go,false});
+            rect=LegacyHost.Measure(go);
         }
         float z=grantCamera.WorldToScreenPoint(go.transform.position).z;
         var center=new Vector3(rect.center.x,rect.center.y,z);
@@ -245,7 +236,7 @@ public sealed partial class LocalLobby {
         if((goal-center).sqrMagnitude>1)
             go.transform.position+=grantCamera.ScreenToWorldPoint(goal)-grantCamera.ScreenToWorldPoint(center);
         if(++layoutFrames==4){
-            var hit=(Rect)measure.Invoke(null,new object[]{go,true});
+            var hit=LegacyHost.Measure(go,true);
             Trace("Gallery layout pixels="+rect+" hit="+hit+" screen="+grantWidth+"x"+grantHeight);
         }
     }

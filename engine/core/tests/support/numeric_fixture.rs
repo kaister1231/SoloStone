@@ -1,4 +1,4 @@
-// Synthetic data shared only by the integration tests and the example.
+// Shared only by the numeric tests, example and opt-in ABI probe.
 // Keep all inputs local to this fixture, never the library.
 use tavern_core::{
     Command::{self, Play},
@@ -185,6 +185,7 @@ impl Observer<Fixture, usize> for Record {
 
 type Lobby = Session<Fixture, Record>;
 
+#[allow(dead_code)] // The ABI probe supplies a fallible publication callback instead.
 fn submit(lobby: &mut Lobby, command: Command) -> Option<()> {
     lobby.dispatch(command, Record::default(), |_, record, _| {
         Some(((), record))

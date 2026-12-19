@@ -5,15 +5,8 @@ public sealed partial class LocalLobby {
     // Project the actual sequence before combat, even on lethal rounds. The
     // post-combat hand can be empty and has no information about who generated it.
     void ClosingTriggers(PegasusGame.PowerHistory packet,int turn){
-        int size=EngineBinding.Api.lobby_end_steps(IntPtr.Zero,UIntPtr.Zero);
-        if(size<=0 || size>16*1024*1024)return;
-        var buffer=Marshal.AllocHGlobal(size);
-        string result;
-        try{
-            if(EngineBinding.Api.lobby_end_steps(buffer,(UIntPtr)size)!=size)return;
-            var bytes=new byte[size];Marshal.Copy(buffer,bytes,0,size);
-            result=System.Text.Encoding.UTF8.GetString(bytes);
-        }finally{Marshal.FreeHGlobal(buffer);}
+        string result=SessionChannel.EndSteps();
+        if(result==null)return;
         var after=groups.ToArray();
         try{
             foreach(var record in ("\n"+result).Split(new[]{"\nE|"},StringSplitOptions.None)){
@@ -109,14 +102,8 @@ public sealed partial class LocalLobby {
         }
     }
     bool Fight(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor){
-        int size=EngineBinding.Api.lobby_replay(IntPtr.Zero,UIntPtr.Zero);
-        if(size<=0 || size>16*1024*1024)return false;
-        var buffer=Marshal.AllocHGlobal(size);
-        string result;
-        try{
-            if(EngineBinding.Api.lobby_replay(buffer,(UIntPtr)size)!=size)return false;
-            result=Marshal.PtrToStringAnsi(buffer,size);
-        }finally{Marshal.FreeHGlobal(buffer);}
+        string result=SessionChannel.Replay();
+        if(result==null)return false;
         return FightHistory(packet,prior,turn,startHp,startArmor,result);
     }
     bool FightHistory(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor,string result){

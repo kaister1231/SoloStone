@@ -29,6 +29,7 @@ if ($Definitions) {
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $source = (Get-Content "$PSScriptRoot\TableChecks.cs.in" -Raw -Encoding UTF8) + [Environment]::NewLine +
     (Get-Content "$PSScriptRoot\UnityDiagnostics.cs.in" -Raw -Encoding UTF8) + [Environment]::NewLine +
+    (Get-Content "$PSScriptRoot\SessionChannel.cs.in" -Raw -Encoding UTF8) + [Environment]::NewLine +
     (Get-Content "$PSScriptRoot\TableState.cs.in" -Raw -Encoding UTF8) + [Environment]::NewLine +
     (Get-Content "$PSScriptRoot\PlayerBook.cs.in" -Raw -Encoding UTF8) + [Environment]::NewLine +
     (Get-Content "$PSScriptRoot\Combat.cs.in" -Raw -Encoding UTF8)

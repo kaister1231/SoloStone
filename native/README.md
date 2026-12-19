@@ -1,6 +1,8 @@
 # Native adapter
 
-**The engine can be checked independently. The native UI still needs an external SoloStone host.** This directory contains source and offline QA tools. It supplies no host, client, card catalog or installable plugin.
+**The session channel can run independently. The native UI still needs an external SoloStone host.** This directory contains source and offline QA tools. It supplies no game client, catalog or installable plugin.
+
+The [M13 check](../README.md#m13-managed-host-and-engine-boundary) compiles a console diagnostic with the same `EngineBinding` and `SessionChannel` used by the lobby. It needs no Unity or game assemblies. The interactive check uses synthetic rows. The private harness in `ChannelCheck.cs` separately verifies full-session rows in memory. Neither check installs a plugin or touches player profiles.
 
 ## Source checks
 
@@ -15,9 +17,9 @@ The first command checks the registration guards, reflected host type names and 
 
 ## Host dependencies
 
-Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. The lobby also resolves these members at runtime.
+Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. Reflection for the following five host types is confined to [LegacyHost.cs.in](LegacyHost.cs.in). The plugin retains its existing registration, installation and offline checks. The separate packet checks compile the shared channel without this host adapter.
 
-| Source | Required interface |
+| Caller via LegacyHost | Required interface |
 | --- | --- |
 | LocalLobby | `NativeUIProbe.Active` and `NativeHomeUI` methods `ShowModeTooltip`, `HideModeTooltip`, `LabelFanModes`, `DisableMode` |
 | LobbySession | `NativeUIProbe.Profile`, its `PendingRewardPresentation` and `Pending` properties, and `NativeUIProbe.RouteFinishedMatchToPicker` |

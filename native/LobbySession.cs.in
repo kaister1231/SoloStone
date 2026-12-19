@@ -364,11 +364,7 @@ public sealed partial class LocalLobby {
     }
     static bool Table {get{return host!=null && host.sessionOpen && Offline();}}
     static bool AllowPickerRoute(){return !Table;}
-    static PropertyInfo profile,pendingReward,pendingMatch;
-    static bool ProfileBusy(){
-        var save=profile.GetValue(null,null);
-        return save==null || pendingReward.GetValue(save,null)!=null || pendingMatch.GetValue(save,null)!=null;
-    }
+    static bool ProfileBusy(){return LegacyHost.ProfileBusy();}
     // Only the isolated draft reads a simulated balance. No remote wallet
     // or reroll requests. The temporary display model is restored on exit.
     static bool DraftBalance(ref long __result){
@@ -421,12 +417,8 @@ public sealed partial class LocalLobby {
         Hook(h,typeof(NetCache),"GetBattlegroundsTokenBalance","DraftBalance");
         grab=Need(typeof(InputManager),"GrabCard");
         positionHeld=Need(typeof(InputManager),"PositionHeldCard");
-        var ui=AccessTools.TypeByName("NativeUIProbe");
-        profile=AccessTools.Property(ui,"Profile");
-        pendingReward=AccessTools.Property(profile.PropertyType,"PendingRewardPresentation");
-        pendingMatch=AccessTools.Property(profile.PropertyType,"Pending");
         // A practice table has no ladder match record, even during gameplay.
-        Hook(h,ui,"RouteFinishedMatchToPicker","AllowPickerRoute");
+        LegacyHost.BindRoute(h);
         foreach(string call in new[]{"RequestGameRoundHistory","RequestRealtimeBattlefieldRaces","RequestBattlegroundsMinionPool"})
             Hook(h,typeof(Network),call,"AllowPickerRoute");
         Hook(h,typeof(Network),"GetGameState","Initial");

@@ -1,0 +1,56 @@
+// Only the existing offline adapter compiles this part. Keep registration,
+// the root check and the offline guard in the plugin entry point.
+public sealed partial class LocalLobby {
+    static class LegacyHost {
+        static Type home;
+        static PropertyInfo active,profile,pendingReward,pendingMatch;
+        static FieldInfo guideId;
+        static MethodInfo screenRect;
+
+        internal static void BindHome(){
+            home=AccessTools.TypeByName("NativeHomeUI");
+            active=AccessTools.Property(AccessTools.TypeByName("NativeUIProbe"),"Active");
+            if(home==null || active==null)throw new MissingMemberException("Offline lobby bindings");
+        }
+        internal static void BindHover(Harmony h){
+            Hook(h,home,"ShowModeTooltip","Tooltip");
+            Hook(h,home,"HideModeTooltip","LeftButton");
+        }
+        internal static void BindButtons(Harmony h){
+            Hook(h,home,"LabelFanModes","LeaveNativeLabel");
+            Hook(h,home,"DisableMode","EnableButton");
+        }
+        internal static bool Active {get{return (bool)active.GetValue(null,null);}}
+
+        internal static void BindRoute(Harmony h){
+            var ui=AccessTools.TypeByName("NativeUIProbe");
+            profile=AccessTools.Property(ui,"Profile");
+            pendingReward=AccessTools.Property(profile.PropertyType,"PendingRewardPresentation");
+            pendingMatch=AccessTools.Property(profile.PropertyType,"Pending");
+            Hook(h,ui,"RouteFinishedMatchToPicker","AllowPickerRoute");
+        }
+        internal static bool ProfileBusy(){
+            var save=profile.GetValue(null,null);
+            return save==null || pendingReward.GetValue(save,null)!=null || pendingMatch.GetValue(save,null)!=null;
+        }
+        internal static void BindBar(Harmony h){
+            h.Patch(Need(AccessTools.TypeByName("NativeCollectionStatus"),"BarVisible"),
+                postfix:new HarmonyMethod(Need(typeof(LocalLobby),"LobbyGear")));
+            var hidden=AccessTools.TypeByName("NativeHiddenEntries");
+            var applies=Need(hidden,"Applies");
+            guideId=AccessTools.Field(applies.GetParameters()[0].ParameterType,"Id");
+            if(guideId!=null)Hook(h,hidden,"Applies","KeepLocalGuide");
+            Hook(h,hidden,"Hide","KeepLocalToken");
+        }
+        internal static string EntryId(object entry){return (string)guideId.GetValue(entry);}
+        internal static UIBButton CreateButton(object bar,object gear,string name,string text,Func<bool> press){
+            var create=Need(AccessTools.TypeByName("NativeHelpUI"),"Create");
+            return (UIBButton)create.Invoke(null,new object[]{bar,gear,name,text,press});
+        }
+        internal static Rect Measure(GameObject obj,bool hit=false){
+            if(screenRect==null)screenRect=AccessTools.DeclaredMethod(AccessTools.TypeByName("NativeHelpUI"),
+                "ScreenRect",new[]{typeof(GameObject),typeof(bool)});
+            return (Rect)screenRect.Invoke(null,new object[]{obj,hit});
+        }
+    }
+}

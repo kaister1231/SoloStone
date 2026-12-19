@@ -36,7 +36,7 @@ $refs = @('blizzard.bgsclient','blizzard.bgssdk','Blizzard.T5.Core','Blizzard.T5
 foreach ($name in $names) {
     $source = Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8
     if ($name -eq 'LocalLobby') {
-        foreach ($part in 'LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules') {
+        foreach ($part in 'LegacyHost','SessionChannel','LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules') {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\$part.cs.in" -Raw -Encoding UTF8)
         }
     }

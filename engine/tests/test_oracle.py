@@ -13,6 +13,7 @@ from unittest.mock import Mock, patch
 from abi import Call, COST
 from compare import Difference
 import oracle
+from managed_sessions import Sessions
 import candidate
 import code_stage
 
@@ -103,6 +104,30 @@ class OracleTests(unittest.TestCase):
         env = run.call_args.kwargs["env"]
         self.assertEqual(env[candidate.CATALOG], str(catalog))
         self.assertNotIn("TAVERN_REFERENCE_ROOT", env)
+
+    def test_only_checked_full_game_batches_reach_the_channel(self):
+        calls = [STEP] + [Call(op) for op in ("lobby_history", "lobby_end_steps", "lobby_replay")]
+        answers = {**ANSWERS, calls[1]: answer(b"history"), calls[2]: (0, b"")}
+        expected = [oracle.fingerprint(answers[c]) for c in calls]
+        def run(case, sent):
+            channel = Sessions()
+            driver = oracle.FrozenDriver(transport(sent), self.frozen, channel)
+            driver.begin(case, 42)
+            driver.batches = iter([[oracle.request_id(driver, calls), expected]])
+            if sent == answers:
+                driver.batch(calls)
+            else:
+                with self.assertRaises(Difference):
+                    driver.batch(calls)
+            return channel.inputs
+        for case in ("explicit", "policy"):
+            self.assertEqual(run(case, answers), ["lobby_step 42 0 " + " ".join(expected)])
+        self.assertEqual(run("cold", answers), [])
+        self.assertEqual(run("explicit", {**answers, REPLAY: answer(b"wrong")}), [])
+        with self.assertRaises(ValueError):
+            Sessions()(42, [COST_CALL, *calls[1:]], expected)
+        with self.assertRaises(ValueError):
+            Sessions()(42, list(reversed(calls)), expected)
 
     def test_no_overwrite_or_alternate_baseline(self):
         with self.assertRaises(FileExistsError):

@@ -31,13 +31,27 @@ def source_check():
                           r'\[BepInDependency\("solostone\.plugin"\)\]\s+#endif', text)
         if not gated or text.count("[BepInPlugin(") != 1:
             raise ValueError(f"{name} must exclude plugin registration in compile checks")
-    refs = set(re.findall(r'TypeByName\("(Native\w+)"\)', "\n".join(sources.values())))
+    refs = set(re.findall(r'TypeByName\("(Native\w+)"\)', sources["LegacyHost.cs.in"]))
     if refs != HOST_TYPES:
         raise ValueError(f"review changed host references: {sorted(refs ^ HOST_TYPES)}")
+    for name, body in sources.items():
+        if name != "LegacyHost.cs.in" and any(t in body for t in HOST_TYPES):
+            raise ValueError(f"host reflection escaped the legacy adapter in {name}")
+    for name in ("TableState.cs.in", "Combat.cs.in"):
+        if "SessionChannel." not in sources[name] or re.search(
+                r"EngineBinding\.Api\.lobby_(step|custom|grant|pool|targets|replay|end_steps)\b",
+                sources[name]):
+            raise ValueError(f"review shared session transport in {name}")
+    if "'LegacyHost'" not in build or "'SessionChannel'" not in build:
+        raise ValueError("missing adapter or shared session transport in build")
+    packets = (HERE / "check_table.ps1").read_text(encoding="utf-8-sig")
+    if "SessionChannel.cs.in" not in packets or "LegacyHost.cs.in" in packets:
+        raise ValueError("packet tests must use the shared transport without the host")
     bindings = re.findall(r'(\w+)\s*=\s*Bind<\w+>\("(\w+)"\)', sources["EngineBinding.cs.in"])
     rust = (ENGINE / "src" / "exports.rs").read_text(encoding="utf-8")
     exports = set(re.findall(r'pub (?:unsafe )?extern "C" fn (\w+)\(', rust))
-    if not bindings or any(field != symbol or symbol not in exports for field, symbol in bindings):
+    if (len(bindings) != 11 or {symbol for _, symbol in bindings} != exports
+            or any(field != symbol for field, symbol in bindings)):
         raise ValueError("engine entry point mismatch; compare EngineBinding.cs.in and exports.rs")
     print(f"Source checks only: {len(refs)} host types, {len(bindings)} engine symbol names.")
 

@@ -108,10 +108,11 @@ def validate(data, lock):
 class FrozenDriver(Driver):
     """Recompute each input only after checking all replies to the preceding input."""
 
-    def __init__(self, exchange, oracle):
+    def __init__(self, exchange, oracle, observer=None):
         super().__init__(exchange, {})
         self.oracle = oracle
         self.batches = iter(oracle["batches"])
+        self.observer = observer
 
     def batch(self, calls):
         entry = next(self.batches, None)
@@ -142,6 +143,8 @@ class FrozenDriver(Driver):
                 self.fights += 1
             if call.op in ("lobby_step", "lobby_custom", "lobby_grant") and reply[1].startswith(b"M|"):
                 self.turn = int(reply[1].split(b"|", 2)[1])
+        if self.observer is not None and self.case in ("policy", "explicit"):
+            self.observer(self.seed, calls, entry[1])
         return answers[0]
 
     def finish(self):
@@ -168,6 +171,8 @@ def main():
     check = commands.add_parser("check")
     check.add_argument("oracle", type=Path)
     check.add_argument("candidate", type=Path)
+    check.add_argument("--managed", action="store_true",
+                       help="Also replay completed games through the C# channel on Windows")
     for command in (capture, check):
         command.add_argument("--timeout", type=float, default=30)
         command.add_argument("--report", type=Path)
@@ -189,10 +194,16 @@ def main():
             report["candidate_sha256"] = sha256(library.read_bytes()).hexdigest()
             if report["candidate_sha256"] == report["reference_sha256"]:
                 raise OracleError("Candidate must differ from the control DLL")
+            channel = None
+            if args.managed:
+                from managed_sessions import Sessions
+                channel = Sessions()
             with engines(None, library, args.timeout) as send:
-                driver = FrozenDriver(send, oracle)
+                driver = FrozenDriver(send, oracle, channel)
                 exercise(driver, 722, 30)
                 driver.finish()
+            if channel is not None:
+                report["managed"] = channel.check(library, report["candidate_sha256"], driver.games)
             report["status"] = "match"
     except Difference:
         if isinstance(driver, FrozenDriver):

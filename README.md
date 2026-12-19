@@ -27,7 +27,7 @@ python -B -X utf8 engine/candidate.py --regression
 
 | Entry point | Coverage | Additional inputs |
 | --- | --- | --- |
-| `--regression` | Clean builds, core, 252 frozen action checks, synthetic scenarios, negative controls, event and log checks, switch faults, Windows ABI binding | Windows C# compiler for the binding test |
+| `--regression` | Clean builds, core, 252 frozen action checks, synthetic scenarios, negative controls, event and log checks, switch faults, Windows binding and two-session channel check | Windows C# compiler for the managed checks |
 | `--replay <catalog>` | Rebuild the candidate separately and compare 36 policy games to saved responses | Windows, prepared rules, local QA catalog, offline dependencies and the saved private oracle |
 | `--from-stage <root> --verify` | All the checks above plus the pinned catalog, migrated callbacks, policy games, real ABI comparisons and recovery | Trusted local Windows workspace, frozen provider, original DLL and offline dependencies |
 | [Native checks](native/README.md) | Client task logs and direct visual observation | A local test session |
@@ -157,7 +157,7 @@ The [v1 parser](engine/core/src/rule.rs) compiles a row into two typed actions, 
 | `target 4 0` | Apply a targeted spell buff through the provider |
 | `gem 1 2/4` | Increase the player's gem bonus |
 
-Only `give` and `summon` require an item key. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) tests a single row change against the same opponent and checks rejection of malformed tables. Only the integration test and command line example embed the [synthetic offers](engine/core/tests/offers.rules).
+Only `give` and `summon` require an item key. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) tests a single row change against the same opponent and checks rejection of malformed tables. The integration test, command line example and opt-in session probe share the [synthetic offers](engine/core/tests/offers.rules).
 
 For the compatibility build, the [importer](engine/rule_import.py) derives the rows from the frozen sources when preparing the private copy. It recognizes 126 single-expression callbacks in 34 modules. The historical table stays pinned. Changes to its recipe set require a new reviewed provider digest. Dynamic formulas, multi-step logic and macro parameters stay with their scripts. Three spell previews read the same base values as the corresponding effects.
 
@@ -205,6 +205,22 @@ python -B -X utf8 engine/tests/test_isolated_core.py --out private/detached-core
 The check builds an allowlisted source tree outside the repository using an empty Cargo home. It requires a single crate with no dependencies and runs the [example](engine/core/README.md) alone in a separate directory. Both choice orders, settlement, record publication and invalid input rejection are checked. The export keeps license and provenance files. No host, launcher, native plugins, legacy provider, catalog or personal files are copied.
 
 The numeric example is an engine diagnostic. The default ABI still returns `-2` on a start request without a provider. The old native session remains available separately for local comparison.
+
+## M13 managed host and engine boundary
+
+The [session probe](engine/session-probe/src/lib.rs) is a separate workspace with one local dependency, `tavern-core`. It compiles the same 11 v1 exports as the default DLL. A numeric test provider exercises the production session driver through those entry points. Its row format is specific to the test. The default DLL still signals provider absence. Never substitute the probe for the installed engine.
+
+With Windows x64, Python 3.11, Rust 1.92 and the .NET Framework C# compiler, run the following from the repository root. Choose an unused output folder.
+
+```powershell
+python -B -X utf8 engine/tests/test_session_probe.py --out private/session-probe
+.\private\session-probe\SessionProbe.exe --verify
+.\private\session-probe\SessionProbe.exe
+```
+
+The last command opens an interactive diagnostic. Press Enter, choose slot 0 or 2 and return to the menu. Slot 1 checks rejection at insufficient credits. Q exits. The check uses only a sibling executable and DLL, preserves the hash check and exercises two games in each order. On other platforms the script runs the Rust checks only.
+
+Full Windows `--verify` separately checks the [shared managed channel](native/SessionChannel.cs.in) against the private candidate for the six policy games and 30 explicit-action games in the frozen corpus. It sends numeric commands and pinned response hashes to a fresh managed process after the ABI comparison passes. Each request checks state or targets, history, end steps and replay. Boundary and custom-setting cases remain in the broader ABI pass. The managed check needs the private candidate and verified catalog. It uses no installed launcher, native UI, reference DLL or game process. This pass checks data transport, not visible presentation.
 
 ## Migration order
 

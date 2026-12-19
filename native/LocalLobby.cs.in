@@ -24,9 +24,8 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     static BoxMenuButton bound;
     static bool clicked,hover,down;
     static FieldInfo localDisplayReady;
-    static PropertyInfo active;
     static bool Offline(){
-        return enabledHere && (bool)active.GetValue(null,null);
+        return enabledHere && LegacyHost.Active;
     }
     static MethodInfo Need(Type type,string name){
         var m=AccessTools.DeclaredMethod(type,name);
@@ -49,10 +48,9 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
         host=this;
         var h=new Harmony(Id);
         try{
-            Type home=AccessTools.TypeByName("NativeHomeUI");
-            active=AccessTools.Property(AccessTools.TypeByName("NativeUIProbe"),"Active");
+            LegacyHost.BindHome();
             localDisplayReady=AccessTools.DeclaredField(typeof(BasicScene),"m_gameSaveDataReceived");
-            if(home==null || active==null || localDisplayReady==null || localDisplayReady.FieldType!=typeof(bool))
+            if(localDisplayReady==null || localDisplayReady.FieldType!=typeof(bool))
                 throw new MissingMemberException("Offline lobby bindings");
             // Use the client's common display loader, with no rating or account save requests.
             h.CreateReversePatcher(Need(typeof(BasicScene),"NotifySceneLoadedWhenReady"),
@@ -70,13 +68,11 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
                 "ShowSeasonPassShopFromLockedHeroFTUEIfNeeded"})
                 Hook(h,typeof(BaconDisplay),name,"NoRemoteAction");
             Hook(h,typeof(Box),"OnBattleGroundsButtonPressed","Press");
-            Hook(h,home,"ShowModeTooltip","Tooltip");
-            Hook(h,home,"HideModeTooltip","LeftButton");
+            LegacyHost.BindHover(h);
             Hook(h,typeof(CollectionManager),"HasAnyNewBattlegroundsSkins","NoBadges");
             Hook(h,typeof(BaconDisplay),"OnDuosToggleModeButtonReady","NoRemoteAction");
             Hook(h,typeof(BaconDisplay),"HidePopups","HideHints");
-            Hook(h,home,"LabelFanModes","LeaveNativeLabel");
-            Hook(h,home,"DisableMode","EnableButton");
+            LegacyHost.BindButtons(h);
             InstallTable(h);
             InstallDiagnostics(h);
             enabledHere=true;

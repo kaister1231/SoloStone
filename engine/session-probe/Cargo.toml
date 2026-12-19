@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "tavern-session-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+license = "AGPL-3.0-or-later"
+build = "../build.rs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tavern-core = { path = "../core" }
+
+[profile.release]
+strip = "symbols"
+debug = false

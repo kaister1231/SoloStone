@@ -1,0 +1,59 @@
+// Same-thread v1 buffer handling shared by the lobby and the detached test host.
+// The caller owns command selection and interpretation of the returned rows.
+internal static class SessionChannel {
+    static string Decode(IntPtr buffer,int size,bool ansi){
+        if(ansi)return Marshal.PtrToStringAnsi(buffer,size);
+        byte[] bytes=new byte[size];
+        Marshal.Copy(buffer,bytes,0,size);
+        return System.Text.Encoding.UTF8.GetString(bytes);
+    }
+
+    internal static string Step(ulong seed,int move,uint rules,int grant,
+                               out long entered,out long returned,out int size){
+        const int cap=65536;
+        IntPtr output=Marshal.AllocHGlobal(cap);
+        try{
+            entered=System.Diagnostics.Stopwatch.GetTimestamp();
+            size=grant>0 ? EngineBinding.Api.lobby_grant((uint)grant,output,(UIntPtr)cap)
+                : move==-4 && rules!=0 ? EngineBinding.Api.lobby_custom(seed,rules,output,(UIntPtr)cap)
+                : EngineBinding.Api.lobby_step(seed,move,output,(UIntPtr)cap);
+            returned=System.Diagnostics.Stopwatch.GetTimestamp();
+            if(size<1 || size>cap)return null;
+            return Decode(output,size,false);
+        }finally{Marshal.FreeHGlobal(output);}
+    }
+
+    internal static string Pool(){
+        const int cap=65536;
+        IntPtr data=Marshal.AllocHGlobal(cap);
+        try{
+            int n=EngineBinding.Api.lobby_pool(data,(UIntPtr)cap);
+            if(n<=0 || n>cap)throw new InvalidDataException("Missing local card pool");
+            return Decode(data,n,false);
+        }finally{Marshal.FreeHGlobal(data);}
+    }
+
+    internal static string Targets(int move){
+        const int cap=2048;
+        IntPtr buffer=Marshal.AllocHGlobal(cap);
+        try{
+            int n=EngineBinding.Api.lobby_targets(move,buffer,(UIntPtr)cap);
+            if(n<0 || n>cap)throw new InvalidDataException("Target preview failed");
+            return n==0 ? String.Empty : Decode(buffer,n,true);
+        }finally{Marshal.FreeHGlobal(buffer);}
+    }
+
+    // These are the only APIs where an undersized buffer reports the required length.
+    internal static string ReadRecord(EngineBinding.Record record,bool ansi){
+        int size=record(IntPtr.Zero,UIntPtr.Zero);
+        if(size<=0 || size>16*1024*1024)return null;
+        IntPtr buffer=Marshal.AllocHGlobal(size);
+        try{
+            if(record(buffer,(UIntPtr)size)!=size)return null;
+            return Decode(buffer,size,ansi);
+        }finally{Marshal.FreeHGlobal(buffer);}
+    }
+    internal static string EndSteps(){return ReadRecord(EngineBinding.Api.lobby_end_steps,false);}
+    internal static string Replay(){return ReadRecord(EngineBinding.Api.lobby_replay,true);}
+    internal static string History(){return ReadRecord(EngineBinding.Api.lobby_history,false);}
+}

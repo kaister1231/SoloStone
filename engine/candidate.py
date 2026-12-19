@@ -79,6 +79,7 @@ def regress(standard):
     native = HERE.parent / "native"
     scripts = [
         tests / "test_isolated_core.py",
+        tests / "test_session_probe.py",
         tests / "test_driver_faults.py",
         tests / "test_trace_buffs.py",
         tests / "test_effect_stream.py",
@@ -117,7 +118,9 @@ def compare_frozen(candidate, env, reference=None):
         if reference is None:
             raise SystemExit("Missing private oracle. Run --from-stage <root> --verify once.")
         call("capture", reference, ORACLE)
-    call("check", ORACLE, candidate)
+    # Full verification includes the Windows C# host contract. The standalone
+    # replay mode keeps its previous Rust-only toolchain requirements.
+    call("check", ORACLE, candidate, *(["--managed"] if reference is not None else []))
 
 
 def replay(catalog):

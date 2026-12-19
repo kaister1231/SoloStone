@@ -5,14 +5,7 @@ public sealed partial class LocalLobby {
     uint matchRules;
     int MaxTier {get{return (matchRules & Seven)!=0 ? 7 : 6;}}
     string[] PoolRows(){
-        const int capacity=65536;
-        IntPtr data=Marshal.AllocHGlobal(capacity);
-        try{
-            int n=EngineBinding.Api.lobby_pool(data,(UIntPtr)capacity);
-            if(n<=0 || n>capacity)throw new InvalidDataException("Missing local card pool");
-            var raw=new byte[n];Marshal.Copy(data,raw,0,n);
-            return System.Text.Encoding.UTF8.GetString(raw).Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
-        }finally{Marshal.FreeHGlobal(data);}
+        return SessionChannel.Pool().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
     }
 
 
@@ -101,20 +94,11 @@ public sealed partial class LocalLobby {
     bool Pending {get{return Rows("T").Count!=0;}}
     bool ReadStep(int move,int grant=0){
         long started=Stamp();
-        const int cap=65536;
-        IntPtr output=Marshal.AllocHGlobal(cap);
-        string text;
-        long entered=Stamp(),returned;
+        long entered,returned;
         int size;
-        try{
-            int n=grant>0?EngineBinding.Api.lobby_grant((uint)grant,output,(UIntPtr)cap):
-                move==-4 && matchRules!=0?EngineBinding.Api.lobby_custom(seed,matchRules,output,(UIntPtr)cap):EngineBinding.Api.lobby_step(seed,move,output,(UIntPtr)cap);
-            returned=Stamp();size=n;
-            if(grant>0 && n==-1)return false;
-            if(n<1 || n>cap)throw new InvalidOperationException("Engine rejected step "+move);
-            byte[] bytes=new byte[n];Marshal.Copy(output,bytes,0,n);
-            text=System.Text.Encoding.UTF8.GetString(bytes);
-        }finally{Marshal.FreeHGlobal(output);}
+        string text=SessionChannel.Step(seed,move,matchRules,grant,out entered,out returned,out size);
+        if(grant>0 && size==-1)return false;
+        if(text==null)throw new InvalidOperationException("Engine rejected step "+move);
         groups.Clear();actions.Clear();
         foreach(var line in text.Split('\n')){
             if(line.Length==0)continue;
@@ -1131,20 +1115,13 @@ public sealed partial class LocalLobby {
     }
     Dictionary<int,int> Targets(int move){
         var result=new Dictionary<int,int>();
-        const int cap=2048;
-        IntPtr buffer=Marshal.AllocHGlobal(cap);
-        try{
-            int n=EngineBinding.Api.lobby_targets(move,buffer,(UIntPtr)cap);
-            if(n<0 || n>cap)throw new InvalidDataException("Target preview failed");
-            if(n==0)return result;
-            foreach(var line in Marshal.PtrToStringAnsi(buffer,n).Split('\n')){
-                if(line.Length==0)continue;
-                var parts=line.Split('|');
-                var target=cards.Single(a=>a.zone==parts[0] && a.row[1]==parts[1]);
-                result.Add(target.id,int.Parse(parts[2]));
-            }
-            return result;
-        }finally{Marshal.FreeHGlobal(buffer);}
+        foreach(var line in SessionChannel.Targets(move).Split('\n')){
+            if(line.Length==0)continue;
+            var parts=line.Split('|');
+            var target=cards.Single(a=>a.zone==parts[0] && a.row[1]==parts[1]);
+            result.Add(target.id,int.Parse(parts[2]));
+        }
+        return result;
     }
     void Offer(PegasusGame.AllOptions menu,string key,int entity,Piece item=null){
         int action=ActionId(key,key=="power" && entity==PowerId(1)?"1":item==null?"0":item.row[1]);
