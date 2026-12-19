@@ -71,7 +71,8 @@ public sealed partial class LocalLobby {
     }
     sealed class FightFrame {
         public readonly Dictionary<string,Fighter> units=new Dictionary<string,Fighter>();
-        public string[] rally;
+        public string[] rally,awakening;
+        public string deityEntry;
         public readonly List<string[]> sigil=new List<string[]>();
         public readonly List<string[]> gains=new List<string[]>();
         public readonly List<string[]> strikes=new List<string[]>();
@@ -120,6 +121,9 @@ public sealed partial class LocalLobby {
             if(lobby_replay(buffer,(UIntPtr)size)!=size)return false;
             result=Marshal.PtrToStringAnsi(buffer,size);
         }finally{Marshal.FreeHGlobal(buffer);}
+        return FightHistory(packet,prior,turn,startHp,startArmor,result);
+    }
+    bool FightHistory(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor,string result){
         var frames=new List<FightFrame>();
         var meta=result.Split('\n');
         var header=meta[0].Split('|');
@@ -129,6 +133,8 @@ public sealed partial class LocalLobby {
             if(line.Length==0)continue;
             var r=line.Split('|');
             if(r[0]=="F"){frame=new FightFrame();frames.Add(frame);continue;}
+            if(r[0]=="DEITY_IN"){frame.deityEntry=r[1];continue;}
+            if(r[0]=="AWAKEN"){frame.awakening=r;continue;}
             if(r[0]=="RALLY"){frame.rally=r;continue;}
             if(r[0]=="SIGIL"){frame.sigil.Add(r);continue;}
             if(r[0]=="GAIN"){frame.gains.Add(r);continue;}
@@ -219,7 +225,20 @@ public sealed partial class LocalLobby {
                     (now.TryGetValue(victim.key,out remaining)?remaining.piece.Health:0));
             }
             if(step.rally==null && announced!=0){AttackEnd(h,announced,announcedTarget);announced=0;}
-            if(attacker==0 && source==0)BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
+            if(step.awakening!=null){
+                // The observed callback follows the actual summon, including
+                // summons deferred until space opened. Never attribute growth
+                // on other fighters to the attack or guess targets by delta.
+                var wake=step.awakening;
+                if(attacker!=0 || source!=0 || !old.TryGetValue(wake[1],out host))
+                    throw new InvalidDataException("Missing awakening source");
+                var targets=wake.Skip(2).Select(key=>old[key]).ToList();
+                if(targets.Any(t=>t.side!=host.side || t.Id==host.Id))
+                    throw new InvalidDataException("Invalid awakening target");
+                BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,host.Id,0);
+                if(targets.Count>0)Pulse(h,arcaneImpact,host.Id,targets.Select(t=>t.Id).ToArray());
+                Trace("Awaken source="+host.Id+" targets="+String.Join(",",targets.Select(t=>t.Id)));
+            }else if(attacker==0 && source==0)BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
             foreach(var u in old.Values.OrderBy(u=>u.Id==defender?0:u.Id==attacker?1:2)){
                 int cause=source!=0?source:u.Id==attacker?defender:attacker;
                 if(dead.Contains(u)){
@@ -254,7 +273,13 @@ public sealed partial class LocalLobby {
                     Delta(h,u.Id,GAME_TAG.ZONE_POSITION,old[u.key].slot,u.slot);
                 CombatGains(h,packet,step,old,false);
                 CombatSigil(h,step,old);
-                foreach(var u in added){
+                foreach(var u in added.OrderBy(x=>x.key==step.deityEntry)){
+                    // A deity is summoned by its own rule after rebirths and
+                    // deathrattles, never by the last observed dead minion.
+                    if(u.key==step.deityEntry){
+                        SpawnFighter(h,u);summoned++;
+                        continue;
+                    }
                     // A reborn unit is a new entity. Keep the old body in
                     // the graveyard and attribute the summon to that body.
                     var parent=dead.FirstOrDefault(d=>d.side==u.side && d.def==u.def &&

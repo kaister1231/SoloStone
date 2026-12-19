@@ -106,7 +106,11 @@ edit('engine.rs', 'pub struct CombatFrame {', '    pub attacks: Vec<(EntityId, E
     #[serde(skip)]
     pub observed_gains: Vec<(EntityId, EntityId, bool)>,
     #[serde(skip)]
-    pub observed_sigil: Vec<(EntityId,i32,i32)>,""")
+    pub observed_sigil: Vec<(EntityId,i32,i32)>,
+    #[serde(skip)]
+    pub deity_entry: Option<EntityId>,
+    #[serde(skip)]
+    pub awakening: Option<(EntityId, Vec<EntityId>)>,""")
 edit('engine.rs', '    pub frame_attacks:', '    pub frame_attacks: Vec<(EntityId, EntityId)>,', """
     pub(crate) observed_origin: Option<(EntityId, bool)>,
     observed_gains: Vec<(EntityId, EntityId, bool)>,
@@ -128,7 +132,7 @@ edit('engine.rs','fn add_to_hand_impl(', '        self.emit(Event::CardAdded { s
         }
 """,False)
 edit('engine.rs', 'pub fn frame(&mut self)', '        self.frames.push(CombatFrame {',
-     '\n            observed_rally: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
+     '\n            observed_rally: None, deity_entry: None, awakening: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
 edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
             if ctx.g.cfg.record_log {
                 let hits = std::mem::take(&mut ctx.frame_attacks);
@@ -138,6 +142,32 @@ edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
                     frame.observed_rally = Some((attacker, defender));
                 }
             }""")
+
+# Observe the common callback for both immediate and waiting summons.
+# Snapshot after deathrattles, rebirths and the summon, before any keyword
+# or split. Keep the original early returns inside the wrapped rule.
+edit("content/mod.rs", "pub fn deity_awakened(", "pub fn deity_awakened(c: &mut Ctx, me: Me) {", """
+    let record = c.combat && c.g.cfg.record_log;
+    let mut targets = Vec::new();
+    if record {
+        c.frame();
+        c.frames.last_mut().unwrap().deity_entry = Some(me.eid);
+    }
+    resolve_awakened(c, me, record.then_some(&mut targets));
+    if record {
+        c.frame();
+        c.frames.last_mut().unwrap().awakening = Some((me.eid, targets));
+    }
+}
+
+fn resolve_awakened(c: &mut Ctx, me: Me, mut targets: Option<&mut Vec<EntityId>>) {""")
+edit("content/mod.rs", "fn resolve_awakened(", "        c.buff(e, ga, gh);", """
+        let stats = |c: &Ctx| c.minion(e).map(|m| (m.atk, m.max_hp));
+        let before = targets.as_ref().and_then(|_| stats(c));\n""", False)
+edit("content/mod.rs", "fn resolve_awakened(", "        c.buff(e, ga, gh);", """
+        if let Some(ids) = &mut targets && before != stats(c) {
+            ids.push(e);
+        }""")
 
 # Observe actual deity gains at the same boundary as the rule, including
 # repeated callbacks. Carry the host instance through attached scripts.

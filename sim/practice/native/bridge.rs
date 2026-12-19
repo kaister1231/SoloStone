@@ -566,6 +566,12 @@ fn combat_view(g:&Game)->Option<String>{
     let mut s=format!("R|{}|{hero}|{tier}|{health}|{result}|{}\n",r.turn,r.damage);
     for frame in &r.frames{
         s.push_str("F\n");
+        if let Some(id)=frame.deity_entry{writeln!(s,"DEITY_IN|{id}").ok()?;}
+        if let Some((id,targets))=&frame.awakening{
+            write!(s,"AWAKEN|{id}").ok()?;
+            for target in targets{write!(s,"|{target}").ok()?;}
+            s.push('\n');
+        }
         if let Some((a,b))=frame.observed_rally{writeln!(s,"RALLY|{a}|{b}").ok()?;}
         for &(source,atk,hp) in &frame.observed_sigil{
             writeln!(s,"SIGIL|{source}|{atk}|{hp}").ok()?;
@@ -765,6 +771,44 @@ fn preview_catalog() {
                 println!("PREVIEW|{}|{}|{}",d.id,pass,
                     values.iter().map(i32::to_string).collect::<Vec<_>>().join(","));
             }
+        });
+    }
+}
+
+#[test]
+fn native_awakening_frames(){
+    use taverngym::{content::deity_awakened,script::Me,types::Kw};
+    for (name,count,golden,experiment) in [
+        ("BGFYM_000",0,false,false),("BGFYM_000",2,false,false),
+        ("BGFYM_000",3,true,true),("BGFYM_011",2,false,true)
+    ]{
+        let mut game=Game::new(722,RulesConfig::from_json(include_str!("preset.json")).unwrap());
+        game.cfg.record_log=true;
+        if experiment{game.players[0].trinkets.push(db().id("BG36_MagicItem_416"));}
+        game.with_recruit(0,|c|{
+            c.combat=true;
+            let base=db().id(name);
+            let card=if golden{db().golden_of(base)}else{base};
+            let mut deity=c.new_minion(0,card);
+            deity.set_stats(7,4);
+            let eid=deity.eid;
+            for _ in 0..count{
+                let ally=c.new_minion(0,db().id("BG36_098"));
+                c.boards[0].push(ally);
+            }
+            c.boards[0].push(deity);
+            deity_awakened(c,Me{side:0,eid,card,golden,opt:0,pos:count,data:0});
+            let [entry,wake]=c.frames.as_slice() else{panic!("Expected two observations")};
+            assert_eq!(entry.deity_entry,Some(eid));
+            let recipients=if name=="BGFYM_000"{count}else{0};
+            let ids=entry.boards[0][..recipients].iter().map(|m|m.eid).collect();
+            assert_eq!(wake.awakening,Some((eid,ids)));
+            assert!(!entry.boards[0][count].has(Kw::REBORN));
+            assert_eq!(wake.boards[0][count].has(Kw::REBORN),experiment);
+            let gain=entry.boards[0].iter().zip(&wake.boards[0]).fold((0,0),|(a,h),(x,y)|
+                (a+y.atk-x.atk,h+y.max_hp-x.max_hp));
+            let mult=if recipients==0{0}else if golden{2}else{1};
+            assert_eq!(gain,(7*mult,4*mult));
         });
     }
 }

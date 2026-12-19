@@ -1,4 +1,4 @@
-# SoloStone 本地战棋开发版 0.6.20
+# SoloStone 本地战棋开发版 0.6.21
 
 实测范围见 [CHECKPOINT.md](CHECKPOINT.md)。[经典案例](CASES.md) 和 [待核实事项](OPEN_QUESTIONS.md) 记录已复现问题与待验证的原版规则。限定已有 SoloStone 的本地副本，源码包不含客户端依赖和账户信息。
 

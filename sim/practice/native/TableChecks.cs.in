@@ -450,6 +450,48 @@ public sealed partial class LocalLobby {
         Require(log.Count>6 && log.Count<=24 && d.Dropped>0 &&
             log.All(line=>line.Length<900 && !line.Contains("secret") && !line.Contains("private")),"Safe Unity log");
     }
+    static void CheckAwakening(bool split,bool experiment){
+        var t=Begin(0,3169066071);
+        var packet=new PegasusGame.PowerHistory();
+        string deity=experiment?"BGFYM_011":"BGFYM_000";
+        string allies=split?"U|2|1|1|BGFYM_002t|1|1|2|2|K|X|0|TAUNT|2\n"+
+            "U|3|1|2|BG36_116|2|4|2|2|K|X|1|DEATHRATTLE|3\n":"";
+        string body="U|4|1|"+(split?3:1)+"|"+deity+"|1|7|4|4|K|X|2||4\n";
+        // Simultaneous casualties, a deathrattle, a deity and (optionally)
+        // Reborn granted by Evil Experiment in the awakening callback.
+        string replay="R|1|TB_BaconShop_HERO_18|1|30|0|0\nF\n"+allies+
+            "U|1|1|"+(split?3:1)+"|BG36_113|3|3|1|1|K|X|2|DEATHRATTLE|1\n"+
+            "U|5|2|1|BG36_311|3|3|2|2|K|X|0||5\n"+
+            "F\nDEITY_IN|4\nSIGIL|1|7|4\nA|1|5\n"+allies+body+
+            "F\nAWAKEN|4"+(split?"|2|3":"")+"\n"+
+            allies.Replace("|1|1|2|2|K","|1|5|4|4|K").Replace("|2|4|2|2|K","|2|7|4|4|K")+
+            (experiment?body.Replace("||4","|REBORN|4"):body);
+        if(experiment)replay+="F\n"+body.Replace("U|4|","U|6|").Replace("||4","||6").Replace("|7|4|4|","|7|1|4|");
+        Require(t.FightHistory(packet,new List<Piece>(),1,t.M(4),t.M(5),replay),"Awakening frame");
+        t.Send(19,packet);
+        var log=t.latest;
+        int spawn=log.FindIndex(e=>e.HasFullEntity && e.FullEntity.Name==deity);
+        int id=log[spawn].FullEntity.Entity;
+        int trigger=log.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==id && e.PowerStart.Type==PegasusGame.HistoryBlock.Type.TRIGGER);
+        int gain=log.FindIndex(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact);
+        Require(gain>0 && gain<spawn && spawn<trigger && !log[spawn].FullEntity.Tags.Any(z=>z.Name==(int)GAME_TAG.CREATOR) &&
+            log.Take(gain).Count(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ZONE && e.TagChange.Value==(int)TAG_ZONE.GRAVEYARD)==2,
+            "Both deaths before sigil before independent deity");
+        var effects=log.Where(e=>e.HasSubSpellStart && e.SubSpellStart.SourceEntityId==id).ToList();
+        if(split){
+            var fx=effects.Single().SubSpellStart;
+            Require(log[trigger+1].SubSpellStart==fx && fx.TargetEntityIds.Select(x=>t.names[x]).SequenceEqual(new[]{"BGFYM_002t","BG36_116"}),
+                "Actual split targets");
+            var changes=log.Where(e=>e.HasTagChange && fx.TargetEntityIds.Contains(e.TagChange.Entity) &&
+                (e.TagChange.Tag==(int)GAME_TAG.ATK || e.TagChange.Tag==(int)GAME_TAG.HEALTH)).ToList();
+            int end=log.FindIndex(trigger,e=>e.HasPowerEnd);
+            Require(changes.Count==4 && changes.All(e=>log.IndexOf(e)>trigger+1 && log.IndexOf(e)<end) &&
+                changes.Select(e=>e.TagChange.Value).SequenceEqual(new[]{5,4,7,4}),"One split, after entry and effect");
+        }else Require(effects.Count==0,"No phantom split");
+        if(experiment)Require(log[trigger+1].HasTagChange && log[trigger+1].TagChange.Tag==(int)GAME_TAG.REBORN &&
+            log.Count(e=>e.HasPowerStart && e.PowerStart.Source==id && e.PowerStart.TriggerKeyword==(int)GAME_TAG.REBORN)==1 &&
+            log.Count(e=>e.HasFullEntity && e.FullEntity.Name==deity)==2,"Other deity gains Reborn, returns once");
+    }
     static void CheckSigil(){
         var t=new LocalLobby();
         foreach(ulong key in new ulong[]{3169066071,720}){
@@ -577,6 +619,9 @@ public sealed partial class LocalLobby {
         CheckRecurringChoice();
         CheckUnityDiagnostics();
         CheckSigil();
+        CheckAwakening(false,false);
+        CheckAwakening(true,false);
+        CheckAwakening(false,true);
         CheckOpening(61001,0,3,0);
         CheckOpening(61003,0,0,6,4,2);
         CheckOpening(61013,0,3,7);
