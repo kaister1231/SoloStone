@@ -515,7 +515,7 @@ public sealed partial class LocalLobby {
         // Opponent heroes are assigned only once the opening choices finish.
         if(M(1)!=0)Standings(h,true);
         if(finisher>0 && ourHero<HeroFirst)SetTag(h,ourHero,GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher);
-        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();temporary.Clear();
+        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();giftOfferSource=0;temporary.Clear();
         if(ourHero>=HeroFirst)EndDraft(h);
         OpenRecruit(h);
     }
@@ -743,7 +743,7 @@ public sealed partial class LocalLobby {
                 if(dark){
                     // Spell NUM_1 refers to its host. A granted card has a new
                     // entity ID. Combat copies must not retarget the original.
-                    if(creator!=0 && (gift!=0 || host.zone=="H"))
+                    if(creator!=0 && host.zone=="H")
                         SetTag(h,creator,numberTags[0],host.id);
                     RevealGift(h,link.id,def,owner,tags);
                     if(creator!=0)SetTag(h,host.id,GAME_TAG.LAST_AFFECTED_BY,creator);
@@ -1449,13 +1449,44 @@ public sealed partial class LocalLobby {
         temporary.Add(id);
         return id;
     }
+    // Only a complete set of gift-bearing Discover minions uses the native
+    // three-banner spell. Keep the payment/ability source for the actual action.
+    const string GiftDiscover="BG36_MidGameEffect_010";
+    int giftOfferSource;
+    void OpenGiftOffer(PegasusGame.PowerHistory h,PegasusGame.EntityChoices offer,List<string[]> options){
+        // The bridge emits J only for DarkGift attachments on Discover minions.
+        if(Warp || options.Count!=3)return;
+        var bonuses=Rows("J");
+        if(!options.All(r=>!String.IsNullOrEmpty(r[2]) && bonuses.Count(b=>b[1]==r[1] && b[2]!="")==1))return;
+        int[] dbids=options.Select(r=>ChoiceDbid(r[2])).ToArray();
+        if(dbids.Any(n=>n<=0)){Warn("Gift reveal missing minion definition");return;}
+        int creator=offer.Source;
+        giftOfferSource=offer.Source=nextId++;
+        Full(h,giftOfferSource,GiftDiscover,(int)TAG_CARDTYPE.SPELL,1,0,
+            Tag(GAME_TAG.CREATOR,creator),Tag(GAME_TAG.DISCOVER,1),Tag(GAME_TAG.SPAWN_TIME_COUNT,1));
+        Park(h);
+        SetTag(h,giftOfferSource,GAME_TAG.DISPLAYED_CREATOR,creator);
+        for(int i=0;i<dbids.Length;i++)SetTag(h,giftOfferSource,numberTags[i],dbids[i]);
+        SetTag(h,giftOfferSource,GAME_TAG.ZONE,(int)TAG_ZONE.PLAY);
+        BeginBlock(h,PegasusGame.HistoryBlock.Type.POWER,giftOfferSource,0);
+    }
+    void CloseGiftOffer(PegasusGame.PowerHistory h,List<int> selected){
+        if(giftOfferSource==0)return;
+        if(selected.Count==1)SetTag(h,giftOfferSource,GAME_TAG.LINKED_ENTITY,selected[0]);
+        SetTag(h,giftOfferSource,GAME_TAG.ZONE,(int)TAG_ZONE.GRAVEYARD);
+        // The receipt has a new hand identity. Release the preview link before
+        // retiring that host, without replaying the grant or its animation.
+        if(selected.Count==1)SetTag(h,giftOfferSource,GAME_TAG.LINKED_ENTITY,0);
+        giftOfferSource=0;
+    }
     void PrepareChoice(PegasusGame.PowerHistory h){
         choiceSlots.Clear();
         bool target=Rows("T")[0][1]=="指定目标";
         var offer=new PegasusGame.EntityChoices{PlayerId=1,Id=revision,Source=ChoiceOrigin(h),
             ChoiceType=target?3:2,CountMin=1,CountMax=1,HideChosen=false};
-        foreach(var r in Rows("C")){
-            if(ActionId("pick",r[1])<0)continue;
+        var options=Rows("C").Where(r=>ActionId("pick",r[1])>=0).ToList();
+        OpenGiftOffer(h,offer,options);
+        foreach(var r in options){
             if(target){
                 var parts=r[6].Split(' ');
                 string zone=parts[0]=="阵容"?"B":parts[0]=="商店"?"S":"H";
@@ -1513,11 +1544,14 @@ public sealed partial class LocalLobby {
                 h.List.Last().FullEntity.Tags.Single(t=>t.Name==(int)GAME_TAG.ZONE).Value=6;
                 if(!Warp)temporary.Add(id);
                 preview.id=id;
+                // Reveal also needs the host when the persistent attachment has no mapping.
+                if(bonus!=0)SetTag(h,bonus,numberTags[0],id);
                 SyncEffects(h,preview,1,null,bonus);
                 offer.Entities.Add(id);
             }
             choiceSlots.Add(int.Parse(r[1]));
         }
+        if(giftOfferSource!=0)EndBlock(h);
         if(offer.Entities.Count==0)throw new InvalidDataException("No legal choice entities");
         choice=offer;
         Trace("Offer rev="+revision+" source="+offer.Source+" candidates="+String.Join(",",offer.Entities));
@@ -1916,6 +1950,7 @@ public sealed partial class LocalLobby {
                 }
                 Send(13,new PegasusGame.EntitiesChosen{PlayerId=1,ChoiceType=choice.ChoiceType,
                     ChooseEntities=new PegasusGame.ChooseEntities{Id=choice.Id,Entities=ids}});
+                CloseGiftOffer(h,ids);
                 choice=null;
             }
             foreach(int id in temporary)RemoveEffects(h,id);

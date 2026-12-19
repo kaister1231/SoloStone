@@ -33,6 +33,12 @@ public sealed partial class LocalLobby {
     static readonly Dictionary<string,Dictionary<GAME_TAG,int>> facts=new Dictionary<string,Dictionary<GAME_TAG,int>>();
     static readonly Dictionary<string,string> shapes=new Dictionary<string,string>();
     static readonly Dictionary<string,int> builders=new Dictionary<string,int>();
+    // No live GameUtils in the isolated consumer. Use this game's own pool.
+    int ChoiceDbid(string id){
+        var row=PoolRows().Select(s=>s.Split('|')).FirstOrDefault(r=>r[0]=="M" && r[2]==id);
+        if(row==null)throw new InvalidDataException("Missing gift candidate DBID "+id);
+        return int.Parse(row[1]);
+    }
     static int BaseNumber(string id,GAME_TAG tag){int n;return HasDefinition(id) && facts[id].TryGetValue(tag,out n)?n:0;}
     static bool HasDefinition(string id){return facts.ContainsKey(id);}
     static bool HasPrintedTag(string id,GAME_TAG tag){return HasDefinition(id) && facts[id].ContainsKey(tag);}
@@ -132,6 +138,7 @@ public sealed partial class LocalLobby {
             if(id==17 || id==14)Require(receivedRaces,"Race packet before choice/menu");
             if(id==17){
                 var ask=new PegasusGame.EntityChoices();ask.Deserialize(stream);
+                if(!drafting && giftOfferSource!=0)VerifyGiftSource(ask);
                 if(drafting)Require(ask.CountMin==1 && ask.CountMax==1 &&
                     ask.Entities.SequenceEqual(Enumerable.Range(HeroFirst,4)),"Four real heroes, single selection");
                 if(!drafting && choice!=null && choice.ChoiceType==2){
@@ -311,7 +318,7 @@ public sealed partial class LocalLobby {
         Require(trinkets.Count==Rows("TRINKET").Count(r=>r[1]=="0") &&
             trinkets.Values.All(t=>names[t.id]==t.row[3] && Value(t.id,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET &&
                 Value(t.id,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY),"Missing equipped trinket");
-        Require(names.Keys.Count(i=>i>=10 && i<DropBase && !(i==GiftButton && giftVisible && Value(i,GAME_TAG.CARDTYPE)==12) && i!=ourHero && !powers.Values.Any(p=>p.id==i) && !trinkets.Values.Any(t=>t.id==i) && Value(i,GAME_TAG.CARDTYPE)!=6 && (Value(i,GAME_TAG.ZONE)==1 || Value(i,GAME_TAG.ZONE)==3))==cards.Count,"Orphan");
+        Require(names.Keys.Count(i=>i>=10 && i<DropBase && i!=giftOfferSource && !(i==GiftButton && giftVisible && Value(i,GAME_TAG.CARDTYPE)==12) && i!=ourHero && !powers.Values.Any(p=>p.id==i) && !trinkets.Values.Any(t=>t.id==i) && Value(i,GAME_TAG.CARDTYPE)!=6 && (Value(i,GAME_TAG.ZONE)==1 || Value(i,GAME_TAG.ZONE)==3))==cards.Count,"Orphan");
         foreach(var a in cards){
             Require(names[a.id]==a.row[2],"Identity");
             Require(Value(a.id,GAME_TAG.ZONE)==a.Zone && Value(a.id,GAME_TAG.CONTROLLER)==a.Owner,"Owner/zone");
@@ -593,24 +600,60 @@ public sealed partial class LocalLobby {
             Require(rejected && funds.list[0].coins==1 && PlayerBook.Read(file).list[0].coins==1,"Rejected roll refunded");
         }finally{if(File.Exists(file))File.Delete(file);if(File.Exists(file+".bak"))File.Delete(file+".bak");}
     }
-    static void CheckGiftOffer(){
+    void VerifyGiftSource(PegasusGame.EntityChoices ask){
+        int source=ask.Source,creator=Value(source,GAME_TAG.CREATOR);
+        Require(source==giftOfferSource && names[source]==GiftDiscover && ask.Entities.Count==3 &&
+            Value(source,GAME_TAG.DISCOVER)==1 && creator>0 && Value(source,GAME_TAG.DISPLAYED_CREATOR)==creator &&
+            Value(source,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.SPELL,"Gift choice source and creator");
+        int create=latest.FindIndex(e=>e.HasFullEntity && e.FullEntity.Entity==source &&
+            e.FullEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.ZONE && t.Value==(int)TAG_ZONE.SETASIDE));
+        int play=latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==source &&
+            e.TagChange.Tag==(int)GAME_TAG.ZONE && e.TagChange.Value==(int)TAG_ZONE.PLAY);
+        int start=latest.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==source &&
+            e.PowerStart.Type==PegasusGame.HistoryBlock.Type.POWER);
+        Require(Value(source,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
+            create>=0 && play>create && start>play && latest.Count(e=>e.HasPowerStart && e.PowerStart.Source==source)==1,
+            "Single reveal after gift source enters play");
+        int end=latest.FindIndex(start,e=>e.HasPowerEnd);
+        Require(end>start && !latest.GetRange(start,end-start).Any(e=>e.HasSubSpellStart),"Native reveal only");
+        for(int i=0;i<3;i++){
+            int id=ask.Entities[i],bonus=Value(id,GAME_TAG.DARK_GIFT_ENTITY);
+            int dbid=ChoiceDbid(names[id]);
+            Require(Value(source,numberTags[i])==dbid && latest.GetRange(create,play-create).Any(e=>e.HasTagChange &&
+                e.TagChange.Entity==source && e.TagChange.Tag==(int)numberTags[i] && e.TagChange.Value==dbid) && bonus!=0 &&
+                Value(bonus,GAME_TAG.CREATOR)==source && Value(bonus,numberTags[0])==id &&
+                latest.GetRange(start,end-start).Count(e=>e.HasFullEntity &&
+                    (e.FullEntity.Entity==bonus || e.FullEntity.Entity==id))==2,"Gift slot order, owner and preview");
+        }
+    }
+    static void CheckGiftOffer(bool gifts){
         if(facts.Count==0)return;
         var t=Begin(0);
         t.choiceSource=t.ourHero;t.Rows("T").Add(new[]{"T","发现"});t.actions.Clear();
+        var minions=t.PoolRows().Select(s=>s.Split('|')).Where(r=>r[0]=="M").Take(3).ToList();
+        int skill=t.powers.Values.First().id;
+        t.Rows("ORIGIN").Add(new[]{"ORIGIN",t.names[skill],"0"});
         string[] sources={"BG36_MidGameEffect_000t51","BG36_MidGameEffect_000t28t","BG36_MidGameEffect_000t52"};
         string[] defs={"BG36_MidGameEffect_000t51e","BG36_MidGameEffect_000t28te","BG36_MidGameEffect_000t52e"};
         string[] dbids={"132733","133476","132734"};
         for(int i=0;i<sources.Length;i++){
             string slot=i.ToString(),uid=(500+i).ToString();
-            t.Rows("C").Add(new[]{"C",slot,"BG31_177","","2","3 / 1",""});
+            t.Rows("C").Add(new[]{"C",slot,minions[i][2],"",minions[i][3],"3 / 1",""});
             t.Rows("K").Add(new[]{"K","C",slot,"",uid});
+            t.actions.Add("pick:"+slot+":0",30+i);
+            if(!gifts)continue;
             t.Rows("J").Add(new[]{"J",slot,sources[i]});
             string slots=new[]{"2|3|2|3","|1|1|","|||"}[i];
             t.Rows("ATT").Add(new[]{"ATT","C",slot,uid,"0",sources[i],dbids[i],"0","0","0",uid,
                 "0","0","G",defs[i]}.Concat(slots.Split('|')).ToArray());
-            t.actions.Add("pick:"+slot+":0",30+i);
         }
         t.Publish(new PegasusGame.PowerHistory());
+        if(!gifts){
+            Require(t.choice.Source==skill && t.giftOfferSource==0 && !t.names.ContainsValue(GiftDiscover),
+                "Ordinary discover keeps the skill");
+            return;
+        }
+        Require(t.giftOfferSource!=0 && t.Value(t.choice.Source,GAME_TAG.CREATOR)==skill,"Gift skill retained");
         for(int i=0;i<sources.Length;i++){
             int id=t.choice.Entities[i],source=t.Value(id,GAME_TAG.DARK_GIFT_ENTITY);
             int effect=t.attachments[id].Single().id;
@@ -713,7 +756,7 @@ public sealed partial class LocalLobby {
         CheckHandPower();
         CheckDraftFailure();
         CheckLinks();
-        CheckGiftOffer();
+        CheckGiftOffer(false);CheckGiftOffer(true);
         CheckGiftTriple();
         var segment=new FrameSegment();
         segment.Begin("beforeTask",10);segment.Frame(90);segment.Frame(100);
@@ -1290,7 +1333,17 @@ public sealed partial class LocalLobby {
         season.Do("gift");season.BuyGift(offerRev);
         Require(season.M(2)==2 && season.Rows("J").Count==3 && season.choiceSlots.Count==3,"Gift offer and single payment");
         Require(season.choice.Entities.All(id=>season.Value(id,GAME_TAG.DARK_GIFT_ENTITY)>0),"Three gift previews");
-        season.Pick(0);season.Verify();Require(!season.Pending && season.ActionId("gift")<0,"Gift claimed");
+        int reveal=season.choice.Source,offerVersion=season.revision;
+        var pickedGift=new List<int>{season.choice.Entities[0]};
+        season.Choose(offerVersion,new List<int>());season.Choose(offerVersion-1,pickedGift);
+        Require(season.giftOfferSource==reveal && season.Value(reveal,GAME_TAG.CREATOR)==GiftButton &&
+            season.revision==offerVersion && season.Value(reveal,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY,"Cancel and stale gift pick");
+        season.Choose(offerVersion,pickedGift);season.Choose(offerVersion,pickedGift);season.Verify();
+        var receipt=season.latest.Where(e=>e.HasTagChange && e.TagChange.Entity==reveal).Select(e=>e.TagChange).ToList();
+        Require(receipt.Count==3 && receipt[0].Tag==(int)GAME_TAG.LINKED_ENTITY && receipt[0].Value==pickedGift[0] &&
+            receipt[1].Tag==(int)GAME_TAG.ZONE && receipt[1].Value==(int)TAG_ZONE.GRAVEYARD &&
+            receipt[2].Tag==(int)GAME_TAG.LINKED_ENTITY && receipt[2].Value==0 &&
+            season.giftOfferSource==0 && !season.Pending && season.ActionId("gift")<0,"Gift linked and closed once");
         season.Do("end");season.Do("end");season.Do("end");
         Require(season.M(1)==6 && season.Pending && season.choiceSlots.Count==5,"Minor timewarp");
         season.Verify();

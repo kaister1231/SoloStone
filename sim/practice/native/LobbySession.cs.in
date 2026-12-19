@@ -83,6 +83,10 @@ public sealed partial class LocalLobby {
                 h.Patch(Need(typeof(PowerProcessor),name),prefix:new HarmonyMethod(Need(typeof(LocalLobby),"TaskEnter")),
                     finalizer:new HarmonyMethod(Need(typeof(LocalLobby),"TaskLeave")));
         }catch(Exception e){Logger.LogWarning("Task timing unavailable "+e.GetType().Name);}
+        WatchGift(h,typeof(ChoiceCardMgr),"GetCustomChoiceRevealSpell","GiftRevealLookup");
+        WatchGift(h,typeof(ChoiceCardMgr),"RevealChoiceCardsUsingCustomSpell","GiftRevealStarted");
+        WatchGift(h,typeof(ChoiceCardMgr),"OnCustomChoiceRevealSpellFinished","GiftRevealFinished");
+        WatchGift(h,typeof(HutongGames.PlayMaker.Actions.UpdateArtificialEnchantmentBannerAction),"OnEnter","GiftChoiceBanners");
         WatchGift(h,typeof(Entity),"AddAttachment","GiftAttach");
         WatchGift(h,typeof(BigCard),"Show","GiftFocus");
         WatchGift(h,typeof(BigCard),"CanUseBonesForBigCardPlacement","GiftBones");
@@ -125,6 +129,55 @@ public sealed partial class LocalLobby {
         if(giftReads.Count>=96 || !giftReads.Add(line))return;
         string text="Gift readback rev="+revision+" "+line;
         Trace(text);SaveGiftLine(text);
+    }
+    // Observe the existing spell. Asking the card for another spell can start a second load.
+    static bool WatchingGift(){
+        return host!=null && host.sessionOpen && host.giftOfferSource!=0 && host.giftReads.Count<96;
+    }
+    static void GiftRevealLookup(ChoiceCardMgr.ChoiceState __0,object __result){
+        if(!WatchingGift() || __0==null || __0.m_sourceEntityId!=host.giftOfferSource)return;
+        try{
+            var e=GameState.Get().GetEntity(__0.m_sourceEntityId);
+            var card=e==null?null:e.GetCard();
+            var def=card==null?null:card.GetCardDefComponent<CardDef>();
+            string path=def==null?"":def.m_CustomChoiceRevealSpellPath;
+            host.GiftLog("choice source="+__0.m_sourceEntityId+"/"+(e==null?"missing":e.GetCardId())+
+                " path="+(String.IsNullOrEmpty(path)?"missing":path.Split(':')[0])+" spell="+(__result!=null));
+        }catch(Exception ex){host.GiftLog("choice lookup unavailable "+ex.GetType().Name);}
+    }
+    static void GiftRevealStarted(ChoiceCardMgr.ChoiceState __1){
+        if(WatchingGift() && __1!=null && __1.m_sourceEntityId==host.giftOfferSource)
+            host.GiftLog("choice reveal started source="+__1.m_sourceEntityId);
+    }
+    static void GiftRevealFinished(object __1){
+        var state=__1 as ChoiceCardMgr.ChoiceState;
+        if(WatchingGift() && state!=null && state.m_sourceEntityId==host.giftOfferSource)
+            host.GiftLog("choice reveal callback source="+state.m_sourceEntityId+" revealed="+state.m_hasBeenRevealed);
+    }
+    static int GiftTextLength(GameObject banner,string child){
+        var node=banner==null?null:banner.transform.Find(child);
+        var label=node==null?null:node.GetComponent<UberText>();
+        return label==null?-1:(label.Text??"").Length;
+    }
+    static void GiftChoiceBanners(HutongGames.PlayMaker.Actions.UpdateArtificialEnchantmentBannerAction __instance){
+        if(!WatchingGift())return;
+        try{
+            var spell=__instance.GetSpell() as CustomChoiceSpell;
+            var state=spell==null?null:spell.GetChoiceState();
+            var slots=__instance.m_EnchantmentBannerGameObjects;
+            if(state==null || state.m_sourceEntityId!=host.giftOfferSource || slots==null || slots.IsNone){
+                host.GiftLog("choice banners missing state or slots source="+host.giftOfferSource);
+                return;
+            }
+            var banners=slots.Values;
+            for(int i=0;i<state.m_cards.Count;i++){
+                var e=state.m_cards[i].GetEntity();
+                var banner=i<banners.Length?banners[i] as GameObject:null;
+                host.GiftLog("choice banner source="+state.m_sourceEntityId+" slot="+i+" host="+e.GetEntityId()+
+                    " bonus="+e.GetTag(GAME_TAG.DARK_GIFT_ENTITY)+" active="+(banner!=null && banner.activeInHierarchy)+
+                    " header="+GiftTextLength(banner,"HeaderName")+" body="+GiftTextLength(banner,"BodyText"));
+            }
+        }catch(Exception ex){host.GiftLog("choice banners unavailable "+ex.GetType().Name);}
     }
     static void GiftAttach(Entity __instance,Entity __0){
         if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
@@ -294,6 +347,7 @@ public sealed partial class LocalLobby {
             new Type[]{typeof(int),typeof(IProtoBuf),typeof(System.Action)}),
             prefix:new HarmonyMethod(Need(typeof(LocalLobby),"LocalOnly")){priority=Priority.First});
     }
+    static int ChoiceDbid(string id){return GameUtils.TranslateCardIdToDbId(id);}
     static int BaseNumber(string id,GAME_TAG tag){
         var def=DefLoader.Get().GetEntityDef(id);
         return def==null?0:def.GetTag(tag);
@@ -540,6 +594,8 @@ public sealed partial class LocalLobby {
         }
     }
     void Deliver(int id,IProtoBuf packet){
+        if(id==17 && giftOfferSource!=0)
+            GiftLog("choice sent source="+giftOfferSource+"/"+GiftDiscover);
         var dispatcher=(Networking.QueueDispatcher)Network.Get().QueueDispatcher;
         dispatcher.OnGamePacketReceived(new PegasusPacket(id,0,packet),null);
     }
