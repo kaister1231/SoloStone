@@ -55,32 +55,12 @@ impl Rules for Position {
             .unwrap_or(false)
     }
 
-    fn begin_buffs(&mut self) {
-        self.game.observed_buffs.0 = Some(Vec::new());
+    fn begin_effects(&mut self) {
+        self.game.observed_effects.begin();
     }
 
-    fn finish_buffs(&mut self, emit: &mut dyn FnMut(tavern_core::RecruitBuff)) {
-        use tavern_core::{BuffZone, RecruitBuff};
-        use taverngym::observation::Zone;
-
-        if let Some(entries) = self.game.observed_buffs.0.take() {
-            for entry in entries {
-                emit(RecruitBuff {
-                    turn: entry.turn,
-                    seat: entry.seat,
-                    zone: match entry.zone {
-                        Zone::Board => BuffZone::Board,
-                        Zone::Hand => BuffZone::Hand,
-                        Zone::Shop => BuffZone::Shop,
-                    },
-                    source: entry.source,
-                    target: entry.target,
-                    entity: entry.entity,
-                    before: entry.before,
-                    after: entry.after,
-                });
-            }
-        }
+    fn finish_effects(&mut self, emit: &mut dyn FnMut(tavern_core::effect::Effect)) {
+        self.game.observed_effects.drain(emit);
     }
 
     fn play(&mut self, index: usize) -> Option<()> {

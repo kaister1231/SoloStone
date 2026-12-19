@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "effect_tests.rs"]
+mod effects;
+
 #[derive(Default, Debug, PartialEq, Clone)]
 struct Probe {
     choices: Vec<(usize, Option<usize>)>,
@@ -85,10 +88,10 @@ fn real_writes_keep_zone_identity_order_and_cancelling_gains() {
         (hand, BuffZone::Hand),
         (shop, BuffZone::Shop),
     ];
-    p.begin_buffs();
+    p.begin_effects();
     let mut preview = p.clone();
     preview.game.with_recruit(0, |ctx| ctx.buff(board, 10, 10));
-    preview.finish_buffs(&mut |_| panic!("speculative writes escaped"));
+    preview.finish_effects(&mut |_| panic!("speculative writes escaped"));
     p.game.with_recruit(0, |ctx| {
         ctx.src = Some(card);
         ctx.buff(0, 1, 1);
@@ -99,7 +102,11 @@ fn real_writes_keep_zone_identity_order_and_cancelling_gains() {
         }
     });
     let mut rows = vec![];
-    p.finish_buffs(&mut |row| rows.push(row));
+    p.finish_effects(&mut |event| {
+        if let tavern_core::effect::Effect::Buff(row) = event {
+            rows.push(row);
+        }
+    });
     assert_eq!(rows.len(), 6);
     for (pair, (target, zone)) in rows.chunks_exact(2).zip(targets) {
         let [a, h, max] = pair[0].before;
@@ -112,7 +119,7 @@ fn real_writes_keep_zone_identity_order_and_cancelling_gains() {
             assert_eq!(row.source, Some(card.0));
         }
     }
-    p.finish_buffs(&mut |_| panic!("stale entries"));
+    p.finish_effects(&mut |_| panic!("stale entries"));
 }
 
 #[test]

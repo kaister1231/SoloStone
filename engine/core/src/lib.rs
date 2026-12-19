@@ -1,6 +1,7 @@
 //! Provider-independent command and commit protocol shared by both builds.
 mod commit;
 mod driver;
+pub mod effect;
 pub mod lobby;
 pub mod practice;
 pub mod query;

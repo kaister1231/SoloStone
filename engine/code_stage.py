@@ -11,7 +11,7 @@ from legacy import stage
 ROOT = stage.REPO / "private/tavern/candidate"
 CRATE = "crates/taverngym"
 SOURCE = "28767d57ab986f2982c17c936fd882f9bec604acc8bedd2698a7d64a39157eb8"
-PREPARED = "71c65fdfbc31fa9d57116f316df1cfca3f70d0fbee30f2a1bbb8a13930efd1f0"
+PREPARED = "3017d2ce84006ee18b030abeaaf1ea52d836a3de8614d0e108392de5df536726"
 CODE = ROOT / ("rules-" + PREPARED[:12])
 # This is the only replacement at the old parser boundary. Store one parsed
 # database per loaded library, including a failed initialization. No fallback.
@@ -55,26 +55,10 @@ def adapt(files):
     files[key] = before + ADAPTER + impl + after
     files[f"{CRATE}/Cargo.toml"] += (
         b'\ntavern-catalog = { path = "../../../../../../engine/crates/tavern-catalog" }\n'
+        b'tavern-core = { path = "../../../../../../engine/core" }\n'
     )
-    # Patch only exact anchors of the hash-verified private source. The original
-    # fixture remains byte-identical, including its legacy catalog loader.
-    def insert(file, anchor, replacement):
-        key = f"{CRATE}/src/{file}.rs"
-        if files[key].count(anchor) != 1:
-            raise ValueError(f"Unexpected observer boundary in {file}")
-        files[key] = files[key].replace(anchor, replacement)
-
-    insert("engine", b"pub struct Game {",
-           b"pub struct Game {\n    #[serde(skip)]\n    pub observed_buffs: crate::observation::Journal,")
-    insert("flow", b"let mut g = Game {",
-           b"let mut g = Game {\n            observed_buffs: Default::default(),")
-    insert("engine", b"let (got_atk, got_hp);",
-           b"let observed = self.observe_buff(eid);\n        let (got_atk, got_hp);")
-    label = b"// The kept copy saturates on its own:"
-    insert("engine", label,
-           b"if let Some(entry) = observed { self.finish_buff(entry); }\n        " + label)
-    observer = stage.read(Path(__file__).with_name("observation.rs"))
-    files[f"{CRATE}/src/lib.rs"] += b"\npub mod observation {\n" + observer + b"\n}\n"
+    from observer_patch import instrument
+    instrument(files, CRATE)
     return files
 
 

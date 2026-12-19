@@ -57,6 +57,8 @@ def check():
             "failed_second_bot_record_leaves_the_entire_turn_retryable")
         run(replace_once(original, "trace.push(TraceEvent::Buff(row))", "drop(row)"),
             "buff_writes_publish_only_with_their_transaction")
+        run(replace_once(original, "other => trace.push(TraceEvent::Effect(other)),", "_ => (),"),
+            "mixed_effects_preserve_order_even_when_reply_is_unchanged")
         commit = root / "core/src/commit.rs"
         ledger = commit.read_text(encoding="utf-8")
         run(replace_once(ledger, "self.read = Some((revision, trace));", "self.read = None;"),

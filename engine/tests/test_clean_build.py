@@ -17,7 +17,7 @@ from candidate import build_env, check_graph, run_cargo
 # Keep this small. New build inputs should require review and a test change.
 INPUTS = (
     "Cargo.toml", "Cargo.lock", "build.rs", "src/lib.rs", "src/exports.rs",
-    "core/Cargo.toml", "core/src/lib.rs", "core/src/tests.rs", "core/src/commit.rs",
+    "core/Cargo.toml", "core/src/lib.rs", "core/src/tests.rs", "core/src/commit.rs", "core/src/effect.rs",
     "core/src/driver.rs", "core/src/driver_tests.rs",
     "core/src/lobby.rs", "core/src/lobby_tests.rs",
     "core/src/practice.rs", "core/src/query.rs",

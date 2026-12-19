@@ -88,15 +88,26 @@ impl Rules for Counter {
         self.auto |= 1;
         Some(())
     }
-    fn begin_buffs(&mut self) {
+    fn begin_effects(&mut self) {
         assert!(!self.collecting);
         self.collecting = true;
     }
-    fn finish_buffs(&mut self, emit: &mut dyn FnMut(crate::RecruitBuff)) {
+    fn finish_effects(&mut self, emit: &mut dyn FnMut(crate::effect::Effect)) {
         assert!(self.collecting);
         self.collecting = false;
         if let Some(row) = self.pending_buff.take() {
-            emit(row);
+            emit(crate::effect::Effect::Buff(row));
+            if row.target == 36 {
+                emit(crate::effect::Effect::Hero(crate::effect::HeroWrite {
+                    turn: row.turn,
+                    phase: crate::effect::Phase::Recruit,
+                    op: crate::effect::HeroOp::HeroDamage,
+                    seat: row.seat,
+                    source: None,
+                    before: [30, 1],
+                    after: [30, 0],
+                }));
+            }
         }
     }
     fn grant(&mut self, id: u32) -> Option<()> {
@@ -310,6 +321,32 @@ fn invalid_commands_never_reach_the_backend_or_replace_records() {
     assert_eq!(submit(&mut table, Command::Play(4)), None);
     assert_eq!(table.current(), Some(&before));
     assert!(table.last().unwrap().is_empty());
+}
+
+#[test]
+fn mixed_effects_preserve_order_even_when_reply_is_unchanged() {
+    use crate::effect::{Effect, HeroOp, HeroWrite};
+    let mut table = open(Mode::Lobby, 4);
+    table.set_tracing(true);
+    assert_eq!(submit(&mut table, Command::Grant(36)), Some(36));
+    let rows: Vec<_> = table
+        .snapshot()
+        .unwrap()
+        .events
+        .unwrap()
+        .iter()
+        .filter_map(TraceEvent::effect)
+        .collect();
+    assert!(matches!(
+        rows.as_slice(),
+        [
+            Effect::Buff(_),
+            Effect::Hero(HeroWrite {
+                op: HeroOp::HeroDamage,
+                ..
+            })
+        ]
+    ));
 }
 
 #[test]

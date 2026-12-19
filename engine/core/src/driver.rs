@@ -53,8 +53,8 @@ pub trait Rules: Clone {
     fn reroll(&mut self, index: usize) -> Option<()>;
 
     /// Optional instrumentation on the authoritative mutation only.
-    fn begin_buffs(&mut self) {}
-    fn finish_buffs(&mut self, _emit: &mut dyn FnMut(crate::RecruitBuff)) {}
+    fn begin_effects(&mut self) {}
+    fn finish_effects(&mut self, _emit: &mut dyn FnMut(crate::effect::Effect)) {}
 
     fn end_index() -> usize;
     fn prepare(&mut self, mode: Mode, record: bool) -> Self::Capture;
@@ -134,18 +134,21 @@ impl<P: Rules, R> Session<P, R> {
     }
 }
 
-// The final-placement simulation has different stop conditions and runs on
-// a separate copy. Only the live turn uses this bounded scheduler.
 fn mutation<P: Rules, T>(next: &mut P, trace: &mut Trace, apply: impl FnOnce(&mut P) -> T) -> T {
     if !trace.enabled() {
         return apply(next);
     }
-    next.begin_buffs();
+    next.begin_effects();
     let result = apply(next);
-    next.finish_buffs(&mut |row| trace.push(TraceEvent::Buff(row)));
+    next.finish_effects(&mut |event| match event {
+        crate::effect::Effect::Buff(row) => trace.push(TraceEvent::Buff(row)),
+        other => trace.push(TraceEvent::Effect(other)),
+    });
     result
 }
 
+// The final-placement simulation has different stop conditions and runs on
+// a separate copy. Only the live turn uses this bounded scheduler.
 fn advance<P: Rules>(
     next: &mut P,
     observer: &mut impl Observer<P::View, P::Action>,

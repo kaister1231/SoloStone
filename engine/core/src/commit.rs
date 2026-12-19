@@ -55,6 +55,8 @@ pub enum BuffZone {
     Board,
     Hand,
     Shop,
+    /// Persistent copy, distinct from a temporary combat board.
+    Reserve,
 }
 
 /// An effective write, recorded before nested listeners run. The target is
@@ -85,8 +87,20 @@ pub enum TraceEvent {
     Automatic(usize),
     Bot(usize),
     Buff(RecruitBuff),
+    Effect(crate::effect::Effect),
     Settled { advanced: bool },
     ReplayReady,
+}
+
+impl TraceEvent {
+    /// Unified effect view, including the original M4 recruit event variant.
+    pub fn effect(&self) -> Option<crate::effect::Effect> {
+        match *self {
+            Self::Buff(row) => Some(crate::effect::Effect::Buff(row)),
+            Self::Effect(effect) => Some(effect),
+            _ => None,
+        }
+    }
 }
 
 impl From<Command> for TraceEvent {
