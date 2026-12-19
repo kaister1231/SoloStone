@@ -69,6 +69,11 @@ def main():
         stage.check("Upstream code", upstream, UPSTREAM_CODE)
     qa = code_stage.check_code(code_stage.CODE)
     result = inventory(m0, qa, upstream)
+    # Reproduce the slot map from the exact inputs used by the tested provider.
+    rebuilt = code_stage.adapt(m0, audit=result)
+    stage.check("Rule audit", rebuilt, code_stage.PREPARED)
+    print("Declarative callbacks:", json.dumps(
+        {k: v for k, v in result["declarative"].items() if k != "bindings"}))
     print("Historical code, all files pending review:",
           json.dumps({k: result[k] for k in ("files", "changes", "marked_files")}))
     if args.report:

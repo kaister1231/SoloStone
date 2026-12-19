@@ -15,6 +15,24 @@ This repository contains no ladder implementation, game client, card catalog, cl
 | [Native adapter](native/README.md) | Optional C# source, host contract checks and offline log analysis |
 | [Data and release boundary](engine/RELEASE.md) | Provenance, separation of builds, storage and distribution status |
 
+## Regression suites
+
+The [GitHub Actions workflow](.github/workflows/regression.yml) runs the independent suite on a hosted Windows worker for pushes, pull requests and manual dispatch. It checks out source with read-only permission and installs Python 3.11 and Rust 1.92.0 (Windows GNU). The tests run Cargo offline. There are no artifact uploads or self-hosted jobs.
+
+Run the same suite from a fresh checkout with Python and the Rust toolchain on PATH.
+
+```powershell
+python -B -X utf8 engine/candidate.py --regression
+```
+
+| Entry point | Coverage | Additional inputs |
+| --- | --- | --- |
+| `--regression` | Clean builds, core, synthetic rules, negative controls, synthetic event and log checks, switch faults, Windows ABI binding | Windows C# compiler for the binding test |
+| `--from-stage <root> --verify` | All the checks above plus the pinned catalog, migrated callbacks, policy games, real ABI comparisons and recovery | Trusted local Windows workspace, frozen provider, original DLL and offline dependencies |
+| [Native checks](native/README.md) | Client task logs and direct visual observation | A local test session |
+
+Keep private comparisons separate from pull request jobs. A hosted pass covers the independent suite only. To retire a historical comparison, first give the independent provider a reproducible input and an expected observable outcome that do not depend on the old implementation. Keep paired comparisons as local checks until that coverage exists.
+
 ## Verify the independent core
 
 Use Python 3.11 or later and a Rust 1.98 toolchain with Cargo on PATH. Run these commands from the repository root. The clean check uses a small allowlist, a fresh Cargo home and an offline dependency graph.
@@ -22,6 +40,7 @@ Use Python 3.11 or later and a Rust 1.98 toolchain with Cargo on PATH. Run these
 ```powershell
 python -B -X utf8 engine/candidate.py --verify-clean
 python -B -X utf8 engine/tests/test_driver_faults.py
+python -B -X utf8 engine/tests/test_rule_import.py
 python -B -X utf8 engine/tests/test_trace_buffs.py
 python -B -X utf8 engine/tests/test_effect_stream.py
 python -B -X utf8 native/check_boundary.py
@@ -119,6 +138,34 @@ For private comparisons, [the importer](engine/catalog_patch.py) adapts only a p
 The external QA input still contains English text. Changed wording can affect the derived fields if a new source version is admitted. Card-specific scripts, identifier checks and diagnostic formatting remain in the historical provider. A new data provider should supply explicit behavior fields independently of translations. No client discovery or extraction is involved.
 
 The private tests compare all 3,983 rows against the pinned input, including activation, unlock tier and duplicate-name resolution. Hint tests pin candidate counts and ordered ID fingerprints so a change to the sample filter cannot silently remove cases. The independent control and paired ABI runs remain required.
+
+## M10 declarative effects
+
+The [v1 parser](engine/core/src/rule.rs) compiles a row into two typed actions, one for each grade. A single quantity applies to both. A pair such as `2/4` supplies different quantities. The provider binds the trigger, resolves the item and selects targets. It still handles limits, bonuses and observation when applying an action.
+
+| Row | Meaning |
+| --- | --- |
+| `gold 1/2` | Gain one or two now |
+| `next_gold 2` | Gain two next turn |
+| `max_gold 1` | Raise capacity by one |
+| `give 1/2` | Give copies of the bound item |
+| `summon 2/4 normal` | Change the count and keep the summoned units normal |
+| `summon 2 match` | Keep the count and match the source grade |
+| `self 0 1/2` | Increase the source's health |
+| `target 4 0` | Apply a targeted spell buff through the provider |
+| `gem 1 2/4` | Increase the player's gem bonus |
+
+Only `give` and `summon` require an item key. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) reads [synthetic offers](engine/core/tests/offers.rules) at startup. It tests a single row change against the same opponent and checks rejection of malformed tables. This fixture is confined to tests.
+
+For the compatibility build, the [importer](engine/rule_import.py) derives the rows from the frozen sources when preparing the private copy. It recognizes 126 single-expression callbacks in 34 modules. The historical table stays pinned. Changes to its recipe set require a new reviewed provider digest. Dynamic formulas, multi-step logic and macro parameters stay with their scripts. Three spell previews read the same base values as the corresponding effects.
+
+The [callback checks](engine/crates/practice_board/src/rule_checks.rs) compare the previous expression with the replacement in a controlled context for both grades with available space and with a full board and hand. They compare serialized state and the ordered observed writes. The original expressions used by the probes are enabled only in the test build. These probes do not exercise every trigger condition in a game. The full ABI matrix remains a separate check.
+
+Use the private inventory to map a failed slot to its module, hook and action. Slot numbers are local to one provider digest. The report omits item keys, descriptions and source snippets.
+
+```powershell
+python -B -X utf8 engine/rules_audit.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --report
+```
 
 ## Migration order
 

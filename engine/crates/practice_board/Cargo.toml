@@ -16,3 +16,4 @@ tavern-session = { path = "../tavern-session" }
 
 [dev-dependencies]
 serde_json = "1"
+taverngym = { workspace = true, features = ["rule-checks"] }

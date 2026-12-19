@@ -11,7 +11,7 @@ from legacy import stage
 ROOT = stage.REPO / "private/tavern/candidate"
 CRATE = "crates/taverngym"
 SOURCE = "28767d57ab986f2982c17c936fd882f9bec604acc8bedd2698a7d64a39157eb8"
-PREPARED = "a2a10c922710990af866bf2a5ca852d9e05bcd88eaba28984316d71914bf3cf8"
+PREPARED = "9c1321386dd804659eb8a795a39a330ad7d4c4adb31744a5a8caaab58efadd9b"
 CODE = ROOT / ("rules-" + PREPARED[:12])
 # This is the only replacement at the old parser boundary. Store one parsed
 # database per loaded library, including a failed initialization. No fallback.
@@ -45,7 +45,7 @@ def code_inputs(root):
     return files
 
 
-def adapt(files):
+def adapt(files, *, audit=None):
     files = files.copy()
     key = f"{CRATE}/src/cards.rs"
     before, marker, tail = files[key].partition(b"const CARDS_JSON:")
@@ -59,8 +59,12 @@ def adapt(files):
     )
     from catalog_patch import isolate
     from observer_patch import instrument
+    from rule_import import migrate
     instrument(files, CRATE)
     isolate(files, CRATE)
+    coverage = migrate(files, CRATE)
+    if audit is not None:
+        audit["declarative"] = coverage
     return files
 
 

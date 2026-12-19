@@ -70,6 +70,39 @@ def run_cargo(command, env, *, qa=False, workspace=HERE, output=ROOT):
         return path
 
 
+def regress(standard):
+    """All local and hosted checks that work in a fresh checkout without M0."""
+    env = build_env()
+    tests = HERE / "tests"
+    native = HERE.parent / "native"
+    scripts = [
+        tests / "test_driver_faults.py",
+        tests / "test_trace_buffs.py",
+        tests / "test_effect_stream.py",
+        tests / "test_life_audit.py",
+        tests / "test_rules_audit.py",
+        tests / "test_rule_import.py",
+        tests / "test_effects_audit.py",
+        tests / "test_release_audit.py",
+        tests / "test_compare.py",
+        tests / "test_switch.py",
+        native / "test_qa.py",
+        native / "test_effect_review.py",
+        native / "test_local_slot.py",
+        native / "test_play_local.py",
+        native / "test_playable.py",
+        native / "check_boundary.py",
+    ]
+    if sys.platform == "win32":
+        scripts.append(tests / "test_binding.py")
+    for script in scripts:
+        print("Checking", script.name, flush=True)
+        args = [standard] if script.name == "test_binding.py" else []
+        subprocess.run([sys.executable, "-B", "-X", "utf8", script, *args],
+                       cwd=script.parent, check=True, env=env)
+    print(f"Fixture-free regression passed ({len(scripts)} scripts).", flush=True)
+
+
 def verify(source, standard):
     """Keep v1 compatibility and the independent QA assertions as separate gates."""
     import engine_pair
@@ -93,21 +126,12 @@ def verify(source, standard):
 
     compare = HERE / "tests/compare.py"
     check(HERE / "notices.py")
-    check(HERE / "tests/test_driver_faults.py")
-    check(HERE / "tests/test_trace_buffs.py")
-    check(HERE / "tests/test_effect_stream.py")
-    check(HERE / "tests/test_life_audit.py")
     check(HERE / "trace_buffs.py", "--from-stage", source, "--matrix")
     check(HERE / "trace_lifecycle.py", "--from-stage", source, "--matrix")
     check(HERE / "trace_buffs.py", "--from-stage", source, "--verify", "--effects")
     check(HERE / "trace_buffs.py", "--from-stage", source, "--verify")
-    check(HERE / "tests/test_rules_audit.py")
     check(HERE / "rules_audit.py", "--from-stage", source)
-    check(HERE / "tests/test_effects_audit.py")
     check(HERE / "effects_audit.py", "--from-stage", source)
-    check(HERE / "tests/test_release_audit.py")
-    if sys.platform == "win32":
-        check(HERE / "tests/test_binding.py", standard)
     check(HERE / "tests/test_catalog_boundary.py", standard, candidate)
     check(HERE / "tests/test_compare.py", reference)
     check(compare, reference, reference, "--control", "--report", f"control-{run}")
@@ -117,13 +141,6 @@ def verify(source, standard):
     native = HERE.parent / "native"
     check(native / "check.py", candidate)
     check(native / "check_custom.py", candidate)
-    check(native / "test_qa.py")
-    check(native / "test_effect_review.py")
-    check(native / "test_local_slot.py")
-    check(native / "test_play_local.py")
-    check(native / "test_playable.py")
-    check(native / "check_boundary.py")
-    check(HERE / "tests/test_switch.py")
     if sys.platform == "win32":
         from switch import recovery, smoke
         pair = engine_pair.from_reports(source, run, old_hash, new_hash)
@@ -141,12 +158,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="Check inputs only")
     mode.add_argument("--verify-clean", action="store_true", help="Rebuild twice without private inputs")
+    mode.add_argument("--regression", action="store_true", help="Clean build and fixture-free regression suite")
     mode.add_argument("--verify", action="store_true", help="Also build the private fixture variant and run QA")
     args = parser.parse_args()
     if args.verify and not args.from_stage:
         parser.error("--verify needs --from-stage pointing to a built M0 reference")
-    if args.verify_clean and args.from_stage:
-        parser.error("--verify-clean never uses --from-stage")
+    if (args.verify_clean or args.regression) and args.from_stage:
+        parser.error("Clean and fixture-free runs never use --from-stage")
     check_graph(HERE, build_env())
     if args.from_stage:
         import engine_pair
@@ -162,9 +180,11 @@ def main():
     run_cargo("test", build_env(), output=output)
     library = run_cargo("build", build_env(), output=output)
     print("Default build has no game data provider.", flush=True)
-    if args.verify_clean or args.verify:
+    if args.verify_clean or args.regression or args.verify:
         subprocess.run([sys.executable, "-B", "-X", "utf8", HERE / "tests/test_clean_build.py",
                         library], check=True, env=build_env())
+    if args.regression or args.verify:
+        regress(library)
     if args.verify:
         verify(args.from_stage, library)
 

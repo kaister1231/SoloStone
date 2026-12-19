@@ -5,6 +5,7 @@ pub mod effect;
 pub mod lobby;
 pub mod practice;
 pub mod query;
+pub mod rule;
 
 pub use commit::{BuffZone, Publication, RecruitBuff, Revision, Snapshot, TraceEvent};
 use commit::{Head, Trace};

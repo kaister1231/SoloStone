@@ -748,3 +748,6 @@ fn native_hint_rules(){
 #[cfg(test)]
 #[path = "replay_projection_checks.rs"]
 mod replay_projection_checks;
+#[cfg(test)]
+#[path = "rule_checks.rs"]
+mod rule_checks;

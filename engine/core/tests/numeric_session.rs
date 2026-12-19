@@ -4,14 +4,28 @@ use tavern_core::{
     Command::{self, Play},
     Mode, Observer, Rules, Session, Status, Step, TraceEvent, Watch,
     query::{Target, TargetQuery},
+    rule::{Action, Rule},
 };
 
 const END: usize = 0;
 const RECRUIT: usize = 1;
 const FIRST_PICK: usize = 2;
 const IDS: [u32; 3] = [61, 73, 85];
-// The middle offer exceeds the budget. Filtering it must not renumber slot 2.
-const OFFERS: [(u8, u8); 3] = [(1, 3), (5, 12), (2, 9)]; // cost, strength
+// This small provider supports only a self-strength change. Validate the
+// complete table before starting, then freeze its values for the session.
+fn offers(rows: &str) -> Option<[(u8, u8); 3]> {
+    let mut fields = rows.lines();
+    let mut result = [(0, 0); 3];
+    for offer in &mut result {
+        let (cost, row) = fields.next()?.split_once(' ')?;
+        let rule = Rule::<u32>::parse_v1(row, None).ok()?;
+        let Action::BuffSelf { attack, health: 0 } = rule.resolve(false) else {
+            return None;
+        };
+        *offer = (cost.parse().ok()?, attack);
+    }
+    fields.next().is_none().then_some(result)
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
@@ -25,6 +39,7 @@ enum Phase {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Fixture {
     phase: Phase,
+    offers: [(u8, u8); 3],
     credits: u8,
     strengths: [u8; 2],
     places: Option<[u8; 2]>,
@@ -39,6 +54,7 @@ impl Rules for Fixture {
     fn start(seed: u64, _: bool, _: u8) -> Option<Self> {
         Some(Self {
             phase: Phase::Open,
+            offers: offers(&std::fs::read_to_string("tests/offers.rules").ok()?)?,
             credits: 2,
             strengths: [0, u8::try_from(seed).ok()?],
             places: None,
@@ -79,7 +95,7 @@ impl Rules for Fixture {
             Phase::Open => action == RECRUIT,
             Phase::Selecting => action
                 .checked_sub(FIRST_PICK)
-                .and_then(|i| OFFERS.get(i))
+                .and_then(|i| self.offers.get(i))
                 .is_some_and(|&(cost, _)| cost <= self.credits),
             Phase::Recruited | Phase::Opponent => action == END,
             Phase::Finished => false,
@@ -90,7 +106,7 @@ impl Rules for Fixture {
             RECRUIT => Phase::Selecting,
             END => Phase::Opponent,
             pick => {
-                let (cost, strength) = OFFERS[pick - FIRST_PICK];
+                let (cost, strength) = self.offers[pick - FIRST_PICK];
                 self.credits -= cost;
                 self.strengths[0] = strength;
                 Phase::Recruited
@@ -128,7 +144,7 @@ impl TargetQuery for Fixture {
             return None;
         }
         let mut mask = vec![false; FIRST_PICK];
-        mask.extend(OFFERS.map(|(cost, _)| cost <= self.credits));
+        mask.extend(self.offers.map(|(cost, _)| cost <= self.credits));
         Some((&IDS, mask))
     }
     fn choice_index(ordinal: usize) -> usize {
@@ -172,6 +188,27 @@ fn submit(lobby: &mut Lobby, command: Command) -> Option<()> {
     lobby.dispatch(command, Record::default(), |_, record, _| {
         Some(((), record))
     })
+}
+
+#[test]
+fn changing_only_a_row_changes_the_outcome_and_bad_tables_are_rejected() {
+    let text = std::fs::read_to_string("tests/offers.rules").unwrap();
+    let mut initial = Fixture::start(6, true, 0).unwrap();
+    let mut edited = initial.clone();
+    edited.offers = offers(&text.replacen("self 3 0", "self 8 0", 1)).unwrap();
+    for state in [&mut initial, &mut edited] {
+        for action in [RECRUIT, FIRST_PICK, END] {
+            assert!(state.legal(0, action));
+            state.play(action).unwrap();
+        }
+        state.apply_bot(1, END).unwrap();
+    }
+    assert_eq!(initial.places, Some([2, 1]));
+    assert_eq!(edited.places, Some([1, 2]));
+    assert!(offers(&text.replace("self 12 0", "gold 12")).is_none());
+    assert!(offers(&text.replace("self 12 0", "self 500 0")).is_none());
+    assert!(offers(&format!("{}\n1 self 1 0", text.trim_end())).is_none());
+    assert!(offers("1 self 1 0").is_none());
 }
 
 #[test]
