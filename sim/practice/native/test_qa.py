@@ -277,6 +277,7 @@ class LogTests(unittest.TestCase):
     def test_two_games(self):
         good=['Session 1 action=-4 turn=0 choices=4','Mulligan id=1 dealt=4 selectable=2',
               'Mulligan submit 1 n=1','Session 1 action=31 turn=1 choices=0','Native revision=2 options=15 gold=3']
+        self.assertEqual(status(sessions([x.replace('selectable=2','selectable=4') for x in good])[0])[0],0)
         again=good+['Table closed destination=BACON']
         self.assertEqual(status(sessions(again+good)[-1],True)[0],0)
         self.assertEqual(status(sessions(good[:-1])[0])[0],2)

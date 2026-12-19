@@ -35,7 +35,9 @@ assert read(lib.lobby_custom, 722, 0) == baseline
 assert lib.lobby_custom(722, 16, buf, len(buf)) == -1 and step(-2) == baseline
 for flags in range(16):
     r = read(lib.lobby_custom, 722, flags)
-    assert len(group(r, 'C')) == 4 and len(group(r, 'A')) == 2
+    assert len(group(r, 'C')) == 4 and len(group(r, 'A')) == 4
+    assert [x[4] for x in group(r,'Q')] == ['1']*4
+    assert [x[3] for x in group(r,'A') if x[2]=='pick'] == list('0123')
     pool = read(lib.lobby_pool)
     races, = group(r, 'RACES')
     assert races[1] == pool[0][1] and not races[3]

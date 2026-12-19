@@ -5,7 +5,7 @@ include!("policy.inc");
 thread_local! {
     static END_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static LAST_TIMING: std::cell::Cell<[u64;7]> = const { std::cell::Cell::new([0;7]) };
-    static RESERVES: std::cell::Cell<[Option<CardId>;2]> = const {std::cell::Cell::new([None;2])};
+    static RESERVES: std::cell::Cell<[Option<CardId>;4]> = const {std::cell::Cell::new([None;4])};
     static TABLE: RefCell<Option<Game>> = const { RefCell::new(None) };
     static LEDGER: RefCell<String> = const { RefCell::new(String::new()) };
     static LOBBY: RefCell<Option<Game>> = const { RefCell::new(None) };
@@ -409,7 +409,7 @@ fn view(g:&Game)->Option<String> {
             }
             if let Pending::HeroSelect{options}=top{
                 let d=db().get(options[i]);
-                writeln!(s,"Q|{i}|{}|{}|{}|{}",d.armor,d.hero_power.map_or(0,|power|db().get(power).dbf),u8::from(i<2),d.dbf).ok()?;
+                writeln!(s,"Q|{i}|{}|{}|{}|{}",d.armor,d.hero_power.map_or(0,|power|db().get(power).dbf),u8::from(g.legal_mask(0)[Action::Choose(i).encode()]),d.dbf).ok()?;
             }
             writeln!(s,"C|{i}|{v}").ok()?;
         }
@@ -423,8 +423,6 @@ fn view(g:&Game)->Option<String> {
             Buy(i)=>("buy",i,0),Sell(i)=>("sell",i,0),Activate(i)=>("use",i,0),Choose(i)=>("pick",i,0),
             Play{hand,pos}=>("play",hand,pos),Magnetize{hand,board}=>("mag",hand,board),Move{from,to}=>("move",from,to)
         };
-        if g.cfg.hero_choices==4 && matches!(p.pending.last(),Some(Pending::HeroSelect{..})) &&
-            (key!="pick" || x>=2){continue}
         writeln!(s,"A|{n}|{key}|{x}|{y}").ok()?;
     }
     Some(s)
@@ -601,7 +599,7 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
     if out.is_null() || cap==0 {return -1}
     std::panic::catch_unwind(|| slot.with(|cell|{
         let mut table=cell.borrow_mut();
-        // -4 is a normal offline table. Four candidates, first two draftable.
+        // -4 is a normal offline table. Four candidates, all draftable.
         // -1 preserves the original two-card deterministic regression fixtures.
         let four=native && action == -4;
         let mut ledger=String::new();
@@ -620,12 +618,22 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
                 game.players[0].practice_flags=flags;
             }
             if four{
-                for (seat,player) in game.players.iter_mut().enumerate(){
+                // Keep the six-card deal and RNG stream. The first two reserves
+                // are unchanged, the others come from unused tails in seat order.
+                let mut shown=Vec::new();
+                let mut tails=Vec::new();
+                for player in &mut game.players{
                     let Some(Pending::HeroSelect{options})=player.pending.last_mut() else{return None};
                     if options.len()!=6{return None}
-                    if seat==0{reserves=[Some(options[4]),Some(options[5])];}
-                    options.truncate(4);
+                    tails.extend(options.drain(4..));
+                    shown.extend_from_slice(options);
                 }
+                let mut available=tails.into_iter().filter(|id|{
+                    if shown.contains(id){return false}
+                    shown.push(*id);
+                    true
+                });
+                for reserve in &mut reserves{*reserve=Some(available.next()?);}
                 game.cfg.hero_choices=4;
             }
             game
@@ -644,7 +652,7 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
             let _observer=ObservingEnd;
             taverngym::SIGIL_OBSERVER.set(Some(sigil_step));
             grant(&mut g,dbid)?;
-        }else if native && matches!(action,-10|-11) {
+        }else if native && (-13..=-10).contains(&action) {
             if g.cfg.hero_choices!=4{return None}
             let index=(-10-action) as usize;
             let next=reserves[index].take()?;
@@ -654,8 +662,6 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
         }else if action == -3 || action>=0 {
             if !g.needs_action(0){return None}
             let n=if action == -3 {ai(&mut g,0).encode()} else {action as usize};
-            if g.cfg.hero_choices==4 && matches!(g.players[0].pending.last(),Some(Pending::HeroSelect{..})) &&
-                !matches!(Action::decode(n),Some(Action::Choose(0|1))){return None}
             if !g.legal_mask(0).get(n).copied().unwrap_or(false){return None}
             let _observer=native.then(||{
                 if !record{

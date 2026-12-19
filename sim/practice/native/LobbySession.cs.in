@@ -112,15 +112,24 @@ public sealed partial class LocalLobby {
         if(!Table || !host.drafting || host.book==null)return true;
         __result=host.profileError?0:host.book.list[0].coins;return false;
     }
-    static bool DraftReroll(Entity __0){
+    static bool CurrentOffer(Entity entity){
+        if(!host.drafting || host.pendingHero!=null || host.leaving || host.draftFault || host.replacing ||
+            host.profileError || entity==null || GameState.Get()==null || host.book==null || host.book.list[0].coins<1)return false;
+        int id=entity.GetEntityId(),i=id-HeroFirst;
+        return host.LegalSlot(i) && !host.rolled[i] && ReferenceEquals(GameState.Get().GetEntity(id),entity) &&
+            entity.GetCardId()==host.Appearance(host.Rows("C")[i][2]);
+    }
+    // Keep native deselection and popup cleanup, intercept the outbound call.
+    static bool LocalRerollActor(Entity __0){return !Table || CurrentOffer(__0);}
+    static bool DraftReroll(int __0){
         if(!Table)return true;
         host.InputMark("rerollRequest");
-        if(!host.drafting || host.pendingHero!=null || __0==null || host.leaving || host.profileError)return false;
+        if(GameState.Get()==null || !CurrentOffer(GameState.Get().GetEntity(__0)))return false;
         string previousPhase=host.segment.phase;
         host.Boundary("reroll");
         long start=Stamp();
         Exception failure=null;
-        try{host.RerollHero(host.draftId,__0.GetEntityId(),host.book,host.BookPath);}
+        try{host.RerollHero(host.draftId,__0,host.book,host.BookPath);}
         catch(Exception e){failure=e;}
         long elapsed=Micros(Stamp()-start);
         host.Boundary(previousPhase);
@@ -139,12 +148,13 @@ public sealed partial class LocalLobby {
     static bool AllowDraftIntroduction(){return AllowIntroduction() || !host.drafting;}
     static void InstallTable(Harmony h){
         Hook(h,typeof(MulliganManager),"ShowRerollButtonFTUENotificationIfNeeded","AllowDraftIntroduction");
-        Hook(h,typeof(BattlegroundsGuideButton),"StartGuideTutorial","AllowIntroduction");
+        Hook(h,AccessTools.TypeByName("BattlegroundsGuideButton"),"StartGuideTutorial","AllowIntroduction");
         Hook(h,typeof(BattlegroundsShopChoice),"StartTimewarpedTavernTutorial","AllowIntroduction");
         Hook(h,typeof(TB_BaconShop),"StartDarkGiftTutorial","AllowIntroduction");
         BindPracticeBar(h);
         InstallGallery(h);
-        Hook(h,typeof(MulliganManager),"RequestHeroReroll","DraftReroll");
+        Hook(h,typeof(MulliganManager),"RequestHeroReroll","LocalRerollActor");
+        Hook(h,typeof(Network),"RequestReplaceBattlegroundsMulliganHero","DraftReroll");
         Hook(h,typeof(NetCache),"GetBattlegroundsTokenBalance","DraftBalance");
         grab=Need(typeof(InputManager),"GrabCard");
         positionHeld=Need(typeof(InputManager),"PositionHeldCard");
@@ -316,7 +326,7 @@ public sealed partial class LocalLobby {
         try{if(!host.leaving){
             if(host.drafting){
                 host.Logger.LogInfo("Mulligan submit "+__0+" n="+(__1==null?-1:__1.Count));
-                if(host.pendingHero==null && __1!=null){
+                if(host.pendingHero==null && host.ValidDraft(__0,__1)){
                     host.pendingHero=new List<int>(__1);host.pendingOffer=__0;
                     host.commitFrame=Time.frameCount+1;
                 }
@@ -424,6 +434,7 @@ public sealed partial class LocalLobby {
         var field=AccessTools.Field(typeof(GameMgr),name);
         previous.Add(field,field.GetValue(mgr));field.SetValue(mgr,value);
     }
+    bool consumedSeed;
     void LaunchSession(){
         var scene=SceneMgr.Get();
         if(sessionOpen || !Offline() || !requested || began>=0 || scene==null ||
@@ -442,7 +453,10 @@ public sealed partial class LocalLobby {
             shownHistory=0;checkPlacesAt=layoutAt=0;practiceMatch=probe;resultsDone=false;resultKey=Guid.NewGuid().ToString("N");
             resultAt=placementAt=-1;
             ulong testSeed;
-            if(probe && ulong.TryParse(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_SEED"),out testSeed))seed=testSeed;
+            bool manualSeed=false;
+            if(!consumedSeed && ulong.TryParse(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_SEED"),out testSeed)){
+                seed=testSeed;consumedSeed=true;manualSeed=!probe;
+            }
             string replay=null;
             if(probe){
                 // One launch may consume one fixture. A return to the lobby always restores ordinary play.
@@ -466,7 +480,7 @@ public sealed partial class LocalLobby {
                 previewCapacity=M(2);
                 foreach(var token in replay.Split(',')){
                     int action;
-                    if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action==-10 || action==-11)) && (action<0 || !actions.ContainsValue(action))))
+                    if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action>=-13 && action<=-10)) && (action<0 || !actions.ContainsValue(action))))
                         throw new InvalidDataException("Illegal preview move");
                     int previousTurn=M(1);
                     ReadStep(action);
@@ -474,7 +488,7 @@ public sealed partial class LocalLobby {
                 }
                 if(Done || (Pending && !Warp))throw new InvalidDataException("Preview requires a recruit decision");
             }
-            practiceMatch|=matchRules!=0;
+            practiceMatch|=manualSeed || matchRules!=0;
             Dress();closing=fighting=false;
             sessionOpen=true;sent=leaving=false;buttonTurn=0;wasHolding=wasTargeting=false;pressedVersion=queuedVersion=-1;
             stageAt=checkAt=Time.realtimeSinceStartup;

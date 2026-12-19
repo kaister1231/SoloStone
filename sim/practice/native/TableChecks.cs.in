@@ -338,10 +338,10 @@ public sealed partial class LocalLobby {
         t.ReadStep(-1);t.ReadStep(t.ActionId("pick",hero.ToString()));
         t.StartTable();t.Verify();return t;
     }
-    static void CheckOpening(ulong seed,int gold,params int[] tiers){
+    static void CheckOpening(ulong seed,int slot,int gold,params int[] tiers){
         var t=new LocalLobby{seed=seed,drafting=true};
         t.ReadStep(-4);t.StartTable();
-        t.TakeHero(t.draftId,new List<int>{HeroFirst});
+        t.TakeHero(t.draftId,new List<int>{HeroFirst+slot});
         var hand=new List<string>();
         string power=t.names[PowerId(0)];
         foreach(int tier in tiers){
@@ -350,7 +350,7 @@ public sealed partial class LocalLobby {
             int version=t.revision;
             Require(!t.drafting && t.M(1)==0 && t.Pending && offer!=null && offer.Source==PowerId(0) &&
                 offer.Entities.Count==3 && t.Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
-                t.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst && t.Value(2,GAME_TAG.CURRENT_PLAYER)==0 &&
+                t.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst+slot && t.Value(2,GAME_TAG.CURRENT_PLAYER)==0 &&
                 t.options==null && t.commands.Count==0 && !t.names.ContainsKey(7) && !t.cards.Any(c=>c.zone=="S"),
                 "Opening choice before first turn and shop");
             Require(offer.Entities.All(id=>t.Value(id,GAME_TAG.CARDTYPE)==(int)(tier==0?TAG_CARDTYPE.HERO_POWER:TAG_CARDTYPE.MINION)
@@ -379,7 +379,7 @@ public sealed partial class LocalLobby {
         t.Verify();
         Require(t.M(1)==1 && t.M(2)==gold && !t.Pending && t.choice==null && t.Value(2,GAME_TAG.CURRENT_PLAYER)==1 &&
             t.Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_ACTION && t.commands.Any(c=>c.key=="end") &&
-            t.cards.Count(c=>c.zone=="S")==4 && t.names[t.Value(HeroFirst,GAME_TAG.HERO_POWER_ENTITY)]==power,
+            t.cards.Count(c=>c.zone=="S")==4 && t.names[t.Value(HeroFirst+slot,GAME_TAG.HERO_POWER_ENTITY)]==power,
             "Initial recruit with selected power and shop");
         t.Do("end");
     }
@@ -456,10 +456,14 @@ public sealed partial class LocalLobby {
         segment.Begin("draft",155);segment.Frame(160);
         Require(segment.Peak(162)==5,"Do not attribute reroll to next frame");
         CheckSigil();
-        CheckOpening(61001,3,0);
-        CheckOpening(61003,0,6,4,2);
-        CheckOpening(61013,3,7);
-        CheckOpening(61000,3);
+        CheckOpening(61001,0,3,0);
+        CheckOpening(61003,0,0,6,4,2);
+        CheckOpening(61013,0,3,7);
+        CheckOpening(61000,0,3);
+        CheckOpening(61038,2,3,0);
+        CheckOpening(61075,3,3,0);
+        CheckOpening(61063,2,0,6,4,2);
+        CheckOpening(61023,3,0,6,4,2);
         // The opening discover in this seed used to mask a same-card merge
         // on a full board in round six. Keep the whole session playable.
         new LocalLobby{seed=62053,probe=TextWriter.Null}.Sample(62053);
@@ -1032,22 +1036,28 @@ public sealed partial class LocalLobby {
         int finished=split.latest.FindIndex(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.BACON_ALT_TAVERN_IN_PROGRESS && e.TagChange.Value==0);
         Require(finished>=0 && split.latest.FindIndex(e=>e.HasFullEntity && split.cards.Any(c=>c.zone=="S" && c.id==e.FullEntity.Entity))>finished,"Second shelf projected too early");
         Console.WriteLine("Restoration order, eight player profiles, second game, gifts, time currency and early exit OK");
-        foreach(int slot in new[]{0,1}){
+        foreach(int slot in new[]{0,1,2,3}){
+            int other=slot^1;
             var game=new LocalLobby{drafting=true,seed=851};
             game.ReadStep(-4);game.StartTable();
             int v=game.draftId;
             Require(game.Rows("C").Select(r=>r[2]).Distinct().Count()==4 && game.Rows("S").Count==0,"Four unique heroes before shop");
             for(int i=0;i<4;i++){
-                Require(game.Value(HeroFirst+i,GAME_TAG.BACON_LOCKED_MULLIGAN_HERO)==(i<2?0:1),"Locked slots");
+                Require(game.Value(HeroFirst+i,GAME_TAG.BACON_LOCKED_MULLIGAN_HERO)==0 &&
+                    game.Value(HeroFirst+i,GAME_TAG.BACON_HERO_CAN_BE_DRAFTED)==1 && game.LegalSlot(i),"Four valid slots");
                 Require(game.Value(HeroFirst+i,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,"Offer in hand");
             }
             var funds=new PlayerBook();
             string file=Path.Combine(Path.GetTempPath(),"draft-"+Guid.NewGuid().ToString("N"));
             var firstSet=game.Rows("C").Select(r=>r[2]).ToArray();
             try{
-                game.RerollHero(v,HeroFirst+2,funds,file);
+                game.RerollHero(v,HeroFirst+4,funds,file);
+                game.RerollHero(v,HeroFirst-1,funds,file);
+                bool failed=false;
+                try{game.RerollHero(v,HeroFirst,funds,Path.Combine(file,"absent"));}catch(IOException){failed=true;}
+                Require(failed && funds.list[0].coins==100 && !game.rolled.Any(x=>x),"Wallet write failure");
                 game.RerollHero(v-1,HeroFirst,funds,file);
-                Require(!File.Exists(file),"No locked or stale charge");
+                Require(!File.Exists(file),"No invalid or stale charge");
                 game.RerollHero(v,HeroFirst+slot,funds,file);
                 game.RerollHero(v,HeroFirst+slot,funds,file);
                 var changed=game.Rows("C").Select(r=>r[2]).ToArray();
@@ -1055,22 +1065,27 @@ public sealed partial class LocalLobby {
                     firstSet.Where((r,k)=>k!=slot).SequenceEqual(changed.Where((r,k)=>k!=slot)) &&
                     game.Value(HeroFirst+slot,GAME_TAG.BACON_NUM_MULLIGAN_REFRESH_USED)==1 &&
                     game.names[HeroFirst+slot]==changed[slot],"Independent reroll once for one token");
-                funds.list[0].coins=0;game.RerollHero(v,HeroFirst+1-slot,funds,file);
-                Require(game.Rows("C")[1-slot][2]==firstSet[1-slot],"Empty balance");
+                funds.list[0].coins=0;game.RerollHero(v,HeroFirst+other,funds,file);
+                Require(game.Rows("C")[other][2]==firstSet[other],"Empty balance");
                 funds=PlayerBook.Read(file);
-                game.RerollHero(v,HeroFirst+1-slot,funds,file);
+                game.RerollHero(v,HeroFirst+other,funds,file);
                 Require(PlayerBook.Read(file).list[0].coins==98 && game.Rows("C").Select(r=>r[2]).Concat(firstSet).Distinct().Count()==6 &&
                     game.Value(2,GAME_TAG.BACON_NUM_PAID_REROLLS_USED)==2,"Two distinct replacements from same legal pool");
+                foreach(int remaining in Enumerable.Range(0,4).Where(k=>!game.rolled[k]).ToList())
+                    game.RerollHero(v,HeroFirst+remaining,funds,file);
+                Require(PlayerBook.Read(file).list[0].coins==96 && game.Rows("C").Select(r=>r[2]).Concat(firstSet).Distinct().Count()==8 &&
+                    game.Value(2,GAME_TAG.BACON_NUM_PAID_REROLLS_USED)==4,"Four distinct replacements");
             }finally{if(File.Exists(file))File.Delete(file);if(File.Exists(file+".bak"))File.Delete(file+".bak");}
-            game.TakeHero(v,new List<int>{HeroFirst+2});game.TakeHero(v,new List<int>{HeroFirst+3});
+            game.TakeHero(v,new List<int>{HeroFirst-1});game.TakeHero(v,new List<int>{HeroFirst+4});
+            game.TakeHero(v,new List<int>());game.TakeHero(v,null);
             game.TakeHero(v-1,new List<int>{HeroFirst});game.TakeHero(v,new List<int>{HeroFirst,HeroFirst+1});
-            Require(game.drafting && game.M(1)==0,"No stale, double or locked draft");
+            Require(game.drafting && game.M(1)==0,"No stale, double or invalid draft");
             game.TakeHero(v,new List<int>{HeroFirst+slot});game.Verify();
             Require(!game.drafting && game.ourHero==HeroFirst+slot && game.M(1)==1 && game.M(2)==3 &&
                 game.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst+slot,"Commit chosen hero and deal shop");
             game.Do("buy");game.Do("play");game.Do("end");
         }
-        Console.WriteLine("In-game mulligan, locked picks, independent rerolls, 100 -> 99 -> 98, zero balance and 3 gold OK");
+        Console.WriteLine("In-game mulligan, four picks, independent rerolls, 100 -> 96, zero balance and 3 gold OK");
         var cariel=new LocalLobby{seed=3389840848};
         foreach(int a in new[]{-4,-11,31,11,46,10,46})cariel.ReadStep(a);
         cariel.StartTable();

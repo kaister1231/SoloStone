@@ -56,8 +56,8 @@ def status(g, need_return=False):
         reasons.append("首屏即为时空酒馆")
     if g["turn"]>1:
         reasons.append(f"首屏前已推进至第 {g['turn']} 回合")
-    if g["draft"] is not None and g["draft"]!=(4,2):
-        reasons.append("选将数量与当前无通行证配置不符")
+    if g["draft"] is not None and g["draft"] not in ((4,2),(4,4)):
+        reasons.append("选将数量与离线版本不符")
     if g["gold"] is not None:
         if not g["draft"] or not g["submitted"]:
             reasons.append("缺少原生选将或提交记录")

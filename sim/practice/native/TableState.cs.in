@@ -147,7 +147,7 @@ public sealed partial class LocalLobby {
         meta=Rows("M")[0];
         TrackRounds(move);
         // Same-thread read, outside the deterministic snapshot and before another move.
-        if(move<=0 || move==30 || move==31 || Micros(returned-entered)>=10000)
+        if(move<=0 || (move>=30 && move<=33) || Micros(returned-entered)>=10000)
             Trace("Timing step action="+(grant>0?-20:move)+" turn="+M(1)+" setupUs="+Micros(entered-started)+
                 " engineUs="+Micros(returned-entered)+" decodeUs="+Micros(Stamp()-returned)+" bytes="+size+
                 " combatUs="+lobby_time_ns(0)/1000+" framesUs="+lobby_time_ns(1)/1000+
@@ -284,6 +284,8 @@ public sealed partial class LocalLobby {
     const int HeroFirst=9700;
     void OfferHeroes(PegasusGame.PowerHistory h){
         Array.Clear(rolled,0,rolled.Length);
+        draftFault=false;
+        int selectable=0;
         if(Rows("C").Count!=4 || Rows("Q").Count!=4)throw new InvalidDataException("Unexpected hero pool");
         Full(h,4,"TB_BaconShop_HERO_PH",3,1,0,Tag(GAME_TAG.HEALTH,30));
         Full(h,5,bartender,3,2,0,Tag(GAME_TAG.HEALTH,60),Tag(GAME_TAG.HIDE_HEALTH,1));
@@ -301,7 +303,8 @@ public sealed partial class LocalLobby {
         foreach(var row in Rows("C")){
             int index=int.Parse(row[1]),id=HeroFirst+index;
             var details=Rows("Q").Single(a=>a[1]==row[1]);
-            bool legal=details[4]=="1" && ActionId("pick",row[1])>=0;
+            bool legal=LegalSlot(index);
+            if(legal)selectable++;
             Full(open,id,Appearance(row[2]),3,1,index+1,Tag(GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher),Tag(GAME_TAG.HEALTH,30),Tag(GAME_TAG.HERO_POWER,int.Parse(details[3])),
                 Tag(GAME_TAG.CLASS,(int)TAG_CLASS.NEUTRAL),Tag(GAME_TAG.CREATOR,1),Tag(GAME_TAG.NUM_TURNS_IN_HAND,1),
                 Tag(GAME_TAG.BACON_LOCKED_MULLIGAN_HERO,legal?0:1),Tag(GAME_TAG.BACON_HERO_CAN_BE_DRAFTED,legal?1:0));
@@ -312,14 +315,24 @@ public sealed partial class LocalLobby {
         EndBlock(open);
         SetTag(open,2,GAME_TAG.MULLIGAN_STATE,1);
         Send(19,open);Send(17,offer);
-        Trace("Mulligan id="+draftId+" dealt="+offer.Entities.Count+" selectable=2");
+        Trace("Mulligan id="+draftId+" dealt="+offer.Entities.Count+" selectable="+selectable);
     }
-    readonly bool[] rolled=new bool[2];
+    readonly bool[] rolled=new bool[4];
+    bool draftFault;
+    bool LegalSlot(int i){
+        return i>=0 && i<rolled.Length && i<Rows("C").Count && i<Rows("Q").Count &&
+            Rows("C")[i][1]==i.ToString() && Rows("Q")[i][1]==i.ToString() &&
+            Rows("Q")[i][4]=="1" && ActionId("pick",i.ToString())>=0;
+    }
+    bool ValidDraft(int version,List<int> ids){
+        return drafting && !replacing && !draftFault && version==draftId && ids!=null && ids.Count==1 &&
+            LegalSlot(ids[0]-HeroFirst);
+    }
     bool replacing;
     void RerollHero(int version,int id,PlayerBook wallet,string path){
         int i=id-HeroFirst;
-        if(!drafting || version!=draftId || i<0 || i>=2 || rolled[i] || replacing || wallet==null ||
-            wallet.list[0].coins<1 || ActionId("pick",i.ToString())<0)return;
+        if(!drafting || version!=draftId || draftFault || replacing || !LegalSlot(i) || rolled[i] ||
+            wallet==null || wallet.list[0].coins<1)return;
         replacing=true;
         try{
             int old=int.Parse(Rows("Q")[i][5]);
@@ -329,7 +342,19 @@ public sealed partial class LocalLobby {
             p.coins--;
             try{wallet.Write(path);}catch{p.coins++;throw;}
             try{ReadStep(-10-i);}
-            catch{p.coins++;wallet.Write(path);throw;}
+            catch{
+                // Decode/logging can fail after the engine commits. Check the
+                // current offer without spending again before deciding to refund.
+                draftFault=true;
+                ReadStep(-2);
+                if(int.Parse(Rows("Q")[i][5])==old){
+                    p.coins++;
+                    try{wallet.Write(path);}catch{p.coins--;throw;}
+                    draftFault=false;
+                    throw;
+                }
+            }
+            draftFault=true;
             rolled[i]=true;
             var detail=Rows("Q")[i];
             int now=int.Parse(detail[5]);
@@ -346,14 +371,14 @@ public sealed partial class LocalLobby {
             h.List.Add(new PegasusGame.PowerHistoryData{ChangeEntity=swap});
             EndBlock(h);
             Send(19,h);
+            draftFault=false;
             Trace("Rerolled slot="+i+" old="+old+" new="+now+" tokens="+p.coins);
         }finally{replacing=false;}
     }
     void TakeHero(int version,List<int> ids){
-        if(!drafting || version!=draftId || ids==null || ids.Count!=1)return;
+        if(!ValidDraft(version,ids))return;
         int i=ids[0]-HeroFirst;
         int action=ActionId("pick",i.ToString());
-        if(i<0 || i>=2 || action<0)return;
         string expected=Rows("C")[i][2];
         ReadStep(action);
         ValidateOpening(expected);
