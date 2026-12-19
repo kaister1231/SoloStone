@@ -358,6 +358,8 @@ public sealed partial class LocalLobby {
     void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
     void OnDestroy(){
         StopShopWatch();
+        ClearGrant();
+        DropGrantTemplate();
         AppDomain.CurrentDomain.UnhandledException-=Unhandled;
         AppDomain.CurrentDomain.ProcessExit-=ProcessExit;
         Application.logMessageReceived-=UnityError;

@@ -222,6 +222,30 @@ The last command opens an interactive diagnostic. Press Enter, choose slot 0 or 
 
 Full Windows `--verify` separately checks the [shared managed channel](native/SessionChannel.cs.in) against the private candidate for the six policy games and 30 explicit-action games in the frozen corpus. It sends numeric commands and pinned response hashes to a fresh managed process after the ABI comparison passes. Each request checks state or targets, history, end steps and replay. Boundary and custom-setting cases remain in the broader ABI pass. The managed check needs the private candidate and verified catalog. It uses no installed launcher, native UI, reference DLL or game process. This pass checks data transport, not visible presentation.
 
+## M14 registration inventory and final standings
+
+Run the local registration scan with Python 3.11+, the frozen QA stage and its offline Rust toolchain. Choose an unused output directory. The full private `--verify` run also writes a per-run snapshot under `private/tavern/candidate/isolated/migration-<run>`.
+
+```powershell
+python -B -X utf8 engine/migration_report.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --out private/tavern/checks/first
+python -B -X utf8 engine/migration_report.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --out private/tavern/checks/second --previous private/tavern/checks/first/inventory.json
+```
+
+`progress.md` ranks the remaining callbacks by field. `inventory.json` contains aggregate counts and the native source checks. A comparison requires matching populations. Preserve the reference and compare only snapshots of the same baseline.
+
+The [counter](engine/rule_inventory.py) builds a temporary offline executable from the verified QA code and a subset of its locked dependencies. It reads the fixed local QA catalog for dynamic registrations. It registers twice, first normally and then with typed markers on recognized callbacks. Both passes must agree on the keys and populated fields. No callbacks are played. The output omits item identifiers, source code and local paths.
+
+| 0.6.26 population | M14 observation |
+|---|---|
+| Registered scripts | 1,353 unique, including 98 without callback fields |
+| Behavior fields | 128 of 1,511 bound to v1 actions, 1,383 remaining |
+| Separate fields | 197 display and 4 filter bindings, including 3 linked display previews |
+| Source slots | 126 bound, two of them bound to two fields each |
+
+Counts measure binding coverage. In particular, a script with all its callbacks mapped to v1 can still need the historical provider to dispatch events, resolve targets or apply changes. Explicit block bodies are a syntactic category. The remaining unclassified callbacks include helpers and indirect registrations. The [synthetic controls](engine/tests/test_rule_inventory.py) run in CI without the stage, private catalog or compiler probe.
+
+[Final standings](engine/core/src/placement.rs) now use the same core simulation loop in isolation and through the historical adapter. It works on an unrecorded copy after the local player's result, scans only other seats and preserves unknown ranks on an incomplete table. The provider still supplies actions, the bot strategy and game state.
+
 ## Migration order
 
 1. **Host removal and engine independence in parallel.** Keep the detached target free of the host and isolate the remaining [native dependencies](native/README.md#host-dependencies). For the engine, require a complete headless session, a result, a readable replay and a second clean start without the private QA provider. Preserve 0.6.26 and the switch for comparisons. The two-seat check covers only the common session driver.

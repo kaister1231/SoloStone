@@ -3,6 +3,7 @@ mod commit;
 mod driver;
 pub mod effect;
 pub mod lobby;
+pub mod placement;
 pub mod practice;
 pub mod query;
 pub mod rule;

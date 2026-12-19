@@ -1,0 +1,63 @@
+// A detached copy of our settings row, owned by the lobby across scene changes.
+// No menu object, event listener or camera is shared with the live button.
+internal static class GalleryControl {
+    internal static UIBButton Template(UIBButton row,Transform owner){
+        if(row==null || owner==null)throw new InvalidOperationException("Missing settings row");
+        var template=UnityEngine.Object.Instantiate(row,owner,false);
+        try{
+            template.gameObject.SetActive(false);
+            template.ClearEventListeners();
+            template.name="PracticeGalleryTemplate";
+            return template;
+        }catch{UnityEngine.Object.Destroy(template.gameObject);throw;}
+    }
+
+    internal static UIBButton Button(UIBButton template,BnetBar bar,Action take){
+        if(template==null)throw new InvalidOperationException("Missing gallery template");
+        var button=UnityEngine.Object.Instantiate(template);
+        try{
+            var anchor=bar.m_menuButton.transform;
+            button.name="PracticeTakeCard";
+            button.ClearEventListeners();
+            button.SetText("获取");
+            foreach(var part in button.GetComponentsInChildren<Transform>(true))
+                part.gameObject.layer=anchor.gameObject.layer;
+            var t=button.transform;
+            t.position=anchor.position;
+            var facing=bar.m_currentTime==null ? anchor.rotation : bar.m_currentTime.transform.rotation;
+            var text=button.m_ButtonText;
+            t.rotation=text==null ? facing : facing*Quaternion.Inverse(text.transform.rotation)*t.rotation;
+            if(!button.AddEventListener(UIEventType.RELEASE,_=>take()))
+                throw new InvalidOperationException("Gallery release listener unavailable");
+            return button;
+        }catch{UnityEngine.Object.Destroy(button.gameObject);throw;}
+    }
+
+    internal static Rect Measure(Camera view,GameObject root,bool hit=false){
+        if(view==null)return Rect.zero;
+        var rect=Rect.zero;
+        bool any=false;
+        if(hit){
+            foreach(var c in root.GetComponentsInChildren<Collider>())
+                if(c.enabled)Include(view,c.bounds,ref rect,ref any);
+            if(any)return rect;
+        }
+        foreach(var r in root.GetComponentsInChildren<Renderer>())
+            if(r.enabled)Include(view,r.bounds,ref rect,ref any);
+        return rect;
+    }
+
+    static void Include(Camera view,Bounds bounds,ref Rect rect,ref bool any){
+        var min=bounds.min;
+        var max=bounds.max;
+        for(int i=0;i<8;i++){
+            var corner=new Vector3((i&1)==0?min.x:max.x,(i&2)==0?min.y:max.y,(i&4)==0?min.z:max.z);
+            var p=view.WorldToScreenPoint(corner);
+            if(!any){rect=new Rect(p.x,p.y,0,0);any=true;continue;}
+            if(p.x<rect.xMin)rect.xMin=p.x;
+            if(p.x>rect.xMax)rect.xMax=p.x;
+            if(p.y<rect.yMin)rect.yMin=p.y;
+            if(p.y>rect.yMax)rect.yMax=p.y;
+        }
+    }
+}

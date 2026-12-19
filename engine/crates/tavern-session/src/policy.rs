@@ -1,3 +1,4 @@
+use tavern_core::placement::{self, Playout};
 use taverngym::{
     Action, Game, bot,
     state::{Item, Pending},
@@ -11,33 +12,44 @@ pub(crate) fn ai(g: &mut Game, p: usize) -> Action {
     intervene(g, p, base, 47)
 }
 
-// Play out the remaining bot seats on a copy after our placement is known.
-// This must never overwrite the final visible combat or continue the live session.
 pub fn placements(g: &Game) -> Vec<u8> {
-    let mut sim = g.clone();
-    sim.cfg.record_log = false;
-    for _ in 0..24000 {
-        if sim.is_over() || sim.stopped_reason.is_some() {
-            break;
-        }
-        let Some(p) = (1..8).find(|&p| sim.needs_action(p)) else {
-            break;
-        };
-        if !sim.auto_claim_buddy(p) {
-            let a = ai(&mut sim, p);
-            if sim.apply(p, a).is_err() {
-                break;
-            }
-        }
+    placement::project::<FinalTable>(g)
+}
+
+struct FinalTable(Game);
+
+impl Playout for FinalTable {
+    type State = Game;
+    const SEATS: usize = <crate::position::Position as tavern_core::Rules>::SEATS;
+
+    fn unrecorded(mut game: Game) -> Self {
+        game.cfg.record_log = false;
+        Self(game)
     }
-    sim.players
-        .iter()
-        .map(|p| {
-            if sim.is_over() && p.alive && p.placement == 0 {
-                1
-            } else {
-                p.placement
-            }
-        })
-        .collect()
+
+    fn is_over(&self) -> bool {
+        self.0.is_over()
+    }
+
+    fn stopped(&self) -> bool {
+        self.0.stopped_reason.is_some()
+    }
+
+    fn ready(&self, seat: usize) -> bool {
+        self.0.needs_action(seat)
+    }
+
+    fn automatic(&mut self, seat: usize) -> bool {
+        self.0.auto_claim_buddy(seat)
+    }
+
+    fn play_bot(&mut self, seat: usize) -> Option<()> {
+        let action = ai(&mut self.0, seat);
+        self.0.apply(seat, action).ok()?;
+        Some(())
+    }
+
+    fn standings(&self) -> impl Iterator<Item = (bool, u8)> {
+        self.0.players.iter().map(|p| (p.alive, p.placement))
+    }
 }

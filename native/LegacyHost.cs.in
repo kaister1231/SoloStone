@@ -5,7 +5,6 @@ public sealed partial class LocalLobby {
         static Type home;
         static PropertyInfo active,profile,pendingReward,pendingMatch;
         static FieldInfo guideId;
-        static MethodInfo screenRect;
 
         internal static void BindHome(){
             home=AccessTools.TypeByName("NativeHomeUI");
@@ -43,14 +42,5 @@ public sealed partial class LocalLobby {
             Hook(h,hidden,"Hide","KeepLocalToken");
         }
         internal static string EntryId(object entry){return (string)guideId.GetValue(entry);}
-        internal static UIBButton CreateButton(object bar,object gear,string name,string text,Func<bool> press){
-            var create=Need(AccessTools.TypeByName("NativeHelpUI"),"Create");
-            return (UIBButton)create.Invoke(null,new object[]{bar,gear,name,text,press});
-        }
-        internal static Rect Measure(GameObject obj,bool hit=false){
-            if(screenRect==null)screenRect=AccessTools.DeclaredMethod(AccessTools.TypeByName("NativeHelpUI"),
-                "ScreenRect",new[]{typeof(GameObject),typeof(bool)});
-            return (Rect)screenRect.Invoke(null,new object[]{obj,hit});
-        }
     }
 }

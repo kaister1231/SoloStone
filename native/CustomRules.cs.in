@@ -45,6 +45,12 @@ public sealed partial class LocalLobby {
         }
         AddRuleButton("PracticeReset","恢复默认",()=>{editedRules=0;RefreshRules();});
         AddRuleButton("PracticeApply","应用规则",()=>{
+            // The gallery may open in another scene, after this menu is gone.
+            if((editedRules & FreeCards)!=0 && grantTemplate==null){
+                try { grantTemplate=GalleryControl.Template(ruleButtons[2],transform); }
+                catch(Exception error){Logger.LogWarning("Gallery template unavailable "+error);}
+            }
+            if((editedRules & FreeCards)==0)DropGrantTemplate();
             chosenRules=editedRules;Trace("Lobby rule selection="+chosenRules);
             BnetBar.Get().HideGameMenu();
         });
@@ -160,7 +166,11 @@ public sealed partial class LocalLobby {
         host.poolCards.TryGetValue(__0.GetCardId(),out host.selectedDbid);
         host.Trace("Gallery selected "+__0.GetCardId()+" dbid="+host.selectedDbid);
     }
-    UIBButton grantButton;
+    UIBButton grantButton,grantTemplate;
+    void DropGrantTemplate(){
+        if(grantTemplate!=null)Destroy(grantTemplate.gameObject);
+        grantTemplate=null;
+    }
     Camera grantCamera;
     bool grantUnavailable;
     int layoutFrames,grantWidth,grantHeight;
@@ -199,11 +209,9 @@ public sealed partial class LocalLobby {
             var bar=BnetBar.Get();
             if(bar==null || bar.m_menuButton==null)return;
             var gear=bar.m_menuButton;
-            // Use the offline bar's native button factory, including its camera
-            // and input setup. A draft can start without ever opening Settings.
-            Func<bool> press=()=>{TakeCard();return true;};
-            grantButton=LegacyHost.CreateButton(bar,gear,"PracticeTakeCard","获取",press);
             grantCamera=CameraUtils.FindFirstByLayerMask(1<<gear.gameObject.layer);
+            if(grantCamera==null)return;
+            grantButton=GalleryControl.Button(grantTemplate,bar,TakeCard);
             layoutFrames=0;
         }
         var go=grantButton.gameObject;
@@ -220,7 +228,7 @@ public sealed partial class LocalLobby {
         if(layoutFrames>=4)return;
         // A disabled collider has empty bounds, and physics can be one frame
         // behind the transform. Use the same render bounds as the bar buttons.
-        var rect=LegacyHost.Measure(go);
+        var rect=GalleryControl.Measure(grantCamera,go);
         if(rect.height<1 || grantCamera==null){
             if(++layoutFrames>=4)throw new InvalidOperationException("No visible grant button geometry");
             return;
@@ -228,7 +236,7 @@ public sealed partial class LocalLobby {
         float scale=grantHeight*.054f/rect.height;
         if(Math.Abs(scale-1f)>.02f){
             go.transform.localScale*=scale;
-            rect=LegacyHost.Measure(go);
+            rect=GalleryControl.Measure(grantCamera,go);
         }
         float z=grantCamera.WorldToScreenPoint(go.transform.position).z;
         var center=new Vector3(rect.center.x,rect.center.y,z);
@@ -236,7 +244,7 @@ public sealed partial class LocalLobby {
         if((goal-center).sqrMagnitude>1)
             go.transform.position+=grantCamera.ScreenToWorldPoint(goal)-grantCamera.ScreenToWorldPoint(center);
         if(++layoutFrames==4){
-            var hit=LegacyHost.Measure(go,true);
+            var hit=GalleryControl.Measure(grantCamera,go,true);
             Trace("Gallery layout pixels="+rect+" hit="+hit+" screen="+grantWidth+"x"+grantHeight);
         }
     }

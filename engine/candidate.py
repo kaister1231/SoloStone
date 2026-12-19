@@ -86,6 +86,7 @@ def regress(standard):
         tests / "test_life_audit.py",
         tests / "test_rules_audit.py",
         tests / "test_rule_import.py",
+        tests / "test_rule_inventory.py",
         tests / "test_effects_audit.py",
         tests / "test_release_audit.py",
         tests / "test_compare.py",
@@ -97,9 +98,11 @@ def regress(standard):
         native / "test_play_local.py",
         native / "test_playable.py",
         native / "check_boundary.py",
+        native / "test_boundary.py",
     ]
     if sys.platform == "win32":
         scripts.append(tests / "test_binding.py")
+        scripts.append(native / "test_gallery_control.py")
     for script in scripts:
         print("Checking", script.name, flush=True)
         args = [standard] if script.name == "test_binding.py" else []
@@ -162,6 +165,7 @@ def verify(source, standard):
 
     compare = HERE / "tests/compare.py"
     check(HERE / "notices.py")
+    check(HERE / "migration_report.py", "--from-stage", source, "--out", ROOT / f"migration-{run}")
     check(HERE / "trace_buffs.py", "--from-stage", source, "--matrix")
     check(HERE / "trace_lifecycle.py", "--from-stage", source, "--matrix")
     check(HERE / "trace_buffs.py", "--from-stage", source, "--verify", "--effects")

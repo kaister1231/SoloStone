@@ -10,24 +10,34 @@ From the repository root, with Python 3.10 or later, run
 
 ```sh
 python -B native/check_boundary.py
+python -B native/check_boundary.py --json
+python -B native/test_boundary.py
 python -B -X utf8 native/test_qa.py
 ```
 
-The first command checks the registration guards, reflected host type names and engine entry point names. It does not load DLLs or validate signatures. Add `--check-host ROOT` to check for a nonempty `BepInEx/plugins/SoloStone.Plugin.dll` under an explicit root. Missing or empty files give exit 2. A successful file check says nothing about compatibility. The second command tests log analysis with synthetic inputs.
+The source check lists registration guards, reflected host types and engine entry point names. JSON mode is source-only. The boundary tests change in-memory copies to check for accidental host dependencies and missing launch guards. Add `--check-host ROOT` to the plain source check to look for a nonempty `BepInEx/plugins/SoloStone.Plugin.dll` under an explicit root. Missing or empty files give exit 2. A successful file check says nothing about compatibility. The final command tests log analysis with synthetic inputs.
 
 ## Host dependencies
 
-Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. Reflection for the following five host types is confined to [LegacyHost.cs.in](LegacyHost.cs.in). The plugin retains its existing registration, installation and offline checks. The separate packet checks compile the shared channel without this host adapter.
+Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. Reflection for the following four host types is confined to [LegacyHost.cs.in](LegacyHost.cs.in). The plugin retains its existing registration, installation and offline checks. The separate packet checks compile the shared channel without this host adapter.
 
 | Caller via LegacyHost | Required interface |
 | --- | --- |
 | LocalLobby | `NativeUIProbe.Active` and `NativeHomeUI` methods `ShowModeTooltip`, `HideModeTooltip`, `LabelFanModes`, `DisableMode` |
 | LobbySession | `NativeUIProbe.Profile`, its `PendingRewardPresentation` and `Pending` properties, and `NativeUIProbe.RouteFinishedMatchToPicker` |
-| CustomRules | `NativeCollectionStatus.BarVisible`, `NativeHiddenEntries.Hide` and `Applies` (guide handling also uses the first parameter's `Id` field), `NativeHelpUI.Create` and `ScreenRect(GameObject, bool)` |
+| CustomRules | `NativeCollectionStatus.BarVisible`, `NativeHiddenEntries.Hide` and `Applies` (guide handling also uses the first parameter's `Id` field) |
+
+[GalleryControl](GalleryControl.cs.in) keeps a disabled copy of a custom settings row for the local gallery test option. Its button adds a selected item to the simulated hand for the current session only. It has no account or collection write path. Each session gets a separate button with bounds projected by the active bar camera. The Windows check `python -B -X utf8 native/test_gallery_control.py` compiles the production helper and grant methods with test doubles. It covers event isolation, repeat clicks, cleanup and geometry. Live rendering and input hit testing still require observation.
 
 ## Compile and packet checks
 
-The default Rust build does not run these Windows scripts. `build.ps1` requires a host, BepInEx, Harmony, managed client references and a trusted local board library. By default it defines `TAVERN_COMPILE_CHECK`, excluding plugin registration from both DLLs, and runs [the release audit](../engine/release_audit.py). It never deploys the outputs. Compilation cannot test reflected host members or a playable match.
+The default Rust build does not run these Windows scripts. `build.ps1` accepts BepInEx and Harmony references, managed client references and a trusted local board library independently of the host plugin.
+
+```powershell
+pwsh -NoProfile -File native/build.ps1 -ManagedDirectory $managed -LoaderDirectory $core -BoardLibrary $library -OutputDirectory $out
+```
+
+This mode defines `TAVERN_COMPILE_CHECK`, excludes registration, refuses every launch root and runs [the release audit](../engine/release_audit.py). The existing `-OfflineRoot` form also defaults to compile-only. Only a verified installed host supports `-LocalSession`. Reference directories and local play are mutually exclusive. Compilation cannot test reflected host members or a playable match.
 
 `check_table.ps1` uses managed references and the board library for packet tests. It does not need the host plugin. Without `-Definitions` its coverage is synthetic. Optional `-Admission -AdmissionRoot PATH` requires .NET 10 and an explicit external SoloStone source checkout for the R7 validator. See [QA notes](QA.md) for scope and limitations.
 

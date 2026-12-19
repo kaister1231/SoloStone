@@ -1,15 +1,24 @@
+[CmdletBinding(DefaultParameterSetName='Installed')]
 param(
-    [Parameter(Mandatory)][string]$OfflineRoot,
+    [Parameter(Mandatory,ParameterSetName='Installed')][string]$OfflineRoot,
+    [Parameter(Mandatory,ParameterSetName='References')][string]$ManagedDirectory,
+    [Parameter(Mandatory,ParameterSetName='References')][string]$LoaderDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$BoardLibrary,
-    [switch]$LocalSession
+    [Parameter(ParameterSetName='Installed')][switch]$LocalSession
 )
 # The default remains a compile check. A private session only builds the lobby.
 $ErrorActionPreference = "Stop"
-$root = (Resolve-Path -LiteralPath $OfflineRoot).Path.TrimEnd('\')
-$core = Join-Path $root 'BepInEx\core'
-$managed = Join-Path $root 'Hearthstone_Data\Managed'
-if (!(Test-Path -LiteralPath "$root\BepInEx\plugins\SoloStone.Plugin.dll")) {throw "SoloStone client required"}
+if ($PSCmdlet.ParameterSetName -eq 'References') {
+    $managed = (Resolve-Path -LiteralPath $ManagedDirectory).Path
+    $core = (Resolve-Path -LiteralPath $LoaderDirectory).Path
+    $root = $managed
+} else {
+    $root = (Resolve-Path -LiteralPath $OfflineRoot).Path.TrimEnd('\')
+    $core = Join-Path $root 'BepInEx\core'
+    $managed = Join-Path $root 'Hearthstone_Data\Managed'
+    if ($LocalSession -and !(Test-Path -LiteralPath "$root\BepInEx\plugins\SoloStone.Plugin.dll" -PathType Leaf)) {throw "SoloStone client required for local play"}
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $lib = (Resolve-Path -LiteralPath $BoardLibrary).Path
 $hash = (Get-FileHash -LiteralPath $lib -Algorithm SHA256).Hash
@@ -36,7 +45,7 @@ $refs = @('blizzard.bgsclient','blizzard.bgssdk','Blizzard.T5.Core','Blizzard.T5
 foreach ($name in $names) {
     $source = Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8
     if ($name -eq 'LocalLobby') {
-        foreach ($part in 'LegacyHost','SessionChannel','LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules') {
+        foreach ($part in 'LegacyHost','SessionChannel','LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules','GalleryControl') {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\$part.cs.in" -Raw -Encoding UTF8)
         }
     }
@@ -54,5 +63,5 @@ if ($LocalSession) {
     if ($LASTEXITCODE -ne 0) {throw 'Private adapter audit failed'}
     return
 }
-& python -B -X utf8 "$PSScriptRoot\..\engine\release_audit.py" --prefix $root --prefix $HOME --prefix $lib $lib "$OutputDirectory\LocalLobby.dll" "$OutputDirectory\PracticeBoard.dll"
+& python -B -X utf8 "$PSScriptRoot\..\engine\release_audit.py" --prefix $root --prefix $core --prefix $managed --prefix $HOME --prefix $lib $lib "$OutputDirectory\LocalLobby.dll" "$OutputDirectory\PracticeBoard.dll"
 if ($LASTEXITCODE -ne 0) {throw 'Private build needs review. Do not stage these binaries.'}

@@ -10,6 +10,7 @@ HERE = Path(__file__).resolve().parents[1]
 HARNESS = r"""
 class BindingCheck {
     static int Main(string[] args) {
+        if(args[1]=="compile-only")return EngineBinding.MatchesRoot(args[0]) ? 13 : 0;
         if(!EngineBinding.MatchesRoot(args[0]) ||
            EngineBinding.MatchesRoot(Path.Combine(args[0],"other")))return 10;
         try {
@@ -46,7 +47,10 @@ def test_binding(dll):
         for part, mode in ((body, "valid"), (b"invalid", "wrong")):
             (folder / "practice_board.dll").write_bytes(part)
             subprocess.run([exe, root, mode], check=True, cwd=tmp)
-    print("Binding OK: root isolation, sibling library, wrong-hash rejection")
+        subprocess.run([compiler, "/nologo", "/platform:x64", "/define:TAVERN_COMPILE_CHECK",
+                        f"/out:{exe}", src], check=True, cwd=tmp)
+        subprocess.run([exe, root, "compile-only"], check=True, cwd=tmp)
+    print("Binding OK: root isolation, sibling library, wrong-hash rejection, compile-only refusal")
 
 
 if __name__ == "__main__":

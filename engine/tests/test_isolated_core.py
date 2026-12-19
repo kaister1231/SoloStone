@@ -14,6 +14,7 @@ CORE = ROOT / "engine/core"
 CORE_INPUTS = (
     "Cargo.toml", "src/lib.rs", "src/tests.rs", "src/commit.rs", "src/effect.rs",
     "src/driver.rs", "src/driver_tests.rs", "src/lobby.rs", "src/lobby_tests.rs",
+    "src/placement.rs", "src/placement_tests.rs",
     "src/practice.rs", "src/query.rs", "src/rule.rs", "src/rule_tests.rs",
     "tests/rules.rs", "tests/numeric_session.rs", "tests/support/numeric_fixture.rs",
     "tests/offers.rules", "tests/reference.rules", "examples/numeric_session.rs",

@@ -1,5 +1,6 @@
 """Check adapter source contracts without starting a host or loading binaries."""
 import argparse
+import json
 from pathlib import Path
 import re
 import sys
@@ -9,14 +10,51 @@ ENGINE = HERE.parent / "engine"
 HOST_FILE = Path("BepInEx/plugins/SoloStone.Plugin.dll")
 HOST_TYPES = {
     "NativeHomeUI", "NativeUIProbe", "NativeCollectionStatus",
-    "NativeHiddenEntries", "NativeHelpUI",
+    "NativeHiddenEntries",
 }
+
+
+def host_inventory(sources, build, player):
+    """Count source-level edges, separately from the runtime compatibility check."""
+    adapter = "LegacyHost.cs.in"
+    refs = set()
+    registrations = []
+    for name, text in sources.items():
+        if "NativeHelpUI" in text:
+            raise ValueError(f"retired gallery dependency in {name}")
+        lookups = re.findall(r'\bTypeByName\s*\(\s*"([^"]+)"\s*\)', text)
+        if len(lookups) != len(re.findall(r"\bTypeByName\s*\(", text)):
+            raise ValueError(f"review nonliteral type lookup in {name}")
+        if name == adapter:
+            refs.update(lookups)
+        elif (set(lookups) - {"BattlegroundsGuideButton"}
+              or any(t in text for t in HOST_TYPES)):
+            raise ValueError(f"host reflection escaped the legacy adapter in {name}")
+        registrations.extend([name] * len(re.findall(
+            r'\bBepInDependency\s*\(\s*"solostone\.plugin"', text)))
+    if refs != HOST_TYPES:
+        raise ValueError(f"review changed host references: {sorted(refs ^ HOST_TYPES)}")
+    if sorted(registrations) != ["LocalLobby.cs.in", "PracticeBoard.cs.in"]:
+        raise ValueError("review plugin dependency declarations")
+    if "LegacyHost." in sources["GalleryControl.cs.in"] or "'GalleryControl'" not in build:
+        raise ValueError("gallery button must build without legacy UI helpers")
+    host = str(HOST_FILE).replace("/", "\\")
+    if (build.count(host) != 1 or
+            'if ($LocalSession -and !(Test-Path -LiteralPath "$root\\' + host + '" -PathType Leaf))' not in build
+            or "[Parameter(ParameterSetName='Installed')][switch]$LocalSession" not in build
+            or "--validate-build" not in build):
+        raise ValueError("restrict the host requirement to validated local play")
+    checks = ["install.json", ".solostone-client", HOST_FILE.name, "app/SoloStone.exe"]
+    if not all(item in player for item in checks):
+        raise ValueError("review the registered offline launch checks")
+    return dict(types=sorted(refs), plugins=sorted(registrations), launch_checks=checks,
+                compile_requires_plugin=False, play_requires_plugin=True)
 
 
 def source_check():
     build = (HERE / "build.ps1").read_text(encoding="utf-8-sig")
-    if "/define:TAVERN_COMPILE_CHECK" not in build or str(HOST_FILE).replace("/", "\\") not in build:
-        raise ValueError("build.ps1 must guard registration and require the external host")
+    if "/define:TAVERN_COMPILE_CHECK" not in build:
+        raise ValueError("build.ps1 must guard registration")
     if r"..\engine\release_audit.py" not in build or not (ENGINE / "release_audit.py").is_file():
         raise ValueError("missing engine release audit")
     sources = {p.name: p.read_text(encoding="utf-8-sig") for p in HERE.glob("*.cs.in")}
@@ -31,12 +69,7 @@ def source_check():
                           r'\[BepInDependency\("solostone\.plugin"\)\]\s+#endif', text)
         if not gated or text.count("[BepInPlugin(") != 1:
             raise ValueError(f"{name} must exclude plugin registration in compile checks")
-    refs = set(re.findall(r'TypeByName\("(Native\w+)"\)', sources["LegacyHost.cs.in"]))
-    if refs != HOST_TYPES:
-        raise ValueError(f"review changed host references: {sorted(refs ^ HOST_TYPES)}")
-    for name, body in sources.items():
-        if name != "LegacyHost.cs.in" and any(t in body for t in HOST_TYPES):
-            raise ValueError(f"host reflection escaped the legacy adapter in {name}")
+    report = host_inventory(sources, build, (HERE / "play_local.py").read_text(encoding="utf-8"))
     for name in ("TableState.cs.in", "Combat.cs.in"):
         if "SessionChannel." not in sources[name] or re.search(
                 r"EngineBinding\.Api\.lobby_(step|custom|grant|pool|targets|replay|end_steps)\b",
@@ -53,17 +86,26 @@ def source_check():
     if (len(bindings) != 11 or {symbol for _, symbol in bindings} != exports
             or any(field != symbol for field, symbol in bindings)):
         raise ValueError("engine entry point mismatch; compare EngineBinding.cs.in and exports.rs")
-    print(f"Source checks only: {len(refs)} host types, {len(bindings)} engine symbol names.")
+    report["engine_symbols"] = len(bindings)
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--json", action="store_true", help="print the source inventory as JSON")
     parser.add_argument("--check-host", type=Path, metavar="ROOT",
                         help="also check for a nonempty host file under ROOT; never load it")
     args = parser.parse_args()
-    print("Native play requires SoloStone.Plugin.dll. This check does not run the client.")
+    if args.json and args.check_host is not None:
+        parser.error("--json is source-only")
     try:
-        source_check()
+        report = source_check()
+        if args.json:
+            print(json.dumps(report, sort_keys=True))
+            return 0
+        print("Native play requires SoloStone.Plugin.dll. This check does not run the client.")
+        print(f"Source checks only: {len(report['types'])} host types, "
+              f"{report['engine_symbols']} engine symbol names.")
         if args.check_host is not None:
             host = args.check_host / HOST_FILE
             if not host.is_file() or host.stat().st_size == 0:

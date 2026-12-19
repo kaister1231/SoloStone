@@ -20,10 +20,14 @@ internal static class EngineBinding {
         }
     }
     internal static bool MatchesRoot(string path) {
+#if TAVERN_COMPILE_CHECK
+        return false;
+#else
         if(String.IsNullOrEmpty(path) || !Path.IsPathRooted(path))return false;
         string key="__ROOT_SALT__"+Path.GetFullPath(path).TrimEnd('\\').ToUpperInvariant();
         using(var sha=System.Security.Cryptography.SHA256.Create())
             return Hex(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(key)))=="__ROOT_HASH__";
+#endif
     }
 #endif
     static string Hex(byte[] value){return BitConverter.ToString(value).Replace("-","");}
