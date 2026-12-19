@@ -922,12 +922,13 @@ public sealed partial class LocalLobby {
         var old=new List<Piece>(cards);
         var next=new List<Piece>();
         var moved=command==null?null:command.piece;
-        if(command!=null && command.key=="use" && command.target>0){
+        if(command!=null && (command.key=="use" || command.key=="power") && command.target>0){
             // Hand-targeted activations discard the selected copy. Retire it
             // before matching existing copies, including identical blood gems.
             var discard=old.FirstOrDefault(x=>x.id==command.target && x.zone=="H");
             if(discard!=null){
                 old.Remove(discard);
+                RemoveEffects(h,discard.id);
                 SetTag(h,discard.id,GAME_TAG.ZONE_POSITION,0);
                 SetTag(h,discard.id,GAME_TAG.ZONE,(int)TAG_ZONE.GRAVEYARD);
             }
@@ -1104,6 +1105,16 @@ public sealed partial class LocalLobby {
         bool magnetOnly=key=="play" && action<0 && item.Unit &&
             cards.Any(x=>x.zone=="B" && ActionId("mag",item.row[1],x.Position-1)>=0);
         if(action<0 && !magnetOnly)return;
+        Dictionary<int,int> preview=null;
+        if(key=="power"){
+            preview=Targets(action);
+            var power=powers.Values.Single(p=>p.id==entity);
+            if(power.flags.ContainsKey(GAME_TAG.CAN_TARGET_CARDS_IN_HAND) &&
+                (preview.Count==0 || preview.Keys.Any(id=>!cards.Any(c=>c.id==id && c.zone=="H")))){
+                Trace("Invalid hand power preview "+power.row[2]);
+                return;
+            }
+        }
         var cmd=new Command{move=action,key=key,piece=item,source=entity};
         if(key=="buy")cmd.source=BuySource(entity);
         if(key=="sell")cmd.source=DropBase;
@@ -1116,7 +1127,7 @@ public sealed partial class LocalLobby {
         var main=menu.Options[idx].MainOption;
         if(cmd.Trade)main.Targets.Add(new PegasusGame.TargetOption{Id=item.id,PlayError=0});
         if(key=="play" || key=="power"){
-            cmd.targets=magnetOnly?new Dictionary<int,int>():Targets(action);
+            cmd.targets=magnetOnly?new Dictionary<int,int>():preview??Targets(action);
             foreach(int id in cmd.targets.Keys)main.Targets.Add(new PegasusGame.TargetOption{Id=id,PlayError=0});
         }
         cmd.option=idx;

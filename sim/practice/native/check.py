@@ -99,6 +99,23 @@ for pos in (0,1):
     assert any(t[0]=="B" and t[2]=="BG31_330" and t[5]=="3 / 2" for t in r)
 print("Target previews are read-only and position safe")
 
+# Hatch accepts a spell or a minion in hand, never a shop instance. A cancelled
+# prompt must not spend gold, use the power or advance the reward RNG.
+for purchase in (8,11):
+    for a in (-4,30,8,46,0):
+        r=run(a,383063730)
+    assert ["K","P","0","CAN_TARGET_CARDS_IN_HAND","0"] in r
+    assert not any(x[:3]==["A","4","power"] for x in r)
+    r=run(purchase)
+    assert preview(4,buf,len(buf))==6 and buf.raw[:6]==b"H|0|0\n"
+    assert run(-2)==r
+    choice=run(4)
+    assert next(x for x in choice if x[0]=="C")[6]=="手牌 1"
+    assert act(choice,"cancel")==r
+    r=act(run(4),"pick")
+    assert int(r[0][2])==int(choice[0][2])-1 and [x[5] for x in r if x[:2]==["K","H"]]==["ABERRATION"]
+print("Hand power preview, cancel and one discard OK")
+
 # Compare identical actions against the unserialized practice session.
 # Enabling combat replay must not change choices, stats, RNG or combat results.
 def rule_rows(view):

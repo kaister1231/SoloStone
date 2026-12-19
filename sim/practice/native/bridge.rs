@@ -377,6 +377,11 @@ fn view(g:&Game)->Option<String> {
         p.dark_gift_used_turn as u8,g.cfg.timewarp_turns[0],g.cfg.timewarp_turns[1],g.cfg.timewarp_enabled as u8).ok()?;
     for (i,x) in p.powers.iter().enumerate(){
         let limit=g.observed_power_limit(0,i);
+        // A targeting capability belongs to the power even when the hand is empty.
+        if taverngym::script::script(x.card).is_some_and(|s|
+            s.hero_power_target==taverngym::script::TargetSpec::Hand) {
+            writeln!(s,"K|P|{i}|CAN_TARGET_CARDS_IN_HAND|0").ok()?;
+        }
         writeln!(s,"P|{i}|{}||{}金|{}|{}|{}|{}",card(x.card),g.hero_power_price(0,i).unwrap_or(0),
             x.uses_turn,limit,x.cooldown,x.uses_game).ok()?;
     }
