@@ -140,6 +140,8 @@ public sealed partial class LocalLobby {
                             Value(candidate,GAME_TAG.BACON_TRIPLE_CANDIDATE)<=1,"Mutually exclusive candidate tags");
                     }
                 }
+                if(!drafting)Require(names.ContainsKey(ask.Source) && Value(ask.Source,GAME_TAG.ZONE)!=(int)TAG_ZONE.REMOVEDFROMGAME,
+                    "Choice must have a live source in the preceding history");
                 Require(ask.Id==revision && ask.Entities.Count>0 && ask.Entities.All(names.ContainsKey),"Choice");
                 return;
             }
@@ -405,6 +407,49 @@ public sealed partial class LocalLobby {
             "Initial recruit with selected power and shop");
         t.Do("end");
     }
+    static void CheckRecurringChoice(){
+        var t=Begin(0);
+        var buy=t.commands.First(x=>x.key=="buy");
+        t.Do("buy",buy.piece.Position-1);
+        Require(t.Value(buy.source,GAME_TAG.ZONE)==5,"Retired purchase target");
+        t.choiceSource=buy.source;
+        t.BindChoiceSource(new Command{key="end"});
+        t.Rows("ORIGIN").Add(new[]{"ORIGIN","BG34_Treasure_606","1"});
+        t.Rows("T").Add(new[]{"T","发现"});
+        t.actions.Clear();
+        foreach(string def in new[]{"BGS_Treasures_104","BGS_Treasures_019","BGS_Treasures_015"}){
+            int i=t.Rows("C").Count;
+            t.Rows("C").Add(new[]{"C",i.ToString(),def,"","3","",""});
+            t.actions.Add("pick:"+i+":0",30+i);
+        }
+        t.Publish(new PegasusGame.PowerHistory());
+        var offer=t.choice;
+        Require(t.names[offer.Source]=="BG34_Treasure_606" && t.Value(offer.Source,GAME_TAG.ZONE)==6 &&
+            offer.Entities.Count==3 && offer.Entities.All(id=>t.Value(id,GAME_TAG.ZONE)==6 && id!=offer.Source) &&
+            t.temporary.Count==4 && t.commands.Count==0,"Temporary source and three independent candidates");
+        t.Choose(offer.Id,new List<int>());t.Choose(offer.Id,new List<int>{offer.Source});
+        t.Choose(offer.Id-1,new List<int>{offer.Entities[0]});t.Pick(-1);
+        Require(t.choice==offer && t.revision==offer.Id,"Mandatory recurring discover");
+    }
+    static void CheckUnityDiagnostics(){
+        var d=new UnityDiagnostics();
+        var log=new List<string>();
+        const string message="NullReferenceException: Object reference not set to an instance of an object";
+        const string frame=@"at ChoiceCardMgr+<LoadChoiceCardActors>d__96.MoveNext () [0x0009e] in C:\private";
+        d.Record(message,frame,7,0,line=>{
+            log.Add(line);d.Record(message,frame,7,0,log.Add);
+        });
+        for(int i=0;i<300;i++)d.Record(message,frame,7,0,log.Add);
+        d.Record(message,"ChoiceCardMgr.ShowChoiceBanner (secret)",7,0,log.Add);
+        Require(log.Count==6 && d.Total==302 && log[0].Contains("rev=7 task=0") &&
+            log[0].Contains("type=NullReferenceException message=Object reference") &&
+            log[0].Contains("MoveNext+0x0009e") && log[4].Contains("count=16 ") &&
+            log[5].Contains("ShowChoiceBanner"),"Bounded, distinct Unity stacks");
+        d.Record("IOException: secret token and private path",null,8,9,line=>{throw new IOException();});
+        for(int i=0;i<100;i++)d.Record("IOException: secret\nprivate","Test.Method"+i+" (secret)",8,9,log.Add);
+        Require(log.Count>6 && log.Count<=24 && d.Dropped>0 &&
+            log.All(line=>line.Length<900 && !line.Contains("secret") && !line.Contains("private")),"Safe Unity log");
+    }
     static void CheckSigil(){
         var t=new LocalLobby();
         foreach(ulong key in new ulong[]{3169066071,720}){
@@ -529,6 +574,8 @@ public sealed partial class LocalLobby {
         Require(segment.Peak(155)==35,"Synchronous reroll without Update");
         segment.Begin("draft",155);segment.Frame(160);
         Require(segment.Peak(162)==5,"Do not attribute reroll to next frame");
+        CheckRecurringChoice();
+        CheckUnityDiagnostics();
         CheckSigil();
         CheckOpening(61001,0,3,0);
         CheckOpening(61003,0,0,6,4,2);

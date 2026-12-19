@@ -393,6 +393,10 @@ fn view(g:&Game)->Option<String> {
             Pending::Quest{..}=>"选择任务".into(),Pending::Timewarp{chronum,..}=>format!("时空扭曲酒馆    余额 {chronum}"),
         };
         writeln!(s,"T|{title}").ok()?;
+        if let Pending::Discover{source,..}=top {
+            let def=db().get(*source);
+            writeln!(s,"ORIGIN|{}|{}",def.id,u8::from(def.kind.is_spell())).ok()?;
+        }
         for i in 0..top.len(){
             let v=match top {
                 Pending::HeroSelect{options}|Pending::HeroPowerChoice{options,..}=>format!("{}||",card(options[i])),

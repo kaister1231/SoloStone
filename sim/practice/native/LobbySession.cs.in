@@ -4,7 +4,8 @@ public sealed partial class LocalLobby {
     float stageAt,checkAt;
     void Trace(string msg){Logger.LogInfo(msg);}
     long launchStamp,lastFrame,maxGap,combatStamp,pickStamp;
-    int currentTask,unityErrors;
+    int currentTask;
+    UnityDiagnostics unityErrors=new UnityDiagnostics();
     FrameSegment segment;
     string lastInput;
     long inputAt;
@@ -90,8 +91,8 @@ public sealed partial class LocalLobby {
             " rev="+revision+" task="+currentTask);
     }
     void UnityError(string message,string stack,LogType level){
-        if(sessionOpen && level==LogType.Exception && unityErrors++<4)
-            Trace("Session Unity exception rev="+revision+" task="+currentTask);
+        if(sessionOpen && level==LogType.Exception)
+            unityErrors.Record(message,stack,revision,currentTask,Trace);
     }
     void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
     void OnDestroy(){
@@ -443,7 +444,8 @@ public sealed partial class LocalLobby {
         try{
             if(wardrobe || ruleMenu || rulesAfter>=0)return;
             launchStamp=lastFrame=pickStamp=Stamp();maxGap=combatStamp=taskStamp=0;
-            currentTask=unityErrors=callDepth=0;activeTicks=activeStamp=0;
+            unityErrors=new UnityDiagnostics();
+            currentTask=callDepth=0;activeTicks=activeStamp=0;
             firstTask=false;segment.Begin("beforeTask",launchStamp);InputMark("launch");
             ResetGallery();
             matchRules=probe?0:chosenRules;
@@ -756,6 +758,7 @@ public sealed partial class LocalLobby {
             if(countdownText!=null)countdownText.SetActive(true);
             countdownText=null;
             TimingMark("closed",launchStamp);
+            if(unityErrors.Total>0)Trace("Session Unity exceptions total="+unityErrors.Total+" dropped="+unityErrors.Dropped);
             previous.Clear();sessionOpen=false;requested=mode==SceneMgr.Mode.BACON;
             RestoreTokens();tokenFailure=false;shownCoins=-1;nextWallet=0;
             leaving=opening=drafting=sent=false;pendingHero=null;walletFrame=null;

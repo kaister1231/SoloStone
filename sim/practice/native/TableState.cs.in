@@ -1375,10 +1375,34 @@ public sealed partial class LocalLobby {
         var hero=Rows("R").First(r=>r[1]=="0");
         TrinketTags(h,ourHero,0,hero[8]);
     }
+    void BindChoiceSource(Command command){
+        // END_TURN has no entity. Never inherit a retired drag target
+        // from an earlier action. Picks continue the current chain.
+        if(command.key=="end" || command.Trade)choiceSource=ourHero;
+        else if(command.source>0)choiceSource=command.source;
+    }
+    int ChoiceOrigin(PegasusGame.PowerHistory h){
+        if(Warp)return warpSource;
+        var row=Rows("ORIGIN").SingleOrDefault();
+        if(row==null || choiceSource!=ourHero)return choiceSource;
+        // Recurring effects run without a play command. Resolve equipped
+        // sources after SyncPowers/SyncTrinkets. A scheduled spell has no
+        // live hand entity. Its preview lives exactly as long as this offer.
+        var source=powers.Values.Where(p=>p.row[2]==row[1])
+            .Concat(trinkets.Values.Where(p=>p.row[3]==row[1]))
+            .Concat(cards.Where(p=>p.zone=="B" && p.row[2]==row[1])).ToList();
+        if(source.Count==1)return source[0].id;
+        if(row[2]!="1")return ourHero;
+        int id=nextId++;
+        Full(h,id,row[1],(int)TAG_CARDTYPE.SPELL,1,0,Tag(GAME_TAG.CREATOR,ourHero));
+        Park(h);
+        temporary.Add(id);
+        return id;
+    }
     void PrepareChoice(PegasusGame.PowerHistory h){
         choiceSlots.Clear();
         bool target=Rows("T")[0][1]=="指定目标";
-        var offer=new PegasusGame.EntityChoices{PlayerId=1,Id=revision,Source=Warp?warpSource:choiceSource,
+        var offer=new PegasusGame.EntityChoices{PlayerId=1,Id=revision,Source=ChoiceOrigin(h),
             ChoiceType=target?3:2,CountMin=1,CountMax=1,HideChosen=false};
         foreach(var r in Rows("C")){
             if(ActionId("pick",r[1])<0)continue;
@@ -1438,7 +1462,9 @@ public sealed partial class LocalLobby {
             }
             choiceSlots.Add(int.Parse(r[1]));
         }
-        if(offer.Entities.Count>0)choice=offer;
+        if(offer.Entities.Count==0)throw new InvalidDataException("No legal choice entities");
+        choice=offer;
+        Trace("Offer rev="+revision+" source="+offer.Source+" candidates="+String.Join(",",offer.Entities));
     }
     void Choose(int version,List<int> ids){
         if(choice==null || version!=revision || ids==null)return;
@@ -1804,7 +1830,7 @@ public sealed partial class LocalLobby {
                 if(gains.Count!=0)Rows("SIGIL").InsertRange(0,gains);
             }
             StartPack();
-            if(command.source>0)choiceSource=command.source;
+            BindChoiceSource(command);
             var h=new PegasusGame.PowerHistory();
             int selectedTarget=0;
             if(choice!=null){

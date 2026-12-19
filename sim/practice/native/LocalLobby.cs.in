@@ -12,7 +12,7 @@ using UnityEngine;
 
 // Standalone adapter for the installed SoloStone build. Its normal home route,
 // login, matchmaking, profile and entitlement checks remain unmodified.
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.20")]
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.21")]
 [BepInDependency("solostone.plugin")]
 public sealed partial class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
