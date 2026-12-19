@@ -93,7 +93,7 @@ public sealed partial class LocalLobby {
     }
     static void Require(bool ok,string what){if(!ok)throw new Exception(what);}
     int shopEnds;
-    void Send(int id,IProtoBuf packet){
+    void Deliver(int id,IProtoBuf packet){
         if(id==(int)PegasusGame.ShopChoiceEnded.PacketID.ID){
             Require(packet is PegasusGame.ShopChoiceEnded && !warpActive,"Close only on leaving the shop");
             shopEnds++;return;
@@ -154,10 +154,10 @@ public sealed partial class LocalLobby {
                         view.Add(e.Id,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
                 }else if(evt.HasFullEntity){
                     var e=evt.FullEntity;
-                    if(ourHero>=HeroFirst && e.Entity==7)
+                    if(ourHero>=HeroFirst && (e.Entity==7 || e.Entity==SigilId))
                         Require(Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
                             Value(1,GAME_TAG.TURN)==1 && Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_START,
-                            "Shop buttons only after turn one starts");
+                            "Shop buttons and sigil only after turn one starts");
                     view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
                     names.Add(e.Entity,e.Name);
                 }else if(evt.HasChangeEntity){
@@ -203,7 +203,34 @@ public sealed partial class LocalLobby {
         Require(stack.Count==0,"Incomplete power history");
     }
     int Value(int id,GAME_TAG tag){int v;return view[id].TryGetValue((int)tag,out v)?v:0;}
+    void VerifySigil(){
+        var d=Rows("DEITY").SingleOrDefault();
+        if(d==null){
+            Require(!names.ContainsValue("BG_OldGod") && !view.ContainsKey(SigilId) &&
+                !view[1].ContainsKey((int)GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID) &&
+                !view[1].ContainsKey((int)GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ) &&
+                !view[2].ContainsKey((int)GAME_TAG.BACON_OLD_GOD_ATTACK) &&
+                !view[2].ContainsKey((int)GAME_TAG.BACON_OLD_GOD_HEALTH),"No deity leakage");
+            return;
+        }
+        int dbid=int.Parse(d[2]),atk=int.Parse(d[4]),hp=int.Parse(d[5]);
+        Require(Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID)==dbid &&
+            Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ)==int.Parse(d[3]),"Lobby deity");
+        if(M(1)==0){
+            Require(!view.ContainsKey(SigilId),"No early sigil during chained opening choices");
+            return;
+        }
+        Require(names.Count(x=>x.Value=="BG_OldGod")==1 && names[SigilId]=="BG_OldGod" &&
+            Value(SigilId,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.SPELL &&
+            Value(SigilId,GAME_TAG.ZONE)==(int)TAG_ZONE.SECRET && Value(SigilId,GAME_TAG.CONTROLLER)==1 &&
+            Value(SigilId,GAME_TAG.BACON_DEITY_SIGIL)==1 && Value(SigilId,GAME_TAG.BACON_EVOLUTION_CARD_ID)==dbid &&
+            Value(SigilId,GAME_TAG.TAG_SCRIPT_DATA_NUM_6)==dbid &&
+            Value(SigilId,GAME_TAG.TAG_SCRIPT_DATA_NUM_2)==atk && Value(SigilId,GAME_TAG.TAG_SCRIPT_DATA_NUM_3)==hp &&
+            Value(2,GAME_TAG.BACON_OLD_GOD_ATTACK)==atk && Value(2,GAME_TAG.BACON_OLD_GOD_HEALTH)==hp,
+            "Deity snapshot and wire state");
+    }
     void Verify(){
+        VerifySigil();
         if(Done){
             int result=latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==2 && e.TagChange.Tag==(int)GAME_TAG.PLAYSTATE);
             int lastStrike=latest.FindLastIndex(e=>e.HasPowerStart && e.PowerStart.Type==PegasusGame.HistoryBlock.Type.ATTACK);
@@ -340,7 +367,72 @@ public sealed partial class LocalLobby {
             "Initial recruit with selected power and shop");
         t.Do("end");
     }
+    static void CheckSigil(){
+        var t=new LocalLobby();
+        foreach(ulong key in new ulong[]{3169066071,720}){
+            t.seed=key;t.drafting=true;t.ourHero=4;
+            t.view.Clear();t.names.Clear();
+#if ADMISSION
+            t.packets.Clear();
+#endif
+            t.opening=true;
+            t.ReadStep(-4);t.StartTable();
+            bool deity=key!=720;
+            Require(t.Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID)==(deity?130610:0) &&
+                t.Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ)==(deity?4:0) &&
+                !t.view.ContainsKey(SigilId) && t.ActionId("pick","0")==30,"Deity before hero selection");
+            t.TakeHero(t.draftId,new List<int>{HeroFirst});
+            t.opening=false;
+            t.Publish(new PegasusGame.PowerHistory());t.Verify();
+            if(deity)Require(t.Rows("DEITY").Single()[1]=="BGFYM_000" && t.sigilAttack==1 && t.sigilHealth==1,"Starting deity");
+            t.Do("buy",1);t.Do("play");
+            if(deity){
+                Require(t.names[11]=="BG36_110" && t.sigilAttack==3 && t.sigilHealth==2,"Joyous battlecry");
+                var list=t.latest;
+                int i=list.FindIndex(e=>e.HasSubSpellStart);
+                Require(i>0 && list[i-1].HasPowerStart && list[i-1].PowerStart.Type==PegasusGame.HistoryBlock.Type.POWER &&
+                    list[i-1].PowerStart.Source==11 && list[i-1].PowerStart.Target==0 &&
+                    list.Count(e=>e.HasSubSpellStart)==1 && list[i].SubSpellStart.SpellPrefabGuid==sigilImpact &&
+                    list[i].SubSpellStart.SourceEntityId==11 && list[i].SubSpellStart.TargetEntityIds.SequenceEqual(new[]{SigilId}) &&
+                    list[++i].HasSubSpellEnd,"Sigil effect in original POWER");
+                var tags=new[]{GAME_TAG.TAG_SCRIPT_DATA_NUM_2,GAME_TAG.TAG_SCRIPT_DATA_NUM_3,
+                    GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_ATK,GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_HEALTH,
+                    GAME_TAG.BACON_OLD_GOD_ATTACK,GAME_TAG.BACON_OLD_GOD_HEALTH};
+                for(int j=0;j<tags.Length;j++){
+                    var c=list[++i].TagChange;
+                    Require(c!=null && c.Entity==(j<4?SigilId:2) && c.Tag==(int)tags[j] && c.Value==(j%2==0?3:2),"Ordered sigil update");
+                }
+                Require(list[++i].HasPowerEnd,"Sigil inside POWER");
+            }
+            t.Do("end");
+            Require(t.M(1)==2 && !t.latest.Any(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact),
+                "No repeated gain on return");
+        }
+        // Additional legal scripts in this lobby, independent of shop rolls.
+        t=new LocalLobby{seed=3169066071,matchRules=FreeCards};
+        t.ReadStep(-4);t.ReadStep(30);t.StartTable();
+        foreach(var id in new[]{"BG36_108","BG36_371"}){
+            int dbid=int.Parse(t.PoolRows().Select(x=>x.Split('|')).Single(x=>x.Length>2 && x[2]==id)[1]);
+            t.Apply(new Command{key="grant",move=0,grant=dbid});
+            t.Do("play");
+        }
+        var sources=t.latest.Where(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact)
+            .Select(e=>t.names[e.SubSpellStart.SourceEntityId]);
+        Require(sources.SequenceEqual(new[]{"BG36_108","BG36_371"}) && t.sigilAttack==9 && t.sigilHealth==10,
+            "Spell and board listener update independently");
+        int offering=int.Parse(t.PoolRows().Select(x=>x.Split('|')).Single(x=>x.Length>2 && x[2]=="BG36_113")[1]);
+        t.Apply(new Command{key="grant",move=0,grant=offering});
+        t.Do("play");t.Do("end");
+        var gains=t.latest.Where(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact).ToList();
+        Require(gains.Count==2 && t.sigilAttack==13 && t.sigilHealth==12 &&
+            gains.Select(e=>e.SubSpellStart.SourceEntityId).Distinct().Count()==2 &&
+            gains.All(e=>t.names[e.SubSpellStart.SourceEntityId]=="BG36_113" &&
+                t.latest[t.latest.IndexOf(e)-1].PowerStart.TriggerKeyword==(int)GAME_TAG.DEATHRATTLE),
+            "Each reborn deathrattle updates once at its own combat source");
+        Console.WriteLine("Sigil draft, battlecry, spell, listener, reborn deathrattles and no-deity restart OK");
+    }
     public static void Check(){
+        CheckSigil();
         CheckOpening(61001,3,0);
         CheckOpening(61003,0,6,4,2);
         CheckOpening(61013,3,7);

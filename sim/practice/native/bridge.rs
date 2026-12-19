@@ -3,6 +3,8 @@ use taverngym::{Action,Game,RulesConfig,bot,cards::{db,CardId},state::{Item,Pend
 include!("policy.inc");
 
 thread_local! {
+    static END_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LAST_TIMING: std::cell::Cell<[u64;7]> = const { std::cell::Cell::new([0;7]) };
     static RESERVES: std::cell::Cell<[Option<CardId>;2]> = const {std::cell::Cell::new([None;2])};
     static TABLE: RefCell<Option<Game>> = const { RefCell::new(None) };
     static LEDGER: RefCell<String> = const { RefCell::new(String::new()) };
@@ -226,6 +228,11 @@ fn live_numbers(s:&mut String,g:&Game)->Option<()> {
 }
 fn recruit_rows(s:&mut String,g:&Game)->Option<()> {
     let p=&g.players[0];
+    if let Some(d)=&p.deity {
+        let card=db().get(d.card);
+        writeln!(s,"DEITY|{}|{}|{}|{}|{}|{}|{}",card.id,card.dbf,g.cfg.deity_threshold,d.atk,d.hp,
+            u8::from(d.golden),u8::from(d.reborn)).ok()?;
+    }
     for (i,v) in p.shop.iter().enumerate(){
         if v.kiljaeden_bonus>0{writeln!(s,"EXTRA|{i}|{}",v.kiljaeden_bonus).ok()?;}
         let price=g.slot_price(0,i).map_or("-".to_string(),|(n,h,_)|format!("{n}{}",if h{"血"}else{"金"}));
@@ -246,12 +253,17 @@ fn recruit_rows(s:&mut String,g:&Game)->Option<()> {
 // Called from the simulator after each real hook and after turn cleanup.
 // with_recruit temporarily moves the warband out of the player.
 fn end_snapshot(g:&Game,eid:u32,board:Option<&[Minion]>) {
+    let started=std::time::Instant::now();
     let mut copy=g.clone();
     if let Some(v)=board {copy.players[0].board=v.to_vec();}
     let mut s=format!("E|{eid}|{}\n",g.turn);
     if recruit_rows(&mut s,&copy).is_some() && live_numbers(&mut s,&copy).is_some(){
         END_STEPS.with(|slot|slot.borrow_mut().push_str(&s));
     }
+    END_NS.set(END_NS.get()+started.elapsed().as_nanos() as u64);
+}
+fn sigil_step(source:u32,card:&str,atk:i32,hp:i32){
+    FEEDS.with(|list|{writeln!(list.borrow_mut(),"SIGIL|{source}|{card}|{atk}|{hp}").ok();});
 }
 fn feed_step(pos:usize,food:&Minion,demon:u32,a:i32,h:i32,atk:i32,hp:i32,refill:u32){
     FEEDS.with(|list|{
@@ -267,6 +279,7 @@ fn observe_shop(card:&str,id:u32,a:i32,h:i32,atk:i32,hp:i32){
 struct ObservingEnd;
 impl Drop for ObservingEnd {
     fn drop(&mut self){
+        taverngym::SIGIL_OBSERVER.set(None);
         taverngym::END_OBSERVER.set(None);
         taverngym::FEED_OBSERVER.set(None);
         taverngym::SHOP_OBSERVER.set(None);
@@ -510,6 +523,9 @@ fn combat_view(g:&Game)->Option<String>{
     for frame in &r.frames{
         s.push_str("F\n");
         if let Some((a,b))=frame.observed_rally{writeln!(s,"RALLY|{a}|{b}").ok()?;}
+        for &(source,atk,hp) in &frame.observed_sigil{
+            writeln!(s,"SIGIL|{source}|{atk}|{hp}").ok()?;
+        }
         for &(source,hid,rally) in &frame.observed_gains{
             writeln!(s,"GAIN|{source}|{hid}|{}",u8::from(rally)).ok()?;
         }
@@ -544,6 +560,13 @@ unsafe fn read_record(key:&'static std::thread::LocalKey<RefCell<String>>,out:*m
     })).unwrap_or(-1)
 }
 
+// Read synchronously on the thread that committed the last native step.
+// Times in ns: combat (inclusive), frame copies, closing snapshots, replay, view,
+// game construction/clone and automatic moves (may include combat).
+#[unsafe(no_mangle)]
+pub extern "C" fn lobby_time_ns(index:u32)->u64 {
+    LAST_TIMING.get().get(index as usize).copied().unwrap_or(0)
+}
 unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize,native:bool,request:Request)->i32{
     if out.is_null() || cap==0 {return -1}
     std::panic::catch_unwind(|| slot.with(|cell|{
@@ -553,6 +576,7 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
         let four=native && action == -4;
         let mut ledger=String::new();
         let mut reserves=RESERVES.get();
+        let setup=std::time::Instant::now();
         let mut g=if action == -1 || four {
             let mut cfg=RulesConfig::from_json(include_str!("preset.json")).ok()?;
             // Reserve from the very same shuffled and lobby-filtered pool.
@@ -576,11 +600,19 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
             }
             game
         }else{table.as_ref()?.clone()};
+        let setup_ns=setup.elapsed().as_nanos() as u64;
         FEEDS.with(|list|list.borrow_mut().clear());
         let record=native && action==Action::EndTurn.encode() as i32;
+        if native {
+            taverngym::COMBAT_NS.set(0);
+            taverngym::FRAME_NS.set(0);
+            END_NS.set(0);
+        }
         let logging=g.cfg.record_log;
         if record{g.cfg.record_log=true;}
         if let Request::Grant(dbid)=request {
+            let _observer=ObservingEnd;
+            taverngym::SIGIL_OBSERVER.set(Some(sigil_step));
             grant(&mut g,dbid)?;
         }else if native && matches!(action,-10|-11) {
             if g.cfg.hero_choices!=4{return None}
@@ -597,6 +629,7 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
             if !g.legal_mask(0).get(n).copied().unwrap_or(false){return None}
             let _observer=native.then(||{
                 if !record{
+                    taverngym::SIGIL_OBSERVER.set(Some(sigil_step));
                     taverngym::FEED_OBSERVER.set(Some(feed_step));
                     taverngym::SHOP_OBSERVER.set(Some(observe_shop));
                 }
@@ -606,23 +639,32 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
             });
             g.apply_index(0,n).ok()?;
         }else if action!= -1 && action!= -2 && !four {return None}
+        let advancing=std::time::Instant::now();
         advance(&mut g,&mut ledger)?;
+        let advance_ns=advancing.elapsed().as_nanos() as u64;
         // Refill after real costs and their triggers. Timewarp currency,
         // reroll tokens and the other seven seats remain independent.
         if g.players[0].practice_flags & UNLIMITED!=0 && g.players[0].hero.is_some(){
             g.players[0].gold=99;
         }
         if record{g.cfg.record_log=logging;}
+        let combat=taverngym::COMBAT_NS.get();
+        let frames=taverngym::FRAME_NS.get();
+        let start=std::time::Instant::now();
         let replay=if record{combat_view(&g)?}else{String::new()};
+        let replay_ns=if record{start.elapsed().as_nanos() as u64}else{0};
         if record && !logging{
             for r in &mut g.last_combats {r.frames.clear();}
             g.log.clear();
         }
+        let start=std::time::Instant::now();
         let mut s=describe(view(&g)?)?;
+        let view_ns=start.elapsed().as_nanos() as u64;
         if native{s.push_str(&FEEDS.take());}
         if s.len()>cap{return None}
         unsafe{std::ptr::copy_nonoverlapping(s.as_ptr(),out,s.len());}
         if native && action != -2 {
+            LAST_TIMING.set([combat,frames,END_NS.get(),replay_ns,view_ns,setup_ns,advance_ns]);
             LEDGER.with(|out|*out.borrow_mut()=ledger);
             RESERVES.set(reserves);
             REPLAY.with(|slot|*slot.borrow_mut()=replay);

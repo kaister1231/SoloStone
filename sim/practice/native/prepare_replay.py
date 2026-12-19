@@ -104,12 +104,15 @@ edit('engine.rs', 'pub struct CombatFrame {', '    pub attacks: Vec<(EntityId, E
     #[serde(skip)]
     pub observed_rally: Option<(EntityId, EntityId)>,
     #[serde(skip)]
-    pub observed_gains: Vec<(EntityId, EntityId, bool)>,""")
+    pub observed_gains: Vec<(EntityId, EntityId, bool)>,
+    #[serde(skip)]
+    pub observed_sigil: Vec<(EntityId,i32,i32)>,""")
 edit('engine.rs', '    pub frame_attacks:', '    pub frame_attacks: Vec<(EntityId, EntityId)>,', """
     pub(crate) observed_origin: Option<(EntityId, bool)>,
-    observed_gains: Vec<(EntityId, EntityId, bool)>,""")
+    observed_gains: Vec<(EntityId, EntityId, bool)>,
+    pub(crate) observed_sigil: Vec<(EntityId,i32,i32)>,""")
 edit('engine.rs', 'frame_attacks: Vec::new()', 'frame_attacks: Vec::new(),',
-     '\n            observed_origin: None, observed_gains: Vec::new(),')
+     '\n            observed_origin: None, observed_gains: Vec::new(), observed_sigil: Vec::new(),')
 for file, call, ctx, origin in [
     ('combat.rs','            fx(ctx, me, defender);','ctx','(attacker, true)'),
     ('engine.rs','                dr(self, me);','self','(m.eid, false)'),
@@ -125,7 +128,7 @@ edit('engine.rs','fn add_to_hand_impl(', '        self.emit(Event::CardAdded { s
         }
 """,False)
 edit('engine.rs', 'pub fn frame(&mut self)', '        self.frames.push(CombatFrame {',
-     '\n            observed_rally: None,\n            observed_gains: std::mem::take(&mut self.observed_gains),')
+     '\n            observed_rally: None,\n            observed_sigil: std::mem::take(&mut self.observed_sigil),\n            observed_gains: std::mem::take(&mut self.observed_gains),')
 edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
             if ctx.g.cfg.record_log {
                 let hits = std::mem::take(&mut ctx.frame_attacks);
@@ -135,6 +138,50 @@ edit('combat.rs', 'pub fn run_rally(', '            ctx.src = prev_src;', """
                     frame.observed_rally = Some((attacker, defender));
                 }
             }""")
+
+# Observe actual deity gains at the same boundary as the rule, including
+# repeated callbacks. Carry the host instance through attached scripts.
+for file in ("minions", "aberrations", "spells", "tier7", "trinkets_p7"):
+    source=crate/"src/content"/(file+".rs")
+    body=source.read_text(encoding="utf8")
+    if "buff_deity(c, me.side," not in body: raise ValueError("Recheck deity observer for "+file)
+    source.write_text(body.replace("buff_deity(c, me.side,", "buff_deity(c, me.side, me.eid, Some(me.card),"),encoding="utf8")
+buddy=crate/"src/content/buddies_c.rs"
+body=buddy.read_text(encoding="utf8")
+key="buff_deity(\n                c,\n                side,"
+if body.count(key)!=2: raise ValueError("Recheck buddy deity observer")
+buddy.write_text(body.replace(key,key+" eid, None,"),encoding="utf8")
+edit("content/mod.rs","pub fn buff_deity(","side: Side,", " source: EntityId, card: Option<CardId>,")
+edit("content/mod.rs","pub fn buff_deity(", "        d.hp = d.hp.saturating_add(hp);", """
+        let stats=(d.atk,d.hp);
+        if c.owner[side] == Some(0) {
+            if c.combat {
+                if c.g.cfg.record_log { c.observed_sigil.push((source,stats.0,stats.1)); }
+            } else if let Some(record)=crate::SIGIL_OBSERVER.get() {
+                record(source,card.map_or("", |id|db().get(id).id.as_str()),stats.0,stats.1);
+            }
+        }""")
+
+# Wall time is diagnostic only. Never include it in Game, frames or the wire view.
+with (crate/"src/lib.rs").open("a",encoding="utf8") as lib:
+    lib.write("""
+pub type SigilObserver = fn(u32,&str,i32,i32);
+thread_local! {
+    pub static SIGIL_OBSERVER: std::cell::Cell<Option<SigilObserver>> = const { std::cell::Cell::new(None) };
+    pub static COMBAT_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    pub static FRAME_NS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+""")
+edit("combat.rs","pub fn simulate_combat(", "        self.simulate_combat_mode(a, b, ghost, None)", """
+        let started=std::time::Instant::now();
+        let result = """,False)
+edit("combat.rs","pub fn simulate_combat(", "        self.simulate_combat_mode(a, b, ghost, None)", """;
+        crate::COMBAT_NS.set(crate::COMBAT_NS.get()+started.elapsed().as_nanos() as u64);
+        result""")
+edit("engine.rs","pub fn frame(&mut self)", "        let start = self.frame_log_start",
+     "        let started=std::time::Instant::now();\n",False)
+edit("engine.rs","pub fn frame(&mut self)", "        });", """
+        crate::FRAME_NS.set(crate::FRAME_NS.get()+started.elapsed().as_nanos() as u64);""")
 
 # Query the simulator's own use limit independently of funds or a pending
 # choice. Reuse its calculation only in this temporary observer build.

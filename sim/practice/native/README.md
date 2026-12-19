@@ -60,6 +60,15 @@ python -B -X utf8 check_custom.py $lib
 - 在完整源码工作树中，给 check_table.ps1 追加 -Admission 可运行仓库的 NativeAdmission R7 规则。需要 global.json 指定的 .NET SDK 和仓库内 tests、engine 的源文件。默认独立检查不需要上述目录。
 - 只需测试原生入口时，在离线客户端关闭后备份 LocalLobby.dll 并替换为新编译的同名文件。退出离线副本后可恢复备份。F8、F9 使用独立插件，原生入口不依赖这两个插件。不要提交本机生成的源码、二进制、游戏资源或日志。
 
+## 神明印记与分段诊断
+
+模拟库和插件必须配套。先把新库放在持久目录，再用它的绝对路径编译插件。更名、移动或替换模拟库后重新编译。新接口 `lobby_time_ns` 只读取当前线程最近一次成功提交的计时。重建时需要本版 `prepare_replay.py` 和 `bridge.rs`。
+
+- 普通开局看 GameEntity 的神明编号与召唤门槛。选将和额外选择完成后，首次招募才创建本地玩家的 `BG_OldGod`。在有神明的局里真实拖买、打出欢悦，检查原生印记闪动一次、悬停攻血、继续购物和战斗回店。再开无神明局检查残留。
+- 对照同进程的 `BepInEx/LogOutput.log` 和 `Logs` 下对应场次的 `Power.log`。用 `Sigil readback` 对照预期、玩家、印记脚本和预览覆盖值。普通开局首次强化前可以没有覆盖值。用 `Task begin`、`Task end` 的 id 对照 PowerTaskList。慢调用或异常查 `Task call`，再看 `Session failure`、`Session exception`、`Session Unity exception`、`phase=quit` 或 `phase=processExit`。原生崩溃、强制结束和日志未刷盘都可能没有末条记录。
+- `Timing session` 的 `openingReady` 包含用户选将，`afterPick` 从提交选将算起，`combatVisible` 是可见战斗阶段跨度。任务 `spanUs` 含等待，`syncUs` 仅统计准备、执行与结束方法的同步区间，差额也可能包含资源加载和调度。`maxFrameUs` 是本局主线程 Update 的最大间隔。
+- `Timing step` 的 `engineUs` 包含建局或克隆、自动行动、战斗、快照和视图生成。自动行动 `advanceUs` 可能包含战斗，`combatUs` 包含全桌战斗和帧复制 `framesUs`，这些值有重叠。`closingUs`、`replayUs`、`viewUs` 分别为收尾快照、战斗回放文本和当前视图生成。`bytes` 只计桥接返回的字节。`Timing packets` 分开记录组包、同步下发和历史条数。客户端接收对象，不为计数额外序列化。后台验收的下发包含测试反序列化与校验，不能推断实机帧率。
+
 ## 卡面字段验收
 
 模拟器、客户端语言、适配器和卡库版本需对应。使用按上节准备的编译工程和安装了 UnityPy 的 Python 环境。将 $engine 指向该工程，$audit 指向新的独立目录。先执行构建，回到本目录后运行以下命令。

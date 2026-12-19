@@ -70,6 +70,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
             Hook(h,home,"LabelFanModes","LeaveNativeLabel");
             Hook(h,home,"DisableMode","EnableButton");
             InstallTable(h);
+            InstallDiagnostics(h);
             enabledHere=true;
             Logger.LogInfo("Offline lobby bindings ready");
         }catch(Exception ex){
@@ -270,7 +271,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     }
     void Update(){
         if(!enabledHere || !SceneMgr.IsInitialized())return;
-        if(sessionOpen){TableFrame();return;}
+        if(sessionOpen){MeasureFrame();TableFrame();return;}
         OpenPendingRules();
         if(ruleMenu){if(Input.GetKeyDown(KeyCode.Escape))ToggleRules();return;}
         if(previewOnce){

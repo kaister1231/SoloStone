@@ -39,6 +39,7 @@ public sealed partial class LocalLobby {
                 var diff=new PegasusGame.PowerHistory();
                 Project(diff,cmd);
                 HandHistory(diff,prior);
+                SyncSigil(diff,source,false);
                 if(diff.List.Count==0)continue;
                 GrowthHistory(diff,cmd,bonusBefore);
                 BeginBlock(packet,PegasusGame.HistoryBlock.Type.TRIGGER,source,0);
@@ -71,8 +72,17 @@ public sealed partial class LocalLobby {
     sealed class FightFrame {
         public readonly Dictionary<string,Fighter> units=new Dictionary<string,Fighter>();
         public string[] rally;
+        public readonly List<string[]> sigil=new List<string[]>();
         public readonly List<string[]> gains=new List<string[]>();
         public readonly List<string[]> strikes=new List<string[]>();
+    }
+    void CombatSigil(PegasusGame.PowerHistory h,FightFrame frame,Dictionary<string,Fighter> old){
+        foreach(var gain in frame.sigil){
+            Fighter host;
+            int source=old.TryGetValue(gain[1],out host) && host.side==1?host.Id:SigilId;
+            bool died=source!=SigilId && !frame.units.ContainsKey(gain[1]) && host.piece.flags.ContainsKey(GAME_TAG.DEATHRATTLE);
+            SigilGain(h,source,int.Parse(gain[2]),int.Parse(gain[3]),true,died);
+        }
     }
     void CombatGains(PegasusGame.PowerHistory h,PegasusGame.PowerHistory packet,FightFrame step,
         Dictionary<string,Fighter> old,bool rally){
@@ -120,6 +130,7 @@ public sealed partial class LocalLobby {
             var r=line.Split('|');
             if(r[0]=="F"){frame=new FightFrame();frames.Add(frame);continue;}
             if(r[0]=="RALLY"){frame.rally=r;continue;}
+            if(r[0]=="SIGIL"){frame.sigil.Add(r);continue;}
             if(r[0]=="GAIN"){frame.gains.Add(r);continue;}
             if(r[0]=="A"){frame.strikes.Add(r);continue;}
             if(r[0]!="U")continue;
@@ -155,6 +166,7 @@ public sealed partial class LocalLobby {
         SetTag(h,3,GAME_TAG.HERO_ENTITY,opp);SetTag(h,3,GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(header[3]));
         int hits=0,skipped=0,fallen=0,summoned=0;
         foreach(var u in frames[0].units.Values)SpawnFighter(h,u);
+        CombatSigil(h,frames[0],frames[0].units);
         Pause(h,1500);
         EndBlock(h);
         var old=frames[0].units;
@@ -238,6 +250,7 @@ public sealed partial class LocalLobby {
                 foreach(var u in now.Values.Where(v=>!added.Contains(v)))
                     Delta(h,u.Id,GAME_TAG.ZONE_POSITION,old[u.key].slot,u.slot);
                 CombatGains(h,packet,step,old,false);
+                CombatSigil(h,step,old);
                 foreach(var u in added){
                     // A reborn unit is a new entity. Keep the old body in
                     // the graveyard and attribute the summon to that body.
@@ -261,7 +274,10 @@ public sealed partial class LocalLobby {
                 }
                 if(source==0 || dead.Count!=0)EndBlock(h);
             }
-            else CombatGains(h,packet,step,old,false);
+            else {
+                CombatGains(h,packet,step,old,false);
+                CombatSigil(h,step,old);
+            }
             if(source!=0)EndBlock(h);
             old=now;
         }

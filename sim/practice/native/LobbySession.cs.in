@@ -3,6 +3,78 @@ public sealed partial class LocalLobby {
     bool sessionOpen,sent,leaving;
     float stageAt,checkAt;
     void Trace(string msg){Logger.LogInfo(msg);}
+    long launchStamp,lastFrame,maxGap,combatStamp,pickStamp;
+    int currentTask,unityErrors;
+    void TimingMark(string phase,long since){
+        Trace("Timing session phase="+phase+" rev="+revision+" elapsedMs="+Micros(Stamp()-since)/1000+
+            " maxFrameUs="+Micros(maxGap)+" task="+currentTask);
+    }
+    void MeasureFrame(){
+        long now=Stamp();
+        maxGap=Math.Max(maxGap,now-lastFrame);lastFrame=now;
+    }
+    // Measure synchronous processor calls separately from the full task span,
+    // which can include animation, asset loading and multiple Unity frames.
+    struct TaskSample {public long start;public int id;}
+    long taskStamp,activeStamp,activeTicks;
+    int callDepth;
+    static void TaskEnter(PowerProcessor __instance,MethodBase __originalMethod,out TaskSample __state){
+        __state=new TaskSample();
+        if(host==null || !host.sessionOpen)return;
+        var task=__instance.GetCurrentTaskList();
+        if(task==null)return;
+        __state.id=task.GetId();
+        if(__originalMethod.Name=="PrepareHistoryForCurrentTaskList"){
+            host.currentTask=__state.id;
+            host.taskStamp=Stamp();host.activeTicks=0;host.callDepth=0;
+            host.Trace("Task begin id="+__state.id+" rev="+host.revision+" maxFrameUs="+Micros(host.maxGap));
+        }
+        __state.start=Stamp();
+        if(host.currentTask==__state.id && host.callDepth++==0)host.activeStamp=__state.start;
+    }
+    static void TaskLeave(MethodBase __originalMethod,TaskSample __state,Exception __exception){
+        if(__state.start==0 || host==null || !host.sessionOpen)return;
+        long now=Stamp(),work=Micros(now-__state.start);
+        if(__exception!=null || work>=5000)
+            host.Trace("Task call id="+__state.id+" method="+__originalMethod.Name+" syncUs="+work+
+                " exception="+(__exception==null?"none":__exception.GetType().Name));
+        if(host.currentTask!=__state.id || host.callDepth==0)return;
+        // End can be called synchronously inside Do. Count overlapping intervals once.
+        if(--host.callDepth==0)host.activeTicks+=now-host.activeStamp;
+        if(__originalMethod.Name=="EndCurrentTaskList" && __exception==null){
+            long active=host.activeTicks+(host.callDepth>0?now-host.activeStamp:0);
+            host.Trace("Task end id="+__state.id+" rev="+host.revision+" spanUs="+Micros(now-host.taskStamp)+
+                " syncUs="+Micros(active)+" maxFrameUs="+Micros(host.maxGap));
+            host.currentTask=host.callDepth=0;
+        }
+    }
+    void InstallDiagnostics(Harmony h){
+        try{
+            foreach(string name in new[]{"PrepareHistoryForCurrentTaskList","DoCurrentTaskList","EndCurrentTaskList"})
+                h.Patch(Need(typeof(PowerProcessor),name),prefix:new HarmonyMethod(Need(typeof(LocalLobby),"TaskEnter")),
+                    finalizer:new HarmonyMethod(Need(typeof(LocalLobby),"TaskLeave")));
+        }catch(Exception e){Logger.LogWarning("Task timing unavailable "+e.GetType().Name);}
+        AppDomain.CurrentDomain.UnhandledException+=Unhandled;
+        AppDomain.CurrentDomain.ProcessExit+=ProcessExit;
+        Application.logMessageReceived+=UnityError;
+    }
+    void ProcessExit(object sender,EventArgs e){
+        if(sessionOpen)TimingMark("processExit",launchStamp);
+    }
+    void Unhandled(object sender,UnhandledExceptionEventArgs e){
+        if(sessionOpen)Trace("Session exception type="+e.ExceptionObject.GetType().Name+" terminating="+e.IsTerminating+
+            " rev="+revision+" task="+currentTask);
+    }
+    void UnityError(string message,string stack,LogType level){
+        if(sessionOpen && level==LogType.Exception && unityErrors++<4)
+            Trace("Session Unity exception rev="+revision+" task="+currentTask);
+    }
+    void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
+    void OnDestroy(){
+        AppDomain.CurrentDomain.UnhandledException-=Unhandled;
+        AppDomain.CurrentDomain.ProcessExit-=ProcessExit;
+        Application.logMessageReceived-=UnityError;
+    }
     static bool Table {get{return host!=null && host.sessionOpen && Offline();}}
     static bool AllowPickerRoute(){return !Table;}
     static PropertyInfo profile,pendingReward,pendingMatch;
@@ -91,7 +163,11 @@ public sealed partial class LocalLobby {
         bool busy=wait || combat || Pending || Done || front.IsInTargetMode();
         bool changed=buttonRevision!=revision || busy!=buttonBusy || combat!=fighting || wait!=closing;
         closing=wait;
-        if(combat!=fighting)Trace("Combat visible="+combat);
+        if(combat!=fighting){
+            if(combat)combatStamp=Stamp();
+            else if(combatStamp!=0)TimingMark("combatVisible",combatStamp);
+            Trace("Combat visible="+combat);
+        }
         fighting=combat;
         if(changed){
             buttonBusy=busy;
@@ -183,7 +259,7 @@ public sealed partial class LocalLobby {
         if(!Table)return true;
         if(!host.sent && !host.leaving){
             host.sent=true;
-            try{host.opening=true;host.StartTable();}catch(Exception e){host.Fail(e);}
+            try{host.TimingMark("tableRequested",host.launchStamp);host.opening=true;host.StartTable();}catch(Exception e){host.Fail(e);}
         }
         return false;
     }
@@ -289,9 +365,7 @@ public sealed partial class LocalLobby {
             shownCoins=amount;
         }
     }
-    bool opening;
-    void Send(int id,IProtoBuf packet){
-        if(id==14 && opening)return;
+    void Deliver(int id,IProtoBuf packet){
         var dispatcher=(Networking.QueueDispatcher)Network.Get().QueueDispatcher;
         dispatcher.OnGamePacketReceived(new PegasusPacket(id,0,packet),null);
     }
@@ -308,6 +382,8 @@ public sealed partial class LocalLobby {
         if(DialogManager.Get()==null || DialogManager.Get().ShowingDialog())return;
         try{
             if(wardrobe || ruleMenu || rulesAfter>=0)return;
+            launchStamp=lastFrame=pickStamp=Stamp();maxGap=combatStamp=taskStamp=0;
+            currentTask=unityErrors=callDepth=0;activeTicks=activeStamp=0;
             ResetGallery();
             matchRules=probe?0:chosenRules;
             Trace("Custom rules="+matchRules);
@@ -358,10 +434,14 @@ public sealed partial class LocalLobby {
             Expect("m_nextMissionId",3414);
             Send(16,new PegasusGame.GameSetup{Board=71,BoardLayout=0,MaxSecretZoneSizePerPlayer=5,
                 MaxSecretsPerPlayer=5,MaxQuestsPerPlayer=3,MaxFriendlyMinionsPerPlayer=7,DisconnectWhenStuckSeconds=120});
+            TimingMark("staged",launchStamp);
             Logger.LogInfo("Native table staged");
         }catch(Exception e){Fail(e);}
     }
-    void Fail(Exception e){Logger.LogError(e);leaving=true;}
+    void Fail(Exception e){
+        Trace("Session failure type="+e.GetType().Name+" rev="+revision+" task="+currentTask);
+        Logger.LogError(e);leaving=true;
+    }
     bool PauseSession(){
         if(!sessionOpen)return false;
         leaving=true;return true;
@@ -489,6 +569,17 @@ public sealed partial class LocalLobby {
         if(front==null || front.GetGameEntity()==null)return;
         var player=front.GetFriendlySidePlayer();
         var hero=front.GetEntity(ourHero);
+        if(sigilDbid!=0){
+            var sigil=front.GetEntity(SigilId);
+            Trace("Sigil readback rev="+revision+" expected="+sigilDbid+"/"+sigilAttack+"/"+sigilHealth+
+                " global="+front.GetGameEntity().GetTag(GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID)+
+                " req="+front.GetGameEntity().GetTag(GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ)+
+                " player="+(player==null?"missing":player.GetTag(GAME_TAG.BACON_OLD_GOD_ATTACK)+"/"+player.GetTag(GAME_TAG.BACON_OLD_GOD_HEALTH))+
+                " entity="+SigilId+" state="+(sigil==null?"missing":sigil.GetTag(GAME_TAG.BACON_DEITY_SIGIL)+"/"+
+                (TAG_ZONE)sigil.GetTag(GAME_TAG.ZONE)+" sdn="+sigil.GetTag(GAME_TAG.TAG_SCRIPT_DATA_NUM_2)+"/"+
+                sigil.GetTag(GAME_TAG.TAG_SCRIPT_DATA_NUM_3)+" preview="+sigil.GetTag(GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_ATK)+"/"+
+                sigil.GetTag(GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_HEALTH)));
+        }
         int gold=player==null?-1:player.GetTag(GAME_TAG.RESOURCES)-player.GetTag(GAME_TAG.RESOURCES_USED);
         bool identity=hero!=null && hero.GetCardId()==Appearance(Rows("I")[0][2]);
         if(!front.IsResponsePacketBlocked())foreach(var trinket in trinkets.Values){
@@ -600,6 +691,7 @@ public sealed partial class LocalLobby {
             foreach(var pair in previous)pair.Key.SetValue(GameMgr.Get(),pair.Value);
             if(countdownText!=null)countdownText.SetActive(true);
             countdownText=null;
+            TimingMark("closed",launchStamp);
             previous.Clear();sessionOpen=false;requested=mode==SceneMgr.Mode.BACON;
             RestoreTokens();tokenFailure=false;shownCoins=-1;nextWallet=0;
             leaving=opening=drafting=sent=false;pendingHero=null;walletFrame=null;
@@ -620,6 +712,7 @@ public sealed partial class LocalLobby {
                     }
                     if(Time.frameCount<commitFrame)return;
                     var ids=pendingHero;pendingHero=null;
+                    pickStamp=Stamp();
                     TakeHero(pendingOffer,ids);
                     if(!drafting){HideWallet();observeAfter=now+.5f;}
                     return;
@@ -634,6 +727,8 @@ public sealed partial class LocalLobby {
                         }
                         return;
                     }
+                    TimingMark("openingReady",launchStamp);
+                    if(ourHero>=HeroFirst)TimingMark("afterPick",pickStamp);
                     opening=false;
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
