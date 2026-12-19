@@ -123,3 +123,22 @@ upgraded = group(after, 'B')[0]
 assert upgraded[4] == '7' and upgraded[2] != before[2] and upgraded[5] == before[5]
 assert group(after, 'S') == group(r, 'S') and not group(after, 'H')
 print('Tier-relative spell 6 -> 7, preserved stats and untouched shop OK')
+
+# Shop drops are native-only, not purchases or training actions. A round trip
+# must preserve the whole snapshot and the next random draw on normal gold.
+def normal_shop():
+    return act(step(-4), 'pick')
+
+before = normal_shop()
+expected = act(before, 'roll')
+r = normal_shop()
+slots = group(r, 'SLOT')
+assert len(slots) == 4 and len({s[2] for s in slots}) == len(slots)
+stride = int(slots[0][3]) - int(slots[1][3])
+for invalid in (int(slots[0][3]) - len(slots), int(slots[-1][3]) - stride, -2147483648):
+    assert lib.lobby_step(722, invalid, buf, len(buf)) == -1 and step(-2) == before
+for source, dest in [(3, 0), (0, 0), (0, 3)]:
+    r = step(int(slots[source][3]) - dest)
+    assert group(r, 'M') == group(before, 'M')
+assert r == before and act(r, 'roll') == expected
+print('Shop positions, invalid indices, gold and next refresh OK')

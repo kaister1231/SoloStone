@@ -55,7 +55,7 @@ public sealed partial class LocalLobby {
                 host.Boundary(host.drafting?"draft":"opening");
             }
             host.currentTask=__state.id;
-            host.WatchShopTransfer(task);
+            host.WatchShopTask(task);
             host.taskStamp=Stamp();host.activeTicks=0;host.callDepth=0;
             host.Trace("Task begin id="+__state.id+" rev="+host.revision+" maxFrameUs="+Micros(host.maxGap)+host.Context(Stamp()));
         }
@@ -77,6 +77,7 @@ public sealed partial class LocalLobby {
                 " syncUs="+Micros(active)+" maxFrameUs="+Micros(host.maxGap)+host.Context(now));
             if(host.shopTask==__state.id && host.shopZone!=null){
                 host.shopEnded=true;
+                host.shopEndFrame=Time.frameCount;
                 host.ReadShopLayout("taskEnd");
             }
             host.currentTask=host.callDepth=0;
@@ -86,31 +87,62 @@ public sealed partial class LocalLobby {
     // A layout may finish before EndCurrentTaskList, or asynchronously after it.
     ZonePlay shopZone;
     int shopTask,shopRevision,shopBought,shopSamples;
-    bool shopEnded,shopLayoutBefore,shopLayoutAfter;
+    int shopSource,shopEndFrame;
+    const int MaxShopSamples=64;
+    string shopAction,shopOld;
+    bool shopEnded,shopLayoutBefore,shopLayoutAfter,shopSampled;
     void StopShopWatch(){
         try{if(shopZone!=null)shopZone.RemoveUpdateLayoutCompleteCallback(ShopLayoutComplete);}
         catch(Exception ex){Trace("Shop layout detach unavailable "+ex.GetType().Name);}
         shopZone=null;
     }
-    void WatchShopTransfer(PowerTaskList task){
-        if(shopSamples>=24 || (shopZone!=null && shopRevision==revision && shopTask==task.GetId()))return;
+    partial void ObserveShopCommand(Command command){
+        if(command.key!="roll" && command.key!="buy")return;
+        var item=command.piece??cards.FirstOrDefault(c=>c.zone=="S");
+        if(item!=null)StartShopWatch(command.key,command.key=="buy"?item.id:command.source,
+            revision+1,-1,item.id,item.Owner);
+    }
+    void StartShopWatch(string action,int source,int version,int task,int id,int owner){
+        StopShopWatch();
+        if(shopSamples>=MaxShopSamples)return;
+        shopSamples++;
+        shopEndFrame=Time.frameCount;
+        shopAction=action;shopSource=source;shopTask=task;shopRevision=version;
+        shopBought=action=="buy"?source:0;
+        shopEnded=shopLayoutBefore=shopLayoutAfter=shopSampled=false;
+        shopOld=String.Join(",",cards.Where(p=>p.zone=="S").Select(p=>p.id.ToString()).ToArray());
+        try{
+            var e=GameState.Get().GetEntity(id);
+            shopZone=ZoneMgr.Get().FindZoneForTags(owner,TAG_ZONE.PLAY,e.GetCardType(),e) as ZonePlay;
+            if(shopZone==null || !shopZone.AddUpdateLayoutCompleteCallback(ShopLayoutComplete))
+                Trace("Shop layout unavailable rev="+version+" task="+task);
+            if(shopZone!=null)ReadShopLayout("before");
+        }catch(Exception ex){Trace("Shop layout probe unavailable "+ex.GetType().Name);}
+    }
+    void WatchShopTask(PowerTaskList task){
+        if(shopZone==null && shopSamples>=MaxShopSamples)return;
+        if(shopZone!=null && shopRevision==revision && shopTask==task.GetId())return;
         try{
             foreach(var entry in task.GetTaskList()){
-                var meta=entry.GetPower() as Network.HistMetaData;
+                var power=entry.GetPower();
+                var block=power as Network.HistBlockStart;
+                if(shopZone!=null && shopTask<0 && shopRevision==revision && shopAction!="buy" && block!=null &&
+                    block.Entities!=null && block.Entities.Contains(shopSource)){
+                    shopTask=task.GetId();
+                    ReadShopLayout("taskBegin");
+                    return;
+                }
+                var meta=power as Network.HistMetaData;
                 if(meta==null || meta.MetaType!=PegasusGame.HistoryMeta.Type.CONTROLLER_AND_ZONE_CHANGE)continue;
                 var info=meta.Info;
                 if(info==null || info.Count!=5 || info[3]!=(int)TAG_ZONE.PLAY || info[4]!=(int)TAG_ZONE.HAND)continue;
-                StopShopWatch();
-                shopTask=task.GetId();shopRevision=revision;shopBought=info[0];shopSamples++;
-                shopEnded=shopLayoutBefore=shopLayoutAfter=false;
-                var e=GameState.Get().GetEntity(shopBought);
-                shopZone=ZoneMgr.Get().FindZoneForTags(info[1],TAG_ZONE.PLAY,e.GetCardType(),e) as ZonePlay;
-                if(shopZone==null || !shopZone.AddUpdateLayoutCompleteCallback(ShopLayoutComplete))
-                    Trace("Shop layout unavailable rev="+revision+" task="+shopTask);
+                if(shopZone!=null && shopRevision==revision && shopBought==info[0]){
+                    shopTask=task.GetId();ReadShopLayout("taskBegin");
+                }else StartShopWatch("buy",info[0],revision,task.GetId(),info[0],info[1]);
                 break;
             }
         }catch(Exception ex){
-            shopSamples=24;
+            shopSamples=MaxShopSamples;
             Trace("Shop layout probe unavailable "+ex.GetType().Name);
         }
     }
@@ -124,18 +156,21 @@ public sealed partial class LocalLobby {
         try{
             var camera=Camera.main;
             var slots=new List<string>();
-            foreach(var card in shopZone.GetCards().Take(12)){
+            foreach(var card in shopZone.GetCards()){
                 var e=card==null?null:card.GetEntity();
                 if(e==null){slots.Add("-");continue;}
                 var actor=card.GetActor();
                 string x=camera==null || actor==null?"?":
                     Mathf.RoundToInt(camera.WorldToScreenPoint(actor.transform.position).x).ToString();
-                slots.Add(e.GetEntityId()+":"+e.GetTag(GAME_TAG.ZONE_POSITION)+"/"+card.GetZonePosition()+"@"+x);
+                slots.Add(e.GetEntityId()+":"+e.GetTag(GAME_TAG.ZONE_POSITION)+"/"+card.GetZonePosition()+
+                    "/"+card.GetPredictedZonePosition()+"@"+x);
             }
             Trace("Shop layout rev="+shopRevision+" task="+shopTask+" bought="+shopBought+" stage="+stage+
+                " action="+shopAction+" source="+shopSource+" prior="+shopOld+" count="+slots.Count+
+                " pending="+ZoneMgr.Get().HasUnresolvedLocalChange()+" predicted="+ZoneMgr.Get().HasPredictedPositions()+
                 " reserved="+shopZone.GetSlotMousedOver()+" blocked="+shopZone.IsBlockingLayout()+
                 " blockers="+shopZone.GetLayoutBlockerCount()+" dirty="+shopZone.IsLayoutDirty()+
-                " updating="+shopZone.IsUpdatingLayout()+" list[id:tag/card@px]="+String.Join(",",slots));
+                " updating="+shopZone.IsUpdatingLayout()+" list[id:tag/card/predicted@px]="+String.Join(",",slots));
         }catch(Exception ex){Trace("Shop layout read unavailable "+ex.GetType().Name);}
     }
     void InstallDiagnostics(Harmony h){
@@ -571,6 +606,8 @@ public sealed partial class LocalLobby {
         host.Logger.LogInfo("Option "+__0+" "+__1+" "+__2+" "+__3+" "+__4);
         try{
             if(!host.leaving){
+                if(host.pendingShopDrop!=null)return false;
+                if(host.QueueShopDrop(__0,__1,__2,__3,__4,Time.frameCount))return false;
                 bool purchase=host.observeInput && host.IsPurchase(__0,__1,__2);
                 host.SubmitOption(__0,__1,__2,__3,__4);
                 if(purchase && __0!=host.revision){
@@ -656,6 +693,10 @@ public sealed partial class LocalLobby {
         }
     }
     void Deliver(int id,IProtoBuf packet){
+        if(id==(int)PegasusGame.NAckOption.PacketID.ID && shopZone!=null){
+            shopEnded=true;shopEndFrame=Time.frameCount;
+            ReadShopLayout("reject");
+        }
         if(id==17 && giftOfferSource!=0)
             GiftLog("choice sent source="+giftOfferSource+"/"+GiftDiscover);
         var dispatcher=(Networking.QueueDispatcher)Network.Get().QueueDispatcher;
@@ -715,7 +756,8 @@ public sealed partial class LocalLobby {
                 previewCapacity=M(2);
                 foreach(var token in replay.Split(',')){
                     int action;
-                    if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action>=-13 && action<=-10)) && (action<0 || !actions.ContainsValue(action))))
+                    if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action>=-13 && action<=-10)) &&
+                        !IsShopMove(action) && (action<0 || !actions.ContainsValue(action))))
                         throw new InvalidDataException("Illegal preview move");
                     int previousTurn=M(1);
                     ReadStep(action);
@@ -969,7 +1011,17 @@ public sealed partial class LocalLobby {
             inSync && (!observeInput || Done || !front.IsResponsePacketBlocked()))observed=revision;
     }
     void TableFrame(){
-        if(shopZone!=null && (shopLayoutAfter || revision!=shopRevision))StopShopWatch();
+        if(shopZone!=null){
+            if(revision!=shopRevision)StopShopWatch();
+            else if(!shopEnded && shopTask<0 && Time.frameCount>shopEndFrame+30){
+                // Prediction can consume the entire block before a task runs.
+                ReadShopLayout("noTask");StopShopWatch();
+            }
+            else if(shopEnded && Time.frameCount>shopEndFrame+1){
+                if(!shopSampled){shopSampled=true;ReadShopLayout("after");}
+                if(shopLayoutAfter || Time.frameCount>shopEndFrame+30)StopShopWatch();
+            }
+        }
         var scene=SceneMgr.Get();if(scene==null)return;
         var mode=scene.GetMode();
         float now=Time.realtimeSinceStartup;
@@ -1007,6 +1059,14 @@ public sealed partial class LocalLobby {
             try{
                 var front=GameState.Get();
                 if(front==null || front.GetGameEntity()==null)return;
+                if(pendingShopDrop!=null){
+                    var drop=pendingShopDrop;
+                    if(drop.frame!=Time.frameCount && drop.version==revision){
+                        StartShopWatch("drop",drop.piece.id,revision+1,-1,drop.piece.id,drop.piece.Owner);
+                        FlushShopDrop(Time.frameCount);
+                    }else if(drop.version!=revision)pendingShopDrop=null;
+                    return;
+                }
                 PrepareGallery();GrantFrame();
                 if(drafting){
                     RetryReplacement();
@@ -1171,7 +1231,7 @@ public sealed partial class LocalLobby {
         if(observeInput)ObserveShop();
         if(queuedVersion<0 || Time.frameCount<=queuedFrame)return;
         int version=queuedVersion;queuedVersion=-1;
-        if(version!=revision || !Table || applying || leaving || opening || Pending || Done ||
+        if(version!=revision || pendingShopDrop!=null || !Table || applying || leaving || opening || Pending || Done ||
             (DialogManager.Get()!=null && DialogManager.Get().ShowingDialog()))return;
         try{
             var input=InputManager.Get();

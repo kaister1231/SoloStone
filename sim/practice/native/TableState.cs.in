@@ -458,6 +458,7 @@ public sealed partial class LocalLobby {
         Send(19,turn);
     }
     void StartTable(){
+        pendingShopDrop=null;
         StartPack();
         try{BuildTable();}finally{EndPack("opening");}
     }
@@ -569,6 +570,8 @@ public sealed partial class LocalLobby {
 
     sealed class Piece {
         public int id;
+        public int shopMoveBase;
+        public string shopId;
         public string zone;
         public string[] row;
         public int Position {get{return int.Parse(row[1])+1;}}
@@ -796,6 +799,12 @@ public sealed partial class LocalLobby {
         GAME_TAG.MAGNETIC_TO_RACE,GAME_TAG.CLASS,GAME_TAG.MULTIPLE_CLASSES,GAME_TAG.IS_BACON_POOL_MINION};
     Piece ReadPiece(string zone,string[] row,string[] snapshot=null){
         var piece=new Piece{zone=zone,row=row};
+        if(zone=="S"){
+            // Spells have no minion instance. A slot id follows the offer,
+            // even through a permutation of identical cards.
+            var slot=Rows("SLOT").Single(s=>s[1]==row[1]);
+            piece.shopId=slot[2];piece.shopMoveBase=int.Parse(slot[3]);
+        }
         var flags=piece.flags;
         var state=snapshot??Rows("K").FirstOrDefault(x=>x[1]==zone && x[2]==row[1]);
         if(state!=null){
@@ -963,6 +972,33 @@ public sealed partial class LocalLobby {
         if(purchase)SetTag(h,prior.id,GAME_TAG.NUM_TURNS_IN_HAND,1);
         if(zone!=prior.Zone || position!=prior.Position)SetTag(h,prior.id,GAME_TAG.ZONE_POSITION,position);
     }
+    void RetireShop(PegasusGame.PowerHistory h,List<Piece> old){
+        var kept=new HashSet<string>(Rows("SLOT").Select(s=>s[2]));
+        var gone=old.Where(p=>p.zone=="S" && !kept.Contains(p.shopId)).ToList();
+        foreach(var p in gone){
+            old.Remove(p);
+            RemoveEffects(h,p.id);
+            SetTag(h,p.id,GAME_TAG.ZONE_POSITION,0);
+            SetTag(h,p.id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
+        }
+        foreach(var p in gone){
+            RemoveBuy(h,p.id);
+            SetTag(h,BuySource(p.id),BuyTarget,0);
+        }
+    }
+    // Native MOVE_MINION first closes the gap, then inserts at the requested
+    // position. Even an unchanged drop needs an empty block for prediction.
+    static void ShopPositions(PegasusGame.PowerHistory h,List<Piece> before,Piece moved,int to){
+        if(moved.Position==to)return;
+        var rest=before.Where(p=>p.zone=="S" && p!=moved).OrderByDescending(p=>p.Position).ToList();
+        foreach(var p in rest.Where(p=>p.Position>moved.Position))
+            SetTag(h,p.id,GAME_TAG.ZONE_POSITION,p.Position-1);
+        SetTag(h,moved.id,GAME_TAG.ZONE_POSITION,to);
+        foreach(var p in rest){
+            int pos=p.Position>moved.Position?p.Position-1:p.Position;
+            if(pos>=to)SetTag(h,p.id,GAME_TAG.ZONE_POSITION,pos+1);
+        }
+    }
     void Project(PegasusGame.PowerHistory h,Command command){
         if(command==null)bonuses=null;
         var stats=Rows("G").FirstOrDefault();
@@ -974,7 +1010,10 @@ public sealed partial class LocalLobby {
         }
         var old=new List<Piece>(cards);
         var next=new List<Piece>();
-        var moved=command==null?null:command.piece;
+        bool shopMove=command!=null && command.key=="shopMove";
+        if(shopMove)ShopPositions(h,old,command.piece,command.position);
+        if(command!=null && command.key=="roll")RetireShop(h,old);
+        var moved=command==null || shopMove?null:command.piece;
         if(command!=null && (command.key=="use" || command.key=="power") && command.target>0){
             // Hand-targeted activations discard the selected copy. Retire it
             // before matching existing copies, including identical blood gems.
@@ -999,7 +1038,8 @@ public sealed partial class LocalLobby {
             // Match existing copies first. A bought card is appended to the hand.
             bool inserted=dest=="B" && zone==dest && moved!=null && moved.row[2]==row[2] &&
                 command.position==item.Position;
-            var prior=inserted?null:old.FirstOrDefault(a=>a.zone==zone && a.row[2]==row[2] && a.instance==item.instance);
+            var prior=inserted?null:old.FirstOrDefault(a=>a.zone==zone && a.row[2]==row[2] &&
+                a.instance==item.instance && a.shopId==item.shopId);
             if(prior==null && zone=="H" && warpBought!=null && warpBought.row[2]==row[2]){
                 prior=warpBought;warpBought=null;
                 SetTag(h,prior.id,GAME_TAG.CARD_ALTERNATE_COST,0);
@@ -1048,7 +1088,7 @@ public sealed partial class LocalLobby {
                 bool purchased=prior.zone=="S" && zone=="H";
                 if(!purchased)Delta(h,item.id,GAME_TAG.COST,prior.Cost,item.Cost);
                 if(zone=="S")Delta(h,BuySource(item.id),GAME_TAG.COST,prior.Cost,item.Cost);
-                MovePiece(h,prior,item.Owner,item.Zone,item.Position);
+                if(!shopMove || zone!="S")MovePiece(h,prior,item.Owner,item.Zone,item.Position);
                 // A same-shop move emits just the position tag. Track the run
                 // starting one slot to the right of the purchased item.
                 if(bought!=null && zone=="S" && prior.zone=="S" && prior.Position==item.Position+1 &&
@@ -1133,6 +1173,7 @@ public sealed partial class LocalLobby {
         // The offer can be picked up. Only the associated drag action can
         // purchase it. Those are distinct options with distinct entity IDs.
         if(key=="buy" && !Pending && !Done){
+            movable.Add(menu.Options.Count,item);
             menu.Options.Add(new PegasusGame.Option{Type_=PegasusGame.Option.Type.POWER,
                 MainOption=new PegasusGame.SubOption{Id=entity,PlayError=0}});
             if(action<0){
@@ -1202,6 +1243,33 @@ public sealed partial class LocalLobby {
             if(cmd.key=="buy" && cmd.piece.id==id)return true;
         return false;
     }
+    // SendOption runs before the client saves the selected option and the
+    // predicted move. Wait a frame for both, including on rejected drops.
+    sealed class ShopDrop {
+        public int version,index,target,sub,position,frame;
+        public Piece piece;
+    }
+    ShopDrop pendingShopDrop;
+    bool IsShopMove(int action){
+        var slots=Rows("SLOT");
+        return action<0 && !Pending && slots.Any(s=>action<=int.Parse(s[3]) && action>int.Parse(s[3])-slots.Count);
+    }
+    bool QueueShopDrop(int version,int index,int target,int sub,int position,int frame){
+        Piece item;
+        if(version!=revision || applying || Done || Pending || pendingShopDrop!=null)return false;
+        if(!movable.TryGetValue(index,out item) || item.zone!="S")return false;
+        pendingShopDrop=new ShopDrop{version=version,index=index,target=target,sub=sub,position=position,
+            frame=frame,piece=item};
+        return true;
+    }
+    void FlushShopDrop(int frame){
+        var drop=pendingShopDrop;
+        if(drop==null || frame==drop.frame)return;
+        pendingShopDrop=null;
+        Piece current;
+        if(drop.version!=revision || !movable.TryGetValue(drop.index,out current) || current!=drop.piece)return;
+        SubmitOption(drop.version,drop.index,drop.target,drop.sub,drop.position);
+    }
     // A client that already sent its response is waiting for the next menu.
     // For a declined current request publish fresh options without stepping
     // the engine. Stale packets never supersede a newer menu or a choice.
@@ -1210,6 +1278,8 @@ public sealed partial class LocalLobby {
         NativeOption(version,index,target,sub,position);
         if(version!=revision || applying || Done || Pending)return;
         Piece rejected;
+        if(movable.TryGetValue(index,out rejected) && rejected.zone=="S")
+            Send((int)PegasusGame.NAckOption.PacketID.ID,new PegasusGame.NAckOption{Id=version});
         if(target==0 && sub<=0 && (blockedUses.TryGetValue(index,out rejected) ||
             (movable.TryGetValue(index,out rejected) && rejected.unaffordable && (position==0 || position==rejected.Position))))
             ShowInsufficient(rejected.id);
@@ -1229,7 +1299,13 @@ public sealed partial class LocalLobby {
         }
         Piece moving;
         if(movable.TryGetValue(index,out moving)){
-            if(target!=0 || position<1 || position>movable.Count || moving.Position==position)return;
+            if(target!=0 || position<1 || position>movable.Values.Count(x=>x.zone==moving.zone))return;
+            if(moving.zone=="S"){
+                Apply(new Command{key="shopMove",piece=moving,source=moving.id,position=position,
+                    move=moving.shopMoveBase-(position-1)});
+                return;
+            }
+            if(moving.Position==position)return;
             int action=ActionId("move",moving.row[1],position-1);
             if(action>=0)Apply(new Command{key="move",piece=moving,position=position,move=action,source=moving.id});
             return;
@@ -1936,10 +2012,12 @@ public sealed partial class LocalLobby {
         SetTag(h,src,GAME_TAG.ZONE,(int)TAG_ZONE.SETASIDE);
         EndBlock(h);
     }
+    partial void ObserveShopCommand(Command command);
     void Apply(Command command){
-        if(applying || Done || command.move<0)return;
+        if(applying || Done || (command.move<0 && command.key!="shopMove"))return;
         applying=true;
         try{
+            ObserveShopCommand(command);
             int turn=M(1),gold=M(2),tier=M(3),hp=M(4),armor=M(5),upgrade=M(6),refresh=M(7);
             string openingHero=turn==0 && ourHero>=HeroFirst?Rows("I")[0][2]:null;
             if(!ReadStep(command.move,command.grant)){Trace("Rejected grant "+command.grant);return;}
@@ -2004,7 +2082,7 @@ public sealed partial class LocalLobby {
                 }
             }
             bool play=command.key=="roll" || command.key=="play" || command.key=="power" || command.key=="use" || command.key=="gift";
-            bool sale=command.key=="sell",move=command.key=="move";
+            bool sale=command.key=="sell",move=command.key=="move" || command.key=="shopMove";
             bool spell=command.key=="play" && !command.piece.Unit;
             if(move)BeginBlock(h,PegasusGame.HistoryBlock.Type.MOVE_MINION,command.source,0);
             if(play){

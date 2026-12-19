@@ -102,6 +102,7 @@ public sealed partial class LocalLobby {
     static void Require(bool ok,string what){if(!ok)throw new Exception(what);}
     int shopEnds;
     bool failDelivery;
+    int rejectedMenu,rejectionCount;
     void Deliver(int id,IProtoBuf packet){
         if(failDelivery)throw new IOException("Simulated local delivery failure");
         if(id==(int)PegasusGame.ShopChoiceEnded.PacketID.ID){
@@ -156,6 +157,11 @@ public sealed partial class LocalLobby {
             if(id==13){
                 var reply=new PegasusGame.EntitiesChosen();reply.Deserialize(stream);
                 Require(reply.ChooseEntities.Id==revision,"Choice receipt");return;
+            }
+            if(id==(int)PegasusGame.NAckOption.PacketID.ID){
+                var nack=new PegasusGame.NAckOption();nack.Deserialize(stream);
+                Require(nack.Id==revision && options.Id==revision,"Reject the selected menu before replacing it");
+                rejectedMenu=nack.Id;rejectionCount++;return;
             }
             if(id==14){
                 options=new PegasusGame.AllOptions();options.Deserialize(stream);
@@ -644,6 +650,99 @@ public sealed partial class LocalLobby {
                 e.TagChange.Value==values[i],"Contiguous shop transfer "+id+" at "+i);
         }
     }
+    Piece[] Shelf(){return cards.Where(p=>p.zone=="S").ToArray();}
+    void DropOffer(int id,int to){
+        var before=Shelf().ToList();
+        var moved=before.Single(p=>p.id==id);
+        int option=movable.Single(x=>x.Value==moved).Key,previous=revision,gold=M(2),nacks=rejectionCount;
+        Require(IsShopMove(moved.shopMoveBase-to+1) && QueueShopDrop(previous,option,0,-1,to,10),"Queue shop move");
+        FlushShopDrop(10);
+        Require(previous==revision && !QueueShopDrop(previous,option,0,-1,to,10),"Wait for prediction, no duplicate");
+        FlushShopDrop(11);FlushShopDrop(12);Verify();
+        Require(revision==previous+1 && rejectionCount==nacks && M(2)==gold &&
+            !QueueShopDrop(previous,option,0,-1,to,13),"Accept once without payment");
+        before.Remove(moved);before.Insert(to-1,moved);
+        Require(Shelf().Select(p=>p.id).SequenceEqual(before.Select(p=>p.id)) &&
+            Shelf().Select(p=>p.shopId).SequenceEqual(before.Select(p=>p.shopId)) &&
+            Shelf().Select(p=>p.Frozen).SequenceEqual(before.Select(p=>p.Frozen)),"Shop permutation");
+        Require(!latest.Any(TransferEvent) && latest.Count(e=>e.HasPowerStart)==1 &&
+            latest.First().PowerStart.Type==PegasusGame.HistoryBlock.Type.MOVE_MINION &&
+            latest.First().PowerStart.Source==id && latest.Last().HasPowerEnd,"One native move block");
+        var tags=latest.Skip(1).Take(latest.Count-2).ToList();
+        Require(tags.All(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ZONE_POSITION) &&
+            tags.Count==(moved.Position==to?0:before.Count-moved.Position+1+before.Count-to),
+            "Remove then insert, or acknowledge an unchanged drop");
+    }
+    static LocalLobby ShopScenario(bool drag){
+        var t=new LocalLobby{seed=1835367477,matchRules=Seven|EndlessGold};
+        foreach(int step in new[]{-4,-10,-12,32})t.ReadStep(step);
+        t.StartTable();
+        for(int i=0;i<6;i++)t.Do("up");
+        t.Do("roll");
+        if(drag){t.DropOffer(18,3);t.DropOffer(16,5);t.DropOffer(17,3);}
+        foreach(int id in new[]{15,17})t.Do("buy",t.Shelf().Single(p=>p.id==id).Position-1);
+        t.Do("play",1);
+        t.SelectOption(t.revision,t.commands.FindIndex(c=>c.key=="play"),2);
+        t.Do("roll");t.Do("buy",4);t.Do("buy",4);t.Do("roll");
+        Require(t.Shelf().Select(p=>p.id).SequenceEqual(Enumerable.Range(28,7)) && !t.Shelf().Last().Unit,"Mixed shop");
+        if(drag){
+            t.DropOffer(31,6);t.DropOffer(33,2);t.DropOffer(33,5);t.DropOffer(30,4);t.DropOffer(34,3);
+        }
+        var old=t.Shelf();
+        t.Do("roll");
+        int create=t.latest.FindIndex(e=>e.HasFullEntity);
+        foreach(var p in old){
+            int clear=t.latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==p.id &&
+                e.TagChange.Tag==(int)GAME_TAG.ZONE_POSITION && e.TagChange.Value==0);
+            int retire=t.latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==BuySource(p.id) &&
+                e.TagChange.Tag==(int)GAME_TAG.ZONE && e.TagChange.Value==(int)TAG_ZONE.REMOVEDFROMGAME);
+            Require(clear>=0 && clear<retire && retire<create && t.Value(p.id,GAME_TAG.ZONE)==5 &&
+                t.Value(BuySource(p.id),BuyTarget)==0,
+                "Retire old offers and their purchase targets before new shelf");
+        }
+        return t;
+    }
+    static void CheckShopMoves(){
+        var ordinary=Begin(0);
+        var twins=ordinary.Shelf();
+        Require(twins[0].row[2]==twins[2].row[2],"Identical offers");
+        ordinary.DropOffer(twins[0].id,2);
+        var shifts=ordinary.latest.Where(e=>e.HasTagChange).Select(e=>e.TagChange).ToList();
+        Require(shifts.Select(e=>e.Entity).SequenceEqual(new[]{twins[3].id,twins[2].id,twins[1].id,
+            twins[0].id,twins[3].id,twins[2].id}) && shifts.Select(e=>e.Value).SequenceEqual(new[]{3,2,1,2,4,3}),
+            "Right-to-left removal and insertion");
+        ordinary.Do("buy",1);ordinary.VerifyPurchase(twins[0].id,1);
+        Require(ordinary.M(2)==0 && ordinary.Shelf().Any(p=>p.id==twins[2].id),"Only the purchase charges gold");
+        var control=ShopScenario(false);
+        var t=ShopScenario(true);
+        Require(t.Shelf().Select(p=>p.id).SequenceEqual(Enumerable.Range(35,7)) &&
+            t.Shelf().Select(p=>p.shopId+String.Join("|",p.row)).SequenceEqual(
+                control.Shelf().Select(p=>p.shopId+String.Join("|",p.row))),"Refresh outcome independent of previous moves");
+        t.DropOffer(39,3);t.DropOffer(38,4);t.DropOffer(40,3);t.DropOffer(36,3);
+        t.DropOffer(36,3);
+        var old=t.Shelf();
+        int key=t.movable.Single(x=>x.Value.id==36).Key;
+        foreach(int invalid in new[]{0,8,3}){
+            int v=t.revision,count=t.rejectionCount;
+            Require(t.QueueShopDrop(v,key,invalid==3?36:0,-1,invalid,20),"Capture invalid position or target");
+            t.FlushShopDrop(20);
+            Require(t.rejectionCount==count,"No early NACK");
+            t.FlushShopDrop(21);t.SubmitOption(v,key,0,-1,invalid);
+            Require(t.rejectedMenu==v && t.rejectionCount==count+1 && t.options.Id==v+1 &&
+                t.Shelf().SequenceEqual(old),"Reject once without mutating the shop");
+        }
+        Require(t.QueueShopDrop(t.revision,key,0,-1,4,30),"Queue before menu change");
+        t.Do("ice");
+        int frozen=t.revision,nacks=t.rejectionCount;
+        t.FlushShopDrop(31);
+        Require(t.revision==frozen && t.rejectionCount==nacks && t.Shelf()[2].id==36,"Stale drop cannot reject a new menu");
+        t.DropOffer(41,2);
+        Require(t.Shelf().All(p=>p.Frozen==1),"Frozen offers follow their identities");
+        t.Do("buy",1);t.VerifyPurchase(41,3);
+        t.Do("buy",2);t.VerifyPurchase(36,4);
+        t.Do("roll");
+        Console.WriteLine("Shop drops, prediction acknowledgements, refresh ordering and frozen purchases OK");
+    }
     static void CheckShopTransfers(){
         var t=new LocalLobby{seed=3759783168,matchRules=Seven|EndlessGold,drafting=true};
         t.ReadStep(-4);t.StartTable();t.TakeHero(t.draftId,new List<int>{HeroFirst+2});
@@ -812,6 +911,7 @@ public sealed partial class LocalLobby {
         CheckDraftFailure();
         CheckLinks();
         CheckShopTransfers();
+        CheckShopMoves();
         CheckGiftOffer(false);CheckGiftOffer(true);
         CheckGiftTriple();
         var segment=new FrameSegment();
