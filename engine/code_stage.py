@@ -11,7 +11,7 @@ from legacy import stage
 ROOT = stage.REPO / "private/tavern/candidate"
 CRATE = "crates/taverngym"
 SOURCE = "28767d57ab986f2982c17c936fd882f9bec604acc8bedd2698a7d64a39157eb8"
-PREPARED = "69c3149db46272aec424a34521b33e73581a2a066c04cae2223477c6b4af6665"
+PREPARED = "a2a10c922710990af866bf2a5ca852d9e05bcd88eaba28984316d71914bf3cf8"
 CODE = ROOT / ("rules-" + PREPARED[:12])
 # This is the only replacement at the old parser boundary. Store one parsed
 # database per loaded library, including a failed initialization. No fallback.
@@ -57,8 +57,10 @@ def adapt(files):
         b'\ntavern-catalog = { path = "../../../../../../engine/crates/tavern-catalog" }\n'
         b'tavern-core = { path = "../../../../../../engine/core" }\n'
     )
+    from catalog_patch import isolate
     from observer_patch import instrument
     instrument(files, CRATE)
+    isolate(files, CRATE)
     return files
 
 

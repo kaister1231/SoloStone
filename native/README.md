@@ -58,6 +58,20 @@ python -B -X utf8 native/check_playable.py --readback "$log"
 
 This checks the logged engine identifier and four successive actionable board readbacks in the first match. Each must agree on gold and visible entity counts. Intermediate animation frames can be incomplete. The check cannot identify individual cards from counts, prove combat outcomes, or verify rendering. The detailed handoff check in [QA notes](QA.md) needs additional traces that ordinary sessions do not emit.
 
+## Compare state and client tasks
+
+Use one completed offline Power.log and its matching adapter log. Set the first two variables to the file paths. Generate a fresh private report directory from the repository root.
+
+```powershell
+$out = Join-Path 'private/tavern/checks' ('review-' + [guid]::NewGuid().ToString('N'))
+python -B -X utf8 native/lint_match.py "$power" --adapter "$adapter" --out "$out" --strict
+python -B -X utf8 native/effect_review.py "$power" --lint "$out/验收明细.json" --out "$out/tasks.json" --strict
+```
+
+Check both exit codes. The second pass validates the original findings and writes a new summary. It pairs state and later tasks once per occurrence within a game, phase, turn and nested block. It checks target, stat, delta, absolute value and relative order even when several stat updates share one lint entry. Named effects also require the same source, resource and ordered targets. A missing stream stays unknown. Strict mode fails on an incomplete stream, high findings, missing or extra pairs, or reordering. It does not measure elapsed playback time.
+
+Open the review rows by local line and task line. A matching task confirms that the log recorded processing. A change without separate presentation evidence stays on the review list even after a successful task match. All such reports keep rendering marked unobserved. Do not infer the buff source solely from the enclosing attacker.
+
 ## Local storage
 
 This adapter uses separate per-user directories under `%LOCALAPPDATA%\TavernStandalone`. The profile book lives in `Profiles`. Opt-in gift diagnostics go to `GiftReadback`. The adapter does not import, modify or delete older SoloStone profiles. Missing local application data disables persistence instead of writing relative to the process directory.

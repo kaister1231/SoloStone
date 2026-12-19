@@ -13,3 +13,6 @@ tavern-core = { path = "../../core" }
 tavern-catalog = { path = "../tavern-catalog" }
 taverngym.workspace = true
 tavern-session = { path = "../tavern-session" }
+
+[dev-dependencies]
+serde_json = "1"

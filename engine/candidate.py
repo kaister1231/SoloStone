@@ -51,7 +51,8 @@ def check_graph(workspace, env):
 
 def run_cargo(command, env, *, qa=False, workspace=HERE, output=ROOT):
     target = output / ("qa-target" if qa else "target")
-    args = ["cargo", command, "--workspace", "--lib", "--locked", "--offline",
+    scope = "--tests" if command == "test" and not qa else "--lib"
+    args = ["cargo", command, "--workspace", scope, "--locked", "--offline",
             "--release", "--quiet", "--target-dir", target]
     if qa:
         args.extend(["--features", "tavern-catalog/qa-fixture"])
@@ -117,6 +118,7 @@ def verify(source, standard):
     check(native / "check.py", candidate)
     check(native / "check_custom.py", candidate)
     check(native / "test_qa.py")
+    check(native / "test_effect_review.py")
     check(native / "test_local_slot.py")
     check(native / "test_play_local.py")
     check(native / "test_playable.py")

@@ -8,11 +8,7 @@ use taverngym::{
 
 pub(super) fn card(c: CardId) -> String {
     let d = db().get(c);
-    let name = if d.name_zh.is_empty() {
-        &d.name
-    } else {
-        &d.name_zh
-    };
+    let name = d.display().localized_name();
     format!(
         "{}|{}|{}",
         d.id,

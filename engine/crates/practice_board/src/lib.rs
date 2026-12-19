@@ -115,3 +115,5 @@ impl Provider for Historical {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod catalog_checks;

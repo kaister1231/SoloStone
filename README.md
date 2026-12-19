@@ -26,6 +26,7 @@ python -B -X utf8 engine/tests/test_trace_buffs.py
 python -B -X utf8 engine/tests/test_effect_stream.py
 python -B -X utf8 native/check_boundary.py
 python -B -X utf8 native/test_qa.py
+python -B -X utf8 native/test_effect_review.py
 ```
 
 The host check reports that the native UI is unavailable in isolation. A passing source check only validates the declared entry points and guards.
@@ -103,10 +104,26 @@ The checker also walks changes between an arrival and a death, including explici
 
 Frame checks cannot prove that a native animation played. Recruit writes, hero presentation and non-player battles have no visual verdict. A scripted change that reverses before the next frame can escape detection if it bypasses every instrumented method. Replacements that allocate new shop handles and unrelated golden upgrades are outside the in-place transformation checks.
 
+## M8 replay and task evidence
+
+The private Rust tests run seed 30 through turn 8 with a test observer. They parse the same combat rows as the native bridge, checking both sides, positions, entities, stats and attack records against each captured frame. The check for 844 above intentionally expects **no row in either frame** and three committed events between them. Dropping a committed event is a regression. Passing this test says nothing about a rendered summon.
+
+Use the [ordinary log check](native/README.md#compare-state-and-client-tasks) for an existing client session. Its local game, block and line numbers are independent of synthetic seeds, commands and frame indices. Joining two different runs by entity number or turn would give misleading results. A future paired capture needs a shared session and command identifier.
+
+## M9 rule inputs and presentation
+
+The shared driver is tested with a [numeric provider](engine/core/tests/numeric_session.rs) in the clean workspace. The provider defines its own small two-seat test rules. It exercises choices, rejection, settlement, repeated reads and a second game without the historical catalog or a client.
+
+For private comparisons, [the importer](engine/catalog_patch.py) adapts only a pinned copy. It moves the legacy English predicates into [catalog compilation](engine/catalog_facts.rs). Runtime decisions read flags, limits, trigger masks and ordered candidate IDs. Resolving which matching power has a script still happens after database initialization. Normalized and current card identities retain their previous roles. The display table shares the numeric row index and provides a per-field language fallback for the v1 projection.
+
+The external QA input still contains English text. Changed wording can affect the derived fields if a new source version is admitted. Card-specific scripts, identifier checks and diagnostic formatting remain in the historical provider. A new data provider should supply explicit behavior fields independently of translations. No client discovery or extraction is involved.
+
+The private tests compare all 3,983 rows against the pinned input, including activation, unlock tier and duplicate-name resolution. Hint tests pin candidate counts and ordered ID fingerprints so a change to the sample filter cannot silently remove cases. The independent control and paired ABI runs remain required.
+
 ## Migration order
 
 1. Keep the 0.6.26 reference immutable and keep old/new switching available.
-2. Correlate committed events and replay intervals with independent presentation observations. Start with the short-lived summon in seed 30. Keep new rules out of the compatibility oracle.
+2. Capture one session with matching command identifiers, task observations and visual evidence. Use the short-lived summon in seed 30 as a control. Keep new rules out of the compatibility oracle.
 3. Replace remaining host services one at a time, preserving an optional native adapter. Test every replacement without launching a client first.
 4. Evaluate season changes in a separately versioned provider after the refactor. Keep rules, data provenance and visual checks separate.
 

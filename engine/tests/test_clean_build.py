@@ -21,6 +21,7 @@ INPUTS = (
     "core/src/driver.rs", "core/src/driver_tests.rs",
     "core/src/lobby.rs", "core/src/lobby_tests.rs",
     "core/src/practice.rs", "core/src/query.rs",
+    "core/tests/numeric_session.rs",
 )
 
 

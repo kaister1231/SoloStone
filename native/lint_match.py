@@ -259,7 +259,7 @@ class Scan:
         if len(self.stack)>1 or self.fx:self.alert('复查','TAIL','日志尾部尚未闭合，完整结算后重跑')
         return self
 
-def parse(path):
+def parse(path, *, scan=Scan):
     games=[]
     game=None
     with Path(path).open(encoding='utf-8-sig',errors='replace') as fp:
@@ -268,7 +268,7 @@ def parse(path):
             if not m:continue
             clock,obj,kind,s=m.groups()
             if s=='CREATE_GAME' and obj=='GameState':
-                game={'mode':'','GameState':Scan(),'PowerTaskList':Scan()}
+                game={'mode':'','GameState':scan(),'PowerTaskList':scan()}
                 games.append(game)
             if not game:continue
             if kind=='Game':

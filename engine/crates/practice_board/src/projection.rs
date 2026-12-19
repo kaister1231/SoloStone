@@ -96,7 +96,7 @@ fn describe(mut s:String)->Option<String> {
         let Some(cid)=db().find(&id) else {continue};
         let d=db().get(cid);
         let subject=d.hero_power.map(|p|db().get(p)).unwrap_or(d);
-        let text=if subject.text_zh.is_empty(){&subject.text}else{&subject.text_zh};
+        let text = subject.display().localized_text();
         writeln!(s,"D|{id}|{}|{}",subject.id,text.replace(['|','\n','\r']," ")).ok()?;
     }
     Some(s)
@@ -499,7 +499,7 @@ fn view(g:&Game)->Option<String> {
                     for &gift in &m.attached{
                         let d=db().get(gift);
                         if d.kind!=taverngym::cards::CardKind::DarkGift{continue}
-                        let text=if d.text_zh.is_empty(){&d.text}else{&d.text_zh};
+                        let text = d.display().localized_text();
                         writeln!(s,"J|{i}|{}|{}",card(gift),text.replace(['|','\n','\r']," ")).ok()?;
                     }
                 }
@@ -744,3 +744,7 @@ fn native_hint_rules(){
     assert!(forced.lobby_races.intersects(Races::NAGA));
     assert_eq!(expanded_tribes(Races::ALL).split(',').count(),Races::COUNT);
 }
+
+#[cfg(test)]
+#[path = "replay_projection_checks.rs"]
+mod replay_projection_checks;

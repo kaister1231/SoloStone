@@ -2,7 +2,7 @@
 use super::*;
 use crate::{Historical, exports::Provider};
 use taverngym::{
-    cards::CardKind,
+    cards::{CardDef, CardKind},
     script::{TargetSpec, script},
     state::ShopSlot,
     types::{Mech, Races},
@@ -67,26 +67,50 @@ fn combined_is_an_instance_flag_separate_from_choose_one() {
     }
 }
 
+// Match CardDb's ordered, NUL-separated FNV-1a fingerprint. Check every
+// candidate before taking the first so a changed locator cannot swap samples.
+#[track_caller]
+fn checked_samples(
+    matches: impl Fn(&CardDef) -> bool,
+    count: usize,
+    fingerprint: u64,
+) -> Vec<&'static CardDef> {
+    let samples: Vec<_> = db().iter().filter(|d| matches(d)).collect();
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for d in &samples {
+        for b in d.id.bytes().chain(std::iter::once(0)) {
+            hash = (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    assert_eq!(
+        (samples.len(), hash),
+        (count, fingerprint),
+        "hint sample drift"
+    );
+    samples
+}
+
 #[test]
 fn discovered_choices_arrive_combined_without_mutating_sibling_cards() {
     // Locate the discover source without embedding a fixture identifier. Let
     // the real pick handler set combined, including on a discovered spell.
-    let sources: Vec<_> = db()
-        .iter()
-        .filter(|d| {
+    let sources = checked_samples(
+        |d| {
             d.kind == CardKind::TavernSpell
                 && d.reachable
                 && script(d.cid).is_some_and(|s| s.spell.is_some() && !s.choose_one)
-                && d.text.contains("Discover")
-                && d.text.contains("Choose One")
-        })
-        .collect();
-    assert_eq!(sources.len(), 1);
+                && d.display().text.contains("Discover")
+                && d.display().text.contains("Choose One")
+        },
+        1,
+        0x2e4a_2218_f70b_9136,
+    );
     let mut checked = 0;
-    for d in db()
-        .iter()
-        .filter(|d| d.reachable && script(d.cid).is_some_and(|s| s.choose_one))
-    {
+    for d in checked_samples(
+        |d| d.reachable && script(d.cid).is_some_and(|s| s.choose_one),
+        19,
+        0x9549_ed5d_ec55_4aa3,
+    ) {
         let mut g = recruit();
         g.with_recruit(0, |c| {
             let first = if d.is_minion() {
@@ -133,42 +157,51 @@ fn discovered_choices_arrive_combined_without_mutating_sibling_cards() {
 fn conditional_double_choice_has_a_distinct_preview_boundary() {
     // Select the two growth cases in the pinned fixture. Text is only a
     // locator. Play through Game and inspect typed state and the real view.
-    let both = |kind| {
-        db().iter()
-            .find(|d| {
-                d.kind == kind && d.reachable && !d.is_golden() && d.text.contains("both effects")
-            })
-            .unwrap()
-            .cid
+    let both = |kind, fingerprint| {
+        checked_samples(
+            |d| {
+                d.kind == kind
+                    && d.reachable
+                    && !d.is_golden()
+                    && d.display().text.contains("both effects")
+            },
+            1,
+            fingerprint,
+        )[0]
+        .cid
     };
-    for (needle, growth) in [
-        ("Your Tavern spells", "G|0|0|1|1|0|0"),
-        ("Your Blood Gems", "G|1|1|0|0|0|0"),
+    let turn = both(CardKind::Minion, 0x2429_bd42_8ea8_593d);
+    let trinket = both(CardKind::TrinketGreater, 0xd076_dbb3_7ff9_82d6);
+    let discover = both(CardKind::TavernSpell, 0x2e4a_2218_f70b_9136);
+    for (needle, growth, fingerprint) in [
+        ("Your Tavern spells", "G|0|0|1|1|0|0", 0x2dcc_0192_a0b6_f8d0),
+        ("Your Blood Gems", "G|1|1|0|0|0|0", 0xf862_2b0f_6f66_16d6),
     ] {
-        let card = db()
-            .iter()
-            .find(|d| {
+        let card = checked_samples(
+            |d| {
                 d.is_minion()
                     && d.reachable
                     && !d.is_golden()
                     && script(d.cid).is_some_and(|s| s.choose_one)
-                    && d.text.contains(needle)
-            })
-            .unwrap()
-            .cid;
+                    && d.display().text.contains(needle)
+            },
+            1,
+            fingerprint,
+        )[0]
+        .cid;
         for mode in ["ordinary", "discover", "turn", "trinket"] {
             let mut g = recruit();
             if mode == "turn" {
-                let mut source = Minion::new(1001, both(CardKind::Minion));
+                let mut source = Minion::new(1001, turn);
                 source.counter = 1;
                 g.players[0].board.push(source);
             } else if mode == "trinket" {
-                g.players[0].trinkets.push(both(CardKind::TrinketGreater));
+                g.players[0].trinkets.push(trinket);
             }
             g.with_recruit(0, |c| {
                 let item = Item::Minion(c.new_minion(0, card));
                 if mode == "discover" {
-                    c.take_discover_pick(0, both(CardKind::TavernSpell), item);
+                    c.take_discover_pick(0, discover, item);
                 } else {
                     c.add_to_hand(0, item).unwrap();
                 }
