@@ -10,12 +10,14 @@ FIELD = re.compile(r'(\w+)=([^\s\]]+)')
 RECORD = re.compile(r'(\d\d:\d\d:\d\d(?:\.\d+)?) (GameState|PowerTaskList)\.DebugPrint(Power|Game|EntityChoices)\(\) -\s*(.*)')
 def entity(s,key='Entity='):
     x=s.split(key,1)[-1]
-    m=re.match(r'(?:\[[^]]*?\bid=)?(\d+)\b',x)
+    # The client sometimes prints UNKNOWN ENTITY [cardType=INVALID] before
+    # the id. Don't let this inner bracket truncate the outer entity.
+    m=re.match(r'(?:\[(?:[^\[\]]|\[[^\[\]]*\])*?\bid=)?(\d+)\b',x)
     return int(m[1]) if m else 0
 def number(x):
     return int(x) if str(x).lstrip('-').isdigit() else 0
 def blank(kind='root',src=0):
-    return dict(kind=kind,src=src,events=[],effects=[],damage=[],attack=[],direct=[],meta=None)
+    return dict(kind=kind,src=src,events=[],effects=[],damage=[],damage_lines=[],attack=[],direct=[],meta=None)
 
 class Scan:
     def __init__(self):
@@ -57,6 +59,25 @@ class Scan:
                                'PREVIEW_HEALTH',f'战吼每次预览 +{shown}，目标单次记录 +{actual}，核对动态字段及重复次数',
                                b['src'],target)
         # Never let a sibling block or an unrelated target mask a missing effect.
+        # Check the order inside a single closed block. The same source and
+        # target may legitimately repeat in a later strike or battlecry.
+        hits=[e for e in b['events'] if e[0]=='DAMAGE' and e[2]>0]
+        for victim,site in b.get('armor_spent',{}).items():
+            if not any(x[1]==victim for x in hits) and not any(i==victim for i,_ in b['damage']):
+                self.alert('复查','ARMOR_EVENT','招募中仅扣护甲，未找到同目标伤害事件，核对支付方式',site=site)
+        if b['kind']=='ATTACK' and hits and b['attack'] and b['attack'][0]>hits[0][3]['line']:
+            self.alert('高','ATTACK_ORDER','攻击标记晚于第一次扣血',site=hits[0][3])
+        if b['kind']=='ATTACK':
+            for (dest,val),count in Counter(b['damage']).items():
+                matching=[e for e in hits if e[1]==dest]
+                if val>0 and count>1 and len(matching)==1:
+                    self.alert('复查','DAMAGE_DUP','一次扣血对应了多条相同伤害事件',site=matching[0][3])
+        previous=None
+        for a in b['effects']:
+            key=(a['name'],a['src'],tuple(a['targets']))
+            if a['targets'] and previous and previous[0]==key and previous[1]+1==a['index']:
+                self.alert('复查','FX_DUP','同一块内紧邻的两次同源同目标特效，核对触发次数',site=a['site'])
+            previous=(key,a.get('end',-2))
         used=set()
         combined={}
         for e in b['events']:
@@ -66,9 +87,16 @@ class Scan:
             match=[a for a in b['effects'] if (i in a['targets'] or (i==a['src'] and 'BuffHeroAttack' in a['name'])) and
                    not any(w in a['name'] for w in ('CoinThrow','SpawnToHand','MinionSwap'))]
             evidence='同目标特效' if match else ''
+            if tag in ('ATK','HEALTH') and delta>0 and match and b['kind']!='root' and all(
+                    'BuffImpact' in a['name'] and a['site']['line']>site['line'] for a in match):
+                if not any(x[1]==i and x[0] in ('ATK','HEALTH') and x[3]['line']<site['line'] for x in b['events']):
+                    self.alert('复查','FX_ORDER','同目标加成先于特效起点，核对客户端播放顺序',site=site)
             if damaged:
+                split=b.get('split_hits',{}).get(site['line'])
                 for n,(dest,val) in enumerate(b['damage']):
-                    if n not in used and i==dest and val==delta:
+                    if n not in used and i==dest and (val==delta or split==(n,val-delta)):
+                        if b['damage_lines'][n]>site['line']:
+                            self.alert('高','DAMAGE_ORDER','伤害事件晚于受击者扣血',site=site)
                         evidence='伤害事件'
                         used.add(n)
                         break
@@ -78,7 +106,7 @@ class Scan:
         for e in combined.values():
             e['detail']=' '.join(e['detail'])
             self.changes.append(e)
-        if b['kind']=='ATTACK' and b['events'] and not b['attack']:
+        if b['kind']=='ATTACK' and (b['events'] or b['damage']) and not b['attack']:
             self.alert('复查','ATTACK_START','有结算但未见攻击开始标记',b['src'])
     def flush(self):
         self.inspect(self.stack[0]);self.stack[0]=blank()
@@ -145,6 +173,7 @@ class Scan:
             return
         if s.startswith('SUB_SPELL_START'):
             a=dict(name=f.get('SpellPrefabGUID','').split(':')[0],src=number(f.get('Source')),targets=[],count=number(f.get('TargetCount')))
+            a.update(site=self.site(a['src'],0),index=self.total,resource=f.get('SpellPrefabGUID',''))
             self.fx.append(a);b['effects'].append(a)
             return
         if s.startswith('Targets[') and self.fx:
@@ -154,17 +183,21 @@ class Scan:
             if not self.fx:self.alert('高','FX_END','出现孤立的特效结束')
             else:
                 a=self.fx.pop()
+                a['end']=self.total
                 if a['count']!=len(a['targets']):self.alert('高','TARGET','特效目标数不符',a['src'])
-                self.anim[(a['name'],a['src'],tuple(a['targets']))]+=1
+                self.anim[(a['resource'],a['src'],tuple(a['targets']))]+=1
                 if a['src'] in self.feeds and a['targets']:
                     dest=number(self.data[a['src']].get('CARD_TARGET'))
                     if dest in a['targets']:self.feeds[a['src']]['hit']=line
             return
         if s.startswith('META_DATA'):
+            b.pop('armor_loss',None)
+            b.pop('health_loss',None)
             b['meta']=number(f.get('Data')) if f.get('Meta')=='DAMAGE' else None
             return
         if s.startswith('Info[') and b['meta'] is not None:
             b['damage'].append((entity(s,'] = '),b['meta']))
+            b['damage_lines'].append(line)
             return
         if not s.startswith('TAG_CHANGE'):return
         i=entity(s)
@@ -185,10 +218,33 @@ class Scan:
         obj[tag]=v
         if i in self.feeds and tag=='ZONE' and v!='PLAY':
             self.feeds[i]['leave']=line
-        if tag=='ATTACKING' and v=='1':b['attack'].append(i)
+        if tag=='ATTACKING' and v=='1':b['attack'].append(line)
         if tag not in STATS or obj.get('ZONE') not in ('HAND','PLAY') or obj.get('CARDTYPE') not in ('HERO','MINION'):return
         delta=number(v)-number(old)
         if not delta or (old is None and tag in ('ATK','HEALTH') and obj['CARDTYPE']=='MINION'):return
+        if obj['CARDTYPE']=='HERO' and old is not None and self.phase=='招募' and b['kind'] in ('PLAY','POWER'):
+            if tag=='ARMOR' and delta<0 and obj.get('BACON_DUMMY_PLAYER')!='1':
+                b.setdefault('armor_spent',{})[i]=self.site(b['src'],i)
+        if obj['CARDTYPE']=='HERO' and b['damage']:
+            # The metadata holds the full hit, but only the unabsorbed part is DAMAGE.
+            if tag=='ARMOR' and delta<0 and b['damage'][-1][0]==i:
+                b['armor_loss']=(i,-delta)
+            # For a hero crossing 30 from above, HeroVitals projects the
+            # excess as HEALTH before applying the remaining DAMAGE.
+            if (tag=='HEALTH' and number(old)>30 and number(v)==30 and
+                    b['kind']=='ATTACK' and b['damage'][-1][0]==i):
+                b['health_loss']=(i,-delta)
+            if tag=='DAMAGE' and delta>0:
+                victim,loss=b.pop('armor_loss',(None,0))
+                dest,hit=b['damage'][-1]
+                absorbed=loss if victim==i else 0
+                victim,loss=b.pop('health_loss',(None,0))
+                if victim==i:absorbed+=loss
+                # A lethal hero hit may be capped at the remaining HP. Keep
+                # the same target, same metadata index and one-use rule.
+                if dest==i and number(v)==number(obj.get('HEALTH')) and hit>=delta+absorbed:
+                    absorbed=hit-delta
+                if dest==i and absorbed:b.setdefault('split_hits',{})[line]=(len(b['damage'])-1,absorbed)
         if obj['CARDTYPE']=='HERO' and (tag in ('ARMOR','HEALTH') or (tag=='ATK' and delta<0) or (tag=='DAMAGE' and v=='0' and self.phase=='战斗')):return
         if (tag=='HEALTH' and number(v)<=0) or obj.get('BACON_DUMMY_PLAYER')=='1':return
         b['events'].append((tag,i,delta,self.site(b['src'],i)))
@@ -246,6 +302,19 @@ def check(g,t,base):
             alerts.append(dict(e,level='复查',rule='TASK',detail=e['detail']+'，任务日志未配对，检查是否仍在播放'))
         if queued[k]:queued[k]-=1
     if t.total:
+        # A clean GameState can still lose or reorder events during playback.
+        # Don't count the same fault in both streams twice.
+        key=lambda a:(a['rule'],a['turn'],a['source'],a['target'])
+        incoming=Counter(map(key,g.alerts))
+        for a in t.alerts:
+            if a['rule'] not in ('ATTACK_START','ATTACK_ORDER','DAMAGE_ORDER','DAMAGE_DUP','FX_ORDER','FX_DUP','TARGET'):
+                continue
+            if incoming[key(a)]:
+                incoming[key(a)]-=1
+            else:
+                alerts.append(dict(a,rule='TASK_'+a['rule'],detail='任务队列中'+a['detail']))
+        for (name,src,targets),count in (t.anim-g.anim).items():
+            alerts.append(dict(t.site(src,targets[0] if targets else 0),level='复查',rule='FX_EXTRA',detail=f'{name} 任务比下发多 {count} 次，行号为样本末尾'))
         for (name,src,targets),count in (g.anim-t.anim).items():
             alerts.append(dict(g.site(src,targets[0] if targets else 0),level='复查',rule='FX_TASK',detail=f'{name} 有 {count} 次未在任务日志配对，行号为样本末尾'))
     return alerts
@@ -259,16 +328,19 @@ def adapter(text):
     mismatches={}
     total=0
     session=0
-    result=None
+    queued_result=placement=None
     gains=set()
     seen=Counter()
     observed={0:seen}
+    gift_sample=None
     for n,s in enumerate(text.splitlines(),1):
+        if 'Session ' in s or 'Native revision=' in s or 'Table closed destination=' in s:
+            gift_sample=None
         if re.search(r'Session \d+ action=-(?:1|4) ',s):
             session+=1
             names.clear();costs.clear()
             rev=gold=turn=0
-            result=None
+            queued_result=placement=None
             gains.clear()
             seen=observed[session]=Counter()
         m=re.search(r'Trinket refresh card=(\S+) targets=(\d+) changed=(\d+) animated=(\d+) plusTwo=(\d+)',s)
@@ -283,6 +355,16 @@ def adapter(text):
                 rows.append(dict(line=n,turn=turn,rule='TRINKET_BUFF',level='复查',target=m[1],detail=f'{targets} 个目标中 {plus_two} 个获得 +2/+2，检查属性限制和增幅'))
         if 'Trinket missing card=' in s:
             rows.append(dict(line=n,turn=turn,rule='TRINKET_ENTITY',level='高',target='饰品',detail='未找到对应的已装备饰品实体'))
+        m=re.search(r'Fight turn=(\d+).*? skipped=(\d+)',s)
+        if m and int(m[2]):
+            rows.append(dict(line=n,turn=int(m[1]),rule='SKIPPED_ATTACK',level='高',target='战斗回放',
+                             detail=f'跳过 {m[2]} 次攻击，核对攻击者与目标是否在前一帧出现'))
+        m=re.search(r'Leaderboard layout turn=(\d+) aligned=(True|False) tiles=(\d+) corrected=(True|False)',s)
+        if m:
+            seen['layout']+=1
+            if m[2]=='False' and (m[4]=='True' or m[3]!='8'):
+                rows.append(dict(line=n,turn=int(m[1]),rule='TILE_LAYOUT',level='高' if m[4]=='True' else '复查',
+                                 target='左栏',detail=f'读到 {m[3]} 个头像，检查名次与头像间距'))
         m=re.search(r'Combat gain source=(\S+) via=(\S+) card=(\S+) entity=(\d+)',s)
         if m:
             seen[m[2]]+=1
@@ -296,12 +378,50 @@ def adapter(text):
             stamp=(int(m[2]),int(m[3]))
             if m[1]=='Result queued':
                 seen['queue']+=1
-                result=stamp
+                queued_result=placement=stamp
             else:
                 seen['result']+=1
-                if stamp!=result:
+                if stamp!=queued_result:
                     rows.append(dict(line=n,turn=stamp[0],rule='RESULT_ORDER',level='高',target='结算顺序',detail='终局回调缺少同回合、同名次的结算消息'))
-                result=None
+                queued_result=None
+        # A native end-game callback only confirms the game is over. The
+        # displayed rank and the actual return to the lobby are separate.
+        m=re.search(r'Result screen turn=(\d+).*? tag=(\d+) rank=(\d+)',s)
+        if m:
+            seen['screen']+=1
+            t,tag,rank=map(int,m.groups())
+            if placement and ((t,tag)!=placement or tag!=rank):
+                rows.append(dict(line=n,turn=t,rule='RESULT_RANK',level='高',target='结算名次',
+                                 detail=f'应为第 {placement[1]} 名，实体名次 {tag}，实时名次 {rank}'))
+        m=re.search(r'Result panel turn=(\d+) place=(\d+) loaded=True shown=True root=True kind=(first|win|lost)\b',s)
+        if m:
+            t,place=int(m[1]),int(m[2])
+            kind='first' if place==1 else 'win' if place<=4 else 'lost'
+            if (placement and (t,place)!=placement) or not 1<=place<=8 or m[3]!=kind:
+                rows.append(dict(line=n,turn=t,rule='RESULT_KIND',level='高',target='名次页',
+                                 detail=f'第 {place} 名与结算消息或画面类型 {m[3]} 不符'))
+            else:
+                seen['panel']+=1
+        m=re.search(r'Result continue turn=(\d+)(?: visible=(True|False))?',s)
+        if m:
+            seen['continue']+=1
+            if m[2]=='False' or (m[2] and not seen['panel']):
+                rows.append(dict(line=n,turn=int(m[1]),rule='RESULT_HIDDEN',level='高',target='名次页',
+                                 detail='继续时没有读到匹配名次的原生面板'))
+            elif not m[2] and not seen['panel']:
+                rows.append(dict(line=n,turn=int(m[1]),rule='RESULT_UNOBSERVED',level='复查',target='名次页',
+                                 detail='旧日志只有继续事件，无法确认是否显示名次'))
+        m=re.search(r'Table closed destination=(\w+)',s)
+        if m and placement:
+            if m[1]=='BACON':
+                seen['return']+=1
+            else:
+                rows.append(dict(line=n,turn=placement[0],rule='RESULT_RETURN',level='高',target='战棋大厅',
+                                 detail='结算后返回了 '+m[1]))
+            if seen['screen'] and not seen['panel'] and not seen['continue']:
+                rows.append(dict(line=n,turn=placement[0],rule='RESULT_HIDDEN',level='高',target='名次页',
+                                 detail='离开对局前未见原生名次页'))
+            placement=None
         m=re.search(r'Leaderboard history=(\d+) turn=(\d+) hp=(-?\d+) expected=(-?\d+)',s)
         if m:
             count,finished,hp,expect=map(int,m.groups())
@@ -315,9 +435,21 @@ def adapter(text):
             low,high,remaining=map(int,m.groups()[:3])
             tiers=re.search(r'等级(.+?)的随从',m[4])
             left=re.search(r'还剩(\d+)次',m[4])
+            key=(session,rev,turn,low,high,remaining)
+            # Keep the last readback of the same choice in the same revision.
+            if rev and tiers and gift_sample and gift_sample[0]==key:
+                rows.remove(gift_sample[1])
+            gift_sample=None
             if tiers and (list(map(int,re.findall(r'\d+',tiers[1])))!=list(range(low,high+1)) or
                     (left and int(left[1])!=remaining) or remaining and '已完成' in m[4]):
                 rows.append(dict(line=n,turn=turn,rule='GIFT_RANGE',level='高',target='黑暗之赐',detail=f'预期 {low}–{high} 星，剩余 {remaining} 次，卡面为 {m[4]}'))
+                gift_sample=(key,rows[-1])
+        m=re.search(r'Token frame shown=(\w+) active=(\w+) model=(\w+) balance=(\d+)(?: display=(\S*))?',s)
+        if m:
+            seen['token_model']+=1
+            if m[5] is not None:seen['token_text']+=1
+            if m[3]!='BG_TOKEN' or (m[5] is not None and m[4]!=m[5]):
+                rows.append(dict(line=n,turn=turn,rule='TOKEN_TEXT',level='高',target='选将代币',detail=f'余额 {m[4]}，绑定文字 {m[5] or "空"}，币种 {m[3]}'))
         m=re.search(r'Readback preview card=(\w+) zone=(\w+) entity=(\d+) slot=(\d+) expected=(-?\d+) got=(-?\d+) digits=([\d,]*)',s)
         if m:
             rows.append(dict(line=n,turn=turn,rule='PREVIEW_READBACK',level='高' if m[5]!=m[6] else '复查',
@@ -388,9 +520,9 @@ def run(paths,reference,adapter_path,output):
     if not ordered:lines+=['','未命中当前规则。']
     if adapter_path:
         lines+=['','## 插件日志覆盖','','按插件启动对局的顺序分组。0 号段缺少开局标记。未观测可能是条件未触发、旧版本缺字段或记录截断。特效目标数只反映消息，画面仍需核对。','',
-                '|局段|饰品触发组|目标|特效目标|进击入手|亡语入手|左栏读回|结算入队|结算回调|','|---|---:|---:|---:|---:|---:|---:|---:|---:|']
+                '|局段|饰品触发组|目标|特效目标|进击入手|亡语入手|历史读回|布局读回|代币数字|代币文字|结算入队|结算回调|名次页读回|点击继续|回战棋大厅|','|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
         for section,counts in audit['observed'].items():
-            keys=('trinket','targets','fx','rally','deathrattle','history','queue','result')
+            keys=('trinket','targets','fx','rally','deathrattle','history','layout','token_model','token_text','queue','result','panel','continue','return')
             lines.append(f"|{section}|"+'|'.join(str(counts.get(k,'未观测')) for k in keys)+'|')
         if not audit['observed']:lines+=['','未观测到可识别的对局或专项事件。']
         lines+=['','## 发动扫描','',f"客户端与模拟器可对照 {audit['checked']} 条，差异 {len(audit['mismatch'])} 条。普通与金色分别统计。负数代表缺少对应脚本或卡牌。",'','|卡牌编号|卡面费用|规则费用|','|---|---:|---:|']

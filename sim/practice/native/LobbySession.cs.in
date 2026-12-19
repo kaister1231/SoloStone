@@ -44,6 +44,7 @@ public sealed partial class LocalLobby {
         Hook(h,typeof(Network),"SendChoices","ReceiveChoice");
         Hook(h,typeof(Network),"Concede","QuitTable");
         Hook(h,typeof(Network),"DisconnectFromGameServer","DisconnectTable");
+        Hook(h,typeof(EndGameScreen),"Show","PrepareTableResult");
         Hook(h,typeof(EndGameScreen),"ContinueEvents","ContinueTable");
         Hook(h,typeof(Networking.QueueDispatcher),"IsConnectedToGameServer","Link");
         h.Patch(AccessTools.Method(typeof(Networking.QueueDispatcher),"SendGamePacket",
@@ -130,8 +131,50 @@ public sealed partial class LocalLobby {
         if(!host.Done)host.leaving=true;
         return false;
     }
+    // A practice table has no account achievements, rewards or rating update.
+    // Leave Show, the placement animation and its click listener to the client.
+    static void PrepareTableResult(EndGameScreen __instance,ref bool ___m_netCacheReady,
+            ref bool ___m_achievesReady,ref bool ___m_rewardsLoaded){
+        if(!Table || !host.Done || host.leaving || !(__instance is BaconEndGameScreen))return;
+        bool net=___m_netCacheReady,achievements=___m_achievesReady,rewards=___m_rewardsLoaded;
+        ___m_netCacheReady=___m_achievesReady=___m_rewardsLoaded=true;
+        host.resultAt=Time.realtimeSinceStartup;
+        host.placementAt=-1;
+        host.resultCheck=0;
+        var front=GameState.Get();
+        if(front==null || front.GetGameEntity()==null)return;
+        var options=front.GetGameEntity().GetGameOptions();
+        bool rating=options.GetBooleanOption(GameEntityOption.WAIT_FOR_RATING_INFO);
+        if(rating)options.SetBooleanOption(GameEntityOption.WAIT_FOR_RATING_INFO,false);
+        var hero=front.GetEntity(host.ourHero);
+        host.Trace("Result screen turn="+host.M(1)+" net="+net+" achieves="+achievements+" rewards="+rewards+
+            " rating="+rating+" tag="+(hero==null?0:hero.GetTag(GAME_TAG.PLAYER_LEADERBOARD_PLACE))+
+            " rank="+(hero==null?0:hero.GetRealTimePlayerLeaderboardPlace()));
+    }
+    float resultAt=-1,placementAt=-1,resultCheck;
+    void ObservePlacement(float now,bool click=false){
+        if(resultAt<0 || placementAt>=0 || (!click && now<resultCheck))return;
+        resultCheck=now-resultAt>=10?float.PositiveInfinity:now+1;
+        var screen=EndGameScreen.Get();
+        if(screen==null)return;
+        var field=AccessTools.Field(typeof(EndGameScreen),"m_twoScoop");
+        var panel=field==null?null:field.GetValue(screen) as BaconTwoScoop;
+        if(panel==null || panel.m_Root==null || panel.m_First.m_Root==null ||
+            panel.m_Win.m_Root==null || panel.m_Lost.m_Root==null)return;
+        var kind=panel.m_First.m_Root.activeInHierarchy?"first":panel.m_Win.m_Root.activeInHierarchy?"win":
+            panel.m_Lost.m_Root.activeInHierarchy?"lost":"none";
+        if(kind!="none" && panel.m_Root.activeInHierarchy && panel.IsShown())placementAt=now;
+        Trace("Result panel turn="+M(1)+" place="+M(9)+" loaded="+panel.IsLoaded()+" shown="+panel.IsShown()+
+            " root="+panel.m_Root.activeInHierarchy+" kind="+kind+" ms="+Mathf.RoundToInt(1000*(now-resultAt)));
+    }
     static bool ContinueTable(){
         if(!Table || !host.Done)return true;
+        // The native click handler is registered before the hero prefab loads.
+        // Ignore a premature click, but never trap a player if the asset fails.
+        float now=Time.realtimeSinceStartup;
+        host.ObservePlacement(now,true);
+        if(host.resultAt>=0 && host.placementAt<0 && now-host.resultAt<2)return false;
+        host.Trace("Result continue turn="+host.M(1)+" visible="+(host.placementAt>=0));
         host.FinishMatch();
         host.leaving=true;
         return false;
@@ -179,6 +222,12 @@ public sealed partial class LocalLobby {
     Hearthstone.DataModels.WalletDataModel draftWallet;
     Hearthstone.DataModels.PriceDataModel savedTokens,displayTokens;
     bool tokenFailure;
+    static Hearthstone.DataModels.PriceDataModel DraftTokenPrice(int amount){
+        // The native frame binds DisplayText independently of the numeric amount.
+        return new Hearthstone.DataModels.PriceDataModel{
+            Currency=CurrencyType.BG_TOKEN,Amount=amount,DisplayText=amount.ToString()
+        };
+    }
     bool DisplayTokens(int amount){
         if(!Blizzard.T5.Services.ServiceManager.IsAvailable<CurrencyManager>())return false;
         var manager=Blizzard.T5.Services.ServiceManager.Get<CurrencyManager>();
@@ -191,7 +240,7 @@ public sealed partial class LocalLobby {
             savedTokens=wallet.BattlegroundsTokenBalance;
         }
         if(displayTokens==null || displayTokens.Amount!=amount){
-            displayTokens=new Hearthstone.DataModels.PriceDataModel{Currency=CurrencyType.BG_TOKEN,Amount=amount};
+            displayTokens=DraftTokenPrice(amount);
             wallet.BattlegroundsTokenBalance=displayTokens;
         }
         return true;
@@ -235,7 +284,8 @@ public sealed partial class LocalLobby {
             walletFrame.Show(true);
             bar.UpdateLayout();
             if(shownCoins!=amount)Trace("Token frame shown="+walletFrame.IsShown()+" active="+walletFrame.gameObject.activeInHierarchy+
-                " model="+draftWallet.BattlegroundsTokenBalance.Currency+" balance="+draftWallet.BattlegroundsTokenBalance.Amount);
+                " model="+draftWallet.BattlegroundsTokenBalance.Currency+" balance="+draftWallet.BattlegroundsTokenBalance.Amount+
+                " display="+draftWallet.BattlegroundsTokenBalance.DisplayText);
             shownCoins=amount;
         }
     }
@@ -263,7 +313,8 @@ public sealed partial class LocalLobby {
             Trace("Custom rules="+matchRules);
             drafting=!probe;ourHero=4;
             if(drafting)seed=BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(),0);
-            shownHistory=0;practiceMatch=probe;resultsDone=false;resultKey=Guid.NewGuid().ToString("N");
+            shownHistory=0;checkPlacesAt=layoutAt=0;practiceMatch=probe;resultsDone=false;resultKey=Guid.NewGuid().ToString("N");
+            resultAt=placementAt=-1;
             ulong testSeed;
             if(probe && ulong.TryParse(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_SEED"),out testSeed))seed=testSeed;
             string replay=null;
@@ -341,11 +392,49 @@ public sealed partial class LocalLobby {
         if(e!=null)PlayErrors.DisplayPlayError(PlayErrors.ErrorType.REQ_ENOUGH_MANA,null,e,null,null);
     }
     int shownHistory;
+    float checkPlacesAt,layoutAt;
+    void CheckPlaces(PlayerLeaderboardManager manager,bool corrected=false){
+        // A container can be aligned while the portrait inside it is not.
+        // Check the rendered portraits after the native transition has settled.
+        checkPlacesAt=0;
+        try{
+            var camera=Camera.main;
+            if(camera==null)return;
+            var y=new SortedDictionary<int,float>();
+            foreach(var row in Rows("R")){
+                int i=int.Parse(row[1]),id=i==0?ourHero:SeatBase+i;
+                var tile=manager.GetTileForPlayerId(Participant(i+1));
+                if(tile==null || tile.Team==null || tile.m_portraitMesh==null || !seats.ContainsKey(id))continue;
+                int place=seats[id][GAME_TAG.PLAYER_LEADERBOARD_PLACE];
+                y[place]=camera.WorldToScreenPoint(tile.m_portraitMesh.bounds.center).y;
+            }
+            var points=y.Values.ToArray();
+            var gaps=points.Zip(points.Skip(1),(a,b)=>a-b).ToArray();
+            bool complete=points.Length==Rows("R").Count && gaps.Length>0;
+            bool aligned=complete && gaps.Min()>0 && gaps.Min()>gaps.Max()*.65f;
+            Trace("Leaderboard layout turn="+shownHistory+" aligned="+aligned+" tiles="+points.Length+" corrected="+corrected+
+                " portraitY="+string.Join(",",points.Select(v=>Mathf.RoundToInt(v).ToString()).ToArray()));
+            if(complete && !aligned && !corrected){
+                manager.UpdateLayout(false);
+                CheckPlaces(manager,true);
+            }
+        }catch(Exception e){Logger.LogWarning("Leaderboard readback unavailable "+e.GetType().Name);}
+    }
     void SyncRecent(GameState front){
-        if(historySent==0 || shownHistory==historySent || Done || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0 ||
+        if(historySent==0 || Done || (shownHistory==historySent && checkPlacesAt==0) ||
+            front.IsResponsePacketBlocked() || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0 ||
             front.GetGameEntity().GetTag(GAME_TAG.TURN)!=M(1))return;
         var manager=PlayerLeaderboardManager.Get();
         if(manager==null || front.GetEntity(SeatBase+1)==null)return;
+        if(shownHistory==historySent){
+            if(layoutAt>0 && Time.realtimeSinceStartup>=layoutAt){
+                layoutAt=0;
+                manager.UpdateLayout(true);
+                checkPlacesAt=Time.realtimeSinceStartup+1.25f;
+            }
+            if(Time.realtimeSinceStartup>=checkPlacesAt)CheckPlaces(manager);
+            return;
+        }
         // Wait for every seat, including eliminated players, before asking
         // the native layout to sort the tiles and resume paused health bars.
         foreach(var row in Rows("R")){
@@ -361,13 +450,16 @@ public sealed partial class LocalLobby {
             manager.UpdateRoundHistory(rounds);
             AccessTools.Method(typeof(PlayerLeaderboardManager),"ApplyIncomingCombatHistory").Invoke(manager,new object[]{false});
         }
-        manager.UpdateLayout(true);
+        // Wait for the round-change pop-in to finish before moving its parent.
+        // The same native layout also resumes the health bars.
+        layoutAt=Time.realtimeSinceStartup+1.25f;
         recent=manager.GetRecentCombatHistoryForPlayer(1);
         var hero=front.GetEntity(ourHero);
         Trace("Leaderboard history="+(recent==null?0:recent.Count)+" turn="+historyTurn+
             " hp="+(hero.GetTag(GAME_TAG.HEALTH)-hero.GetTag(GAME_TAG.DAMAGE))+" expected="+M(4)+
             " seats="+Rows("R").Count+" alive="+Rows("R").Count(r=>int.Parse(r[6])>0));
         shownHistory=historySent;
+        checkPlacesAt=layoutAt+1.25f;
     }
     int observed;
     float observeAfter;
@@ -546,7 +638,7 @@ public sealed partial class LocalLobby {
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
                 UpdateEndButton();
-                if(Done){FinishMatch();return;}
+                if(Done){FinishMatch();ObservePlacement(now);return;}
                 if(!fighting && !closing){SyncRecent(front);InspectTable(now);if(!galleryOpen)InputFrame();}
             }catch(Exception e){Fail(e);}
         }

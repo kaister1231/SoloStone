@@ -1040,15 +1040,27 @@ public sealed partial class LocalLobby {
         giftTier=low;giftMax=high;giftRemaining=remaining;giftSpent=spent;giftReady=ready;
     }
     readonly Dictionary<int,Piece> trinkets=new Dictionary<int,Piece>();
+    // Leaderboard previews create their own card from the hero's slot tags.
+    // The equipped entity's script data is not carried across automatically.
+    static readonly GAME_TAG[,] trinketSlots={
+        {GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID,GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN1,
+            GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN2,GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN3},
+        {GAME_TAG.BACON_FIRST_TRINKET_DATABASE_ID,GAME_TAG.BACON_HERO_FIRST_TRINKET_LEADERBOARD_SDN1,
+            GAME_TAG.BACON_HERO_FIRST_TRINKET_LEADERBOARD_SDN2,GAME_TAG.BACON_HERO_FIRST_TRINKET_LEADERBOARD_SDN3},
+        {GAME_TAG.BACON_SECOND_TRINKET_DATABASE_ID,GAME_TAG.BACON_HERO_SECOND_TRINKET_LEADERBOARD_SDN1,
+            GAME_TAG.BACON_HERO_SECOND_TRINKET_LEADERBOARD_SDN2,GAME_TAG.BACON_HERO_SECOND_TRINKET_LEADERBOARD_SDN3}
+    };
     void TrinketTags(PegasusGame.PowerHistory h,int hero,int seat,string power){
         var held=Rows("TRINKET").Where(x=>x[1]==seat.ToString()).OrderBy(x=>int.Parse(x[2])).ToArray();
-        var slots=new[]{GAME_TAG.BACON_FIRST_TRINKET_DATABASE_ID,GAME_TAG.BACON_SECOND_TRINKET_DATABASE_ID};
         bool fromPower=power=="BG30_HERO_304p" || power=="BG32_HERO_002p";
         int pos=0;
-        foreach(var tag in new[]{GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID,slots[0],slots[1]}){
-            int value=pos<held.Length && (fromPower || tag!=GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID)?
-                int.Parse(held[pos++][4]):0;
-            if(value!=0 || (seats.ContainsKey(hero) && seats[hero].ContainsKey(tag)))SeatValue(h,hero,tag,value);
+        for(int slot=0;slot<trinketSlots.GetLength(0);slot++){
+            var item=pos<held.Length && (fromPower || slot!=0)?held[pos++]:null;
+            for(int field=3;field>=0;field--){
+                var tag=trinketSlots[slot,field];
+                int value=item==null?0:field==0?int.Parse(item[4]):BaseNumber(item[3],numberTags[field-1]);
+                if(value!=0 || (seats.ContainsKey(hero) && seats[hero].ContainsKey(tag)))SeatValue(h,hero,tag,value);
+            }
         }
     }
     void SyncTrinkets(PegasusGame.PowerHistory h){
@@ -1066,7 +1078,10 @@ public sealed partial class LocalLobby {
             var item=new Piece{id=nextId++,row=pair.Value};
             trinkets.Add(pair.Key,item);
             Full(h,item.id,pair.Value[3],(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET,1,pair.Key+1,
-                Tag(GAME_TAG.CREATOR,ourHero),Tag(GAME_TAG.BACON_TRINKET,1),Tag(GAME_TAG.COST,0));
+                Tag(GAME_TAG.CREATOR,ourHero),Tag(GAME_TAG.BACON_TRINKET,1),Tag(GAME_TAG.COST,0),
+                Tag(numberTags[0],BaseNumber(pair.Value[3],numberTags[0])),
+                Tag(numberTags[1],BaseNumber(pair.Value[3],numberTags[1])),
+                Tag(numberTags[2],BaseNumber(pair.Value[3],numberTags[2])));
             Trace("Trinket equipped card="+pair.Value[3]+" entity="+item.id);
         }
         var hero=Rows("R").First(r=>r[1]=="0");

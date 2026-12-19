@@ -66,6 +66,16 @@ for module,card in [('quests','BG27_Reward_504t'),('spells_p2','BG30_804')]:
 edit('combat.rs', 'fn attack_turn(', '        do_attack(ctx, side, attacker, target);',
      '        if made > 0 { ctx.frame(); }\n', False)
 
+# A newly summoned immediate attacker can die before the regular post-combat
+# snapshot. Record both entities while they still exist, without rerolling.
+edit('combat.rs', 'pub fn do_attack(', '    let card = ctx', """
+    if ctx.g.cfg.record_log && ctx.frames.last().is_some_and(|frame|
+        !frame.boards[side].iter().any(|m| m.eid == attacker) ||
+        !frame.boards[1-side].iter().any(|m| m.eid == defender)) {
+        ctx.frame();
+    }
+""",False)
+
 # Observe the real callbacks. Only the recording bridge installs this observer.
 with (crate/'src/lib.rs').open('a', encoding='utf8') as lib:
     lib.write("""

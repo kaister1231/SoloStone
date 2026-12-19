@@ -17,6 +17,23 @@
 
 ## 只读验收
 
+### 后台对局与检测能力试验
+
+在独立输出目录使用已有的本机模拟库、客户端程序集和同版定义快照。只读测试进程独立于正在游玩的客户端。先复制 numeric.tsv 和 previews.tsv 至临时目录，避免覆盖以前的 coverage.tsv。
+
+```powershell
+./check_table.ps1 -OfflineRoot $client -OutputDirectory $out -BoardLibrary $lib -Admission -Definitions $audit -ProbeSeed 61000 -ProbeGames 64
+python -B -X utf8 probe_match.py "$out/probe-61000" "$out/probe-62000" --out "$out/batch.json"
+python -B -X utf8 challenge_lint.py $sample1 $sample2 --out "$out/challenge.json"
+```
+
+第一行从四张英雄中随机选一位开放英雄，按固定种子执行加权随机操作。逐包序列化、反序列化和验收，保留动作序列与逻辑快照。每个种子各跑一次，异常会继续收集后续种子，汇总后返回非零状态。原始轨迹保留在本机。用相同 SDK、库、定义和单个种子复现。单独再跑以 62000 开始的批次后，可用第二行合并分析。未加 ProbeGames 时仍运行原有固定回归。
+
+检查 summary.json 的 STOP、STATE、SKIPPED_ATTACK 和 INCOMPLETE。VITALS 与 DAMAGE 或 ARMOR_EVENT 会交叉，SNAP_BUFF 也可能与 STAT 重叠。用种子、动作序号和目标归并。快照比对仅覆盖招募前后留在相同区域的同实体随从，磁力、光环和原生触发可能有其他表现。后台只能检查消息，无法观测客户端执行和最终画面。
+
+第三行只接受每份含一局、同时记录 GameState 和 PowerTaskList、有配对的普通攻击和多目标增益的本地 Power.log。基于副本逐一注入故障，按新增的预期告警判定。对照不能改变原告警。资源编号试验单列，两个阶段同时持有错误编号时需要独立资产核验或实机。详细对局数据、截图、程序集和定义快照不得提交。
+
+
 在本目录运行，使用 Python 3.10 或更高版本。将变量设为本次测试的离线 Power.log、同进程 LogOutput.log、原版战棋 Power.log、受信任的本地模拟库、对应 cards.json 及独立报告目录。
 
 ~~~powershell

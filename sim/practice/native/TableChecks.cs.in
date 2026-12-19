@@ -13,6 +13,7 @@ static class RunChecks {
         };
         try{
             if(args.Length>1)LocalLobby.LoadDefinitions(args[1]);
+            if(args.Length==5){LocalLobby.Probe(args[2],int.Parse(args[3]),int.Parse(args[4]));return;}
             LocalLobby.Check();
         }catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);Environment.ExitCode=1;}
     }
@@ -86,7 +87,10 @@ public sealed partial class LocalLobby {
     }
     int rejectedId;
     void ShowInsufficient(int id){rejectedId=id;}
-    void Trace(string message){if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);}
+    void Trace(string message){
+        if(probe!=null)probe.WriteLine("! "+message);
+        if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);
+    }
     static void Require(bool ok,string what){if(!ok)throw new Exception(what);}
     int shopEnds;
     void Send(int id,IProtoBuf packet){
@@ -127,6 +131,7 @@ public sealed partial class LocalLobby {
             Require(id==19,"Unexpected packet");
             var history=new PegasusGame.PowerHistory();history.Deserialize(stream);
             latest=history.List;
+            if(probe!=null)Capture(latest);
             ValidateHistory(latest);
 #if ADMISSION
             packets.Add(history.List);
@@ -328,6 +333,11 @@ public sealed partial class LocalLobby {
         int equipped=crystal.trinkets[0].id;
         Require(crystal.names[equipped]=="BG35_MagicItem_150" && crystal.M(2)==5 &&
             crystal.Value(crystal.ourHero,GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID)>0,"Paid and equipped");
+        if(HasDefinition("BG35_MagicItem_150"))
+            Require(crystal.Value(crystal.ourHero,GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN1)==2 &&
+                crystal.Value(crystal.ourHero,GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN2)==2 &&
+                crystal.Value(equipped,GAME_TAG.TAG_SCRIPT_DATA_NUM_1)==2 &&
+                crystal.Value(equipped,GAME_TAG.TAG_SCRIPT_DATA_NUM_2)==2,"Crystal +2/+2 on leaderboard and equipped card");
         crystal=new LocalLobby{seed=1653443176};
         foreach(int action in painterMoves.Take(24))crystal.ReadStep(action);
         crystal.StartTable();crystal.Verify();
