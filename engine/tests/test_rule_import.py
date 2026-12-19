@@ -1,4 +1,5 @@
 """Synthetic inputs for the one-time compatibility import. No catalog needed."""
+from hashlib import sha256
 from pathlib import Path
 import sys
 import unittest
@@ -8,6 +9,13 @@ from rule_import import convert, link_previews, lower, migrate
 
 
 class ImportTests(unittest.TestCase):
+    def test_frozen_primitive_order_and_content(self):
+        fixture = Path(__file__).resolve().parents[1] / "core/tests/reference.rules"
+        rows = fixture.read_text(encoding="ascii")
+        self.assertEqual(len(rows.splitlines()), 126)
+        self.assertEqual(sha256(rows.encode("ascii")).hexdigest(),
+                         "00932e909a97ca9a0abc4a82cbf5f08cd09475620f41322066b6f916057f71c7")
+
     def test_hooks_keep_order_and_bindings(self):
         source = """    battlecry: Some(|c, me, _| give_n(c, me.side, FIRST, 2 * me.g() as usize)),
     deathrattle: Some(|c, me| summon_n(c, me, local::SECOND, 2, me.golden)),
@@ -17,7 +25,7 @@ class ImportTests(unittest.TestCase):
         output, sites = lower(source, first=11)
         self.assertEqual(sites, [("battlecry", "give 2/4"), ("deathrattle", "summon 2 match"),
                                  ("on_sell", "give 1"), ("end_of_turn", "self 0 1/2")])
-        live, test = output.split('#[cfg(feature = "rule-checks")]')
+        live, test, recording = output.split('#[cfg(feature = "rule-checks")]')
         for i, (field, _) in enumerate(sites, 11):
             line = live.splitlines()[i-11]
             self.assertIn(field + ": Some(", line)
@@ -26,6 +34,8 @@ class ImportTests(unittest.TestCase):
         self.assertIn('("summon 2 match", Some(local::SECOND))', live)
         self.assertNotIn("give_n(", live)
         self.assertIn("give_n(c, me.side, FIRST, 2 * me.g() as usize)", test)
+        self.assertIn("give_n(c, me.side, FIRST, 2 * me.g() as usize)", recording)
+        self.assertNotIn("::fire(", recording)
 
     def test_amounts_and_destinations(self):
         self.assertEqual(convert("gem_bonus", "c, me.side, me.g(), 3 * me.g()"), ("gem 1/2 3/6", None))

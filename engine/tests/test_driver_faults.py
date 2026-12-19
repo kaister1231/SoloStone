@@ -87,6 +87,15 @@ def check():
             "settings_are_independent_and_validated_before_truncation", practice)
         run(replace_once(settings, "hand < limit", "hand <= limit"),
             "moves_and_grants_share_only_the_recruit_gate", practice)
+        rule = root / "core/src/rule.rs"
+        code = rule.read_text(encoding="utf-8")
+        for old, new in (
+            ("Give { item, count }", "Give { item, count: count.saturating_add(1) }"),
+            ('"target" => Action::BuffTarget', '"target" => Action::BuffSelf'),
+            ('"next_gold" => Gold::NextTurn', '"next_gold" => Gold::Now'),
+            ("golden: copy,", "golden: !copy,"),
+        ):
+            run(replace_once(code, old, new), "frozen_0626_primitives", rule)
 
 
 if __name__ == "__main__":

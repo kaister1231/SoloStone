@@ -12,6 +12,8 @@ from release_audit import inspect, CARD_ID, WIDE_ID
 
 HERE = Path(__file__).resolve().parent
 ROOT = stage.REPO / "private/tavern/candidate/isolated"
+ORACLE = ROOT / "oracle-0626-v1.json"
+ORACLE_SCRIPT = HERE / "tests/oracle.py"
 CATALOG = "SOLOSTONE_TAVERN_TEST_CATALOG"
 LIBRARY = {"win32": "practice_board.dll", "darwin": "libpractice_board.dylib"}.get(
     sys.platform, "libpractice_board.so")
@@ -85,6 +87,7 @@ def regress(standard):
         tests / "test_effects_audit.py",
         tests / "test_release_audit.py",
         tests / "test_compare.py",
+        tests / "test_oracle.py",
         tests / "test_switch.py",
         native / "test_qa.py",
         native / "test_effect_review.py",
@@ -101,6 +104,35 @@ def regress(standard):
         subprocess.run([sys.executable, "-B", "-X", "utf8", script, *args],
                        cwd=script.parent, check=True, env=env)
     print(f"Fixture-free regression passed ({len(scripts)} scripts).", flush=True)
+
+
+def compare_frozen(candidate, env, reference=None):
+    """Only full local verification may create the immutable control file."""
+    def call(*args):
+        subprocess.run([sys.executable, "-B", "-X", "utf8", ORACLE_SCRIPT, *args],
+                       cwd=ORACLE_SCRIPT.parent, check=True, env=env)
+
+    if not ORACLE.exists():
+        if reference is None:
+            raise SystemExit("Missing private oracle. Run --from-stage <root> --verify once.")
+        call("capture", reference, ORACLE)
+    call("check", ORACLE, candidate)
+
+
+def replay(catalog):
+    """Build only the new QA candidate, away from the playable pair."""
+    from code_stage import prepare
+    if sys.platform != "win32":
+        raise SystemExit("The frozen oracle covers the Windows artifact only.")
+    if not ORACLE.is_file():
+        raise SystemExit("Missing private oracle. Run --from-stage <root> --verify once.")
+    if not catalog.is_file() or catalog.is_symlink():
+        raise SystemExit("Supply the pinned private QA catalog.")
+    prepare(None)
+    candidate = run_cargo("build", build_env(), qa=True, output=ROOT / "replay")
+    env = build_env()
+    env[CATALOG] = str(catalog.absolute())
+    compare_frozen(candidate, env)
 
 
 def verify(source, standard):
@@ -136,6 +168,8 @@ def verify(source, standard):
     check(HERE / "tests/test_compare.py", reference)
     check(compare, reference, reference, "--control", "--report", f"control-{run}")
     check(compare, reference, candidate, "--report", f"pair-{run}")
+    if sys.platform == "win32":
+        compare_frozen(candidate, env, reference)
     check(HERE / "tests/test_slots_abi.py", reference, candidate)
     check(HERE / "tests/test_queries_abi.py", reference, candidate)
     native = HERE.parent / "native"
@@ -159,13 +193,20 @@ def main():
     mode.add_argument("--check", action="store_true", help="Check inputs only")
     mode.add_argument("--verify-clean", action="store_true", help="Rebuild twice without private inputs")
     mode.add_argument("--regression", action="store_true", help="Clean build and fixture-free regression suite")
+    mode.add_argument("--replay", type=Path, metavar="CATALOG",
+                      help="Build a separate QA candidate and check the private oracle without the old DLL")
     mode.add_argument("--verify", action="store_true", help="Also build the private fixture variant and run QA")
     args = parser.parse_args()
     if args.verify and not args.from_stage:
         parser.error("--verify needs --from-stage pointing to a built M0 reference")
     if (args.verify_clean or args.regression) and args.from_stage:
         parser.error("Clean and fixture-free runs never use --from-stage")
+    if args.replay and args.from_stage:
+        parser.error("--replay does not read a reference stage")
     check_graph(HERE, build_env())
+    if args.replay:
+        replay(args.replay)
+        return
     if args.from_stage:
         import engine_pair
         from code_stage import prepare

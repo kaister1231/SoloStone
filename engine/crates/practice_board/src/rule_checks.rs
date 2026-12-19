@@ -99,6 +99,21 @@ fn apply(initial: &Game, me: Me, f: FxT) -> (serde_json::Value, Vec<Effect>) {
 }
 
 #[test]
+fn frozen_inputs_and_calls_match_the_original_expressions() {
+    let (_, mut me) = position(false);
+    let baseline = include_str!("../../../core/tests/reference.rules");
+    for side in [0, 1] {
+        me.side = side;
+        let raw = taverngym::content::compiled::record::capture(me, TARGET);
+        assert_eq!(raw.lines().count(), 126);
+        assert_eq!(baseline.lines().count(), 126);
+        for (slot, (old, saved)) in raw.lines().zip(baseline.lines()).enumerate() {
+            assert!(old == saved, "frozen primitive mismatch at slot {slot}");
+        }
+    }
+}
+
+#[test]
 fn every_migrated_callback_matches_its_prior_body() {
     let pairs = probes();
     assert_eq!(pairs.len(), 126);

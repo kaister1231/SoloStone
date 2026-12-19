@@ -11,7 +11,7 @@ from legacy import stage
 ROOT = stage.REPO / "private/tavern/candidate"
 CRATE = "crates/taverngym"
 SOURCE = "28767d57ab986f2982c17c936fd882f9bec604acc8bedd2698a7d64a39157eb8"
-PREPARED = "9c1321386dd804659eb8a795a39a330ad7d4c4adb31744a5a8caaab58efadd9b"
+PREPARED = "76f8398381b5e7652cee05a05053852390a25a1f40fe5c38b48c3a70991e27c0"
 CODE = ROOT / ("rules-" + PREPARED[:12])
 # This is the only replacement at the old parser boundary. Store one parsed
 # database per loaded library, including a failed initialization. No fallback.

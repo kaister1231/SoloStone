@@ -89,6 +89,7 @@ def worker(pipe, path):
 
 @contextmanager
 def engines(reference, candidate, timeout):
+    """Return one batch per worker. Pass reference=None for frozen-oracle checks."""
     ctx = get_context("spawn")
     workers = []
 
@@ -111,7 +112,10 @@ def engines(reference, candidate, timeout):
         return tuple(receive())
 
     try:
-        for label, path in [("reference", reference), ("candidate", candidate)]:
+        targets = [("candidate", candidate)]
+        if reference is not None:
+            targets.insert(0, ("reference", reference))
+        for label, path in targets:
             conn, child = ctx.Pipe()
             proc = ctx.Process(target=worker, args=(child, path), daemon=True)
             proc.start()

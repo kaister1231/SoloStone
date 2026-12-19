@@ -27,7 +27,8 @@ python -B -X utf8 engine/candidate.py --regression
 
 | Entry point | Coverage | Additional inputs |
 | --- | --- | --- |
-| `--regression` | Clean builds, core, synthetic rules, negative controls, synthetic event and log checks, switch faults, Windows ABI binding | Windows C# compiler for the binding test |
+| `--regression` | Clean builds, core, 252 frozen action checks, synthetic scenarios, negative controls, event and log checks, switch faults, Windows ABI binding | Windows C# compiler for the binding test |
+| `--replay <catalog>` | Rebuild the candidate separately and compare 36 policy games to saved responses | Windows, prepared rules, local QA catalog, offline dependencies and the saved private oracle |
 | `--from-stage <root> --verify` | All the checks above plus the pinned catalog, migrated callbacks, policy games, real ABI comparisons and recovery | Trusted local Windows workspace, frozen provider, original DLL and offline dependencies |
 | [Native checks](native/README.md) | Client task logs and direct visual observation | A local test session |
 
@@ -35,12 +36,13 @@ Keep private comparisons separate from pull request jobs. A hosted pass covers t
 
 ## Verify the independent core
 
-Use Python 3.11 or later and a Rust 1.98 toolchain with Cargo on PATH. Run these commands from the repository root. The clean check uses a small allowlist, a fresh Cargo home and an offline dependency graph.
+Use Python 3.11 or later and Rust 1.92 or later with Cargo on PATH. Run these commands from the repository root. The clean check uses a small allowlist, a fresh Cargo home and an offline dependency graph.
 
 ```powershell
 python -B -X utf8 engine/candidate.py --verify-clean
 python -B -X utf8 engine/tests/test_driver_faults.py
 python -B -X utf8 engine/tests/test_rule_import.py
+python -B -X utf8 engine/tests/test_oracle.py
 python -B -X utf8 engine/tests/test_trace_buffs.py
 python -B -X utf8 engine/tests/test_effect_stream.py
 python -B -X utf8 native/check_boundary.py
@@ -166,6 +168,30 @@ Use the private inventory to map a failed slot to its module, hook and action. S
 ```powershell
 python -B -X utf8 engine/rules_audit.py --from-stage "$env:TAVERN_REFERENCE_ROOT" --report
 ```
+
+## M11 frozen regression cases
+
+### Independent actions
+
+The [action fixture](engine/core/tests/reference.rules) covers 126 slots from 0.6.26, with 40 distinct recipes. Each row contains an anonymous item number (zero means no item), a v1 input, the normal result and the golden result. Repeated keys share an alias. Slot numbers are zero-based.
+
+The [private recorder](engine/rule_record.rs) evaluates each original expression with the original grade calculation. It records the requested operation before limits, bonuses or follow-up triggers. It checks the actual item binding before anonymizing it. Private tests recheck both sides against the saved rows and separately compare full state and ordered events for open and full positions.
+
+The [core test](engine/core/src/rule_tests.rs) reads the saved rows without the private provider. It checks the production parser and resolver. Negative controls in disposable copies change count, destination, payment timing and summon grade. The import test pins the file digest so dropping or reordering distinct rows requires review. These checks cover action selection. They cannot prove that a hook fired in play or that an animation was visible.
+
+### Private game replay
+
+The first successful Windows comparison with `--from-stage <root> --verify` prepares the rules and saves a [private oracle](engine/tests/oracle.py) under `private/tavern/candidate/isolated/oracle-0626-v1.json`. Two independently loaded copies of the verified 0.6.26 DLL must agree. The capture stores hashes of requests and replies, short field hashes for diagnostics and structural metadata. Keep it private. The expected digest is pinned in source. Checks never overwrite the file or learn a baseline from the candidate.
+
+For routine Windows checks, use the private QA toolchain and its offline Cargo cache. Point `SOLOSTONE_TAVERN_TEST_CATALOG` at the existing verified QA catalog. The reference DLL and `TAVERN_REFERENCE_ROOT` are unnecessary after preparation.
+
+```powershell
+python -B -X utf8 engine/candidate.py --replay "$env:SOLOSTONE_TAVERN_TEST_CATALOG"
+```
+
+This builds under `isolated/replay` and loads only that candidate. It leaves the playable pair and switch receipt untouched. The runner regenerates each request and checks its digest before sending it. It compares return codes and exact reply bytes by digest across 15,228 calls, including 317 nonempty replay reads. Timing values at indices 0 through 6 are excluded. A difference stops the run at the first mismatching call and reports the seed, operation and available row and field locations. A changed input, incomplete run or invalid file fails the check.
+
+Run the full local comparison for release or switch validation. A saved trace only covers the actions exercised by its scenarios. The GitHub workflow tests replay logic with synthetic inputs and never reads the private oracle.
 
 ## Migration order
 

@@ -22,7 +22,7 @@ INPUTS = (
     "core/src/lobby.rs", "core/src/lobby_tests.rs",
     "core/src/practice.rs", "core/src/query.rs",
     "core/src/rule.rs", "core/tests/rules.rs", "core/tests/numeric_session.rs",
-    "core/tests/offers.rules",
+    "core/tests/offers.rules", "core/src/rule_tests.rs", "core/tests/reference.rules",
 )
 
 

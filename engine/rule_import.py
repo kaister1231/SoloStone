@@ -69,7 +69,7 @@ def convert(op, args):
 
 
 def lower(source, first=0):
-    rows, probes, sites = [], [], []
+    rows, probes, recordings, sites = [], [], [], []
 
     def replace(match):
         prefix = source[source.rfind("\n", 0, match.start()) + 1:match.start()]
@@ -92,6 +92,9 @@ def lower(source, first=0):
         # expression verbatim and in scope for constants local to this module.
         sig = "|c, me, t|" if targeted else "|c, me, _|"
         probes.append(f"    ({sig} {match['body']}, {sig} {replacement}),")
+        # Compile the unconverted expression a second time against a recorder.
+        # Its return value is the old primitive, independent of the v1 parser.
+        recordings.append(f"    {sig} {match['body']},")
         sites.append((hook["field"] or hook["helper"], recipe))
         return match["signature"] + replacement
 
@@ -102,6 +105,10 @@ def lower(source, first=0):
         rewritten += '\n#[cfg(feature = "rule-checks")]\n'
         rewritten += "pub(super) const RULE_PROBES: &[(crate::script::FxT, crate::script::FxT)] = &[\n"
         rewritten += "\n".join(probes) + "\n];\n"
+        rewritten += '\n#[cfg(feature = "rule-checks")]\n'
+        rewritten += "pub(super) const RULE_RECORDINGS: &[crate::content::compiled::record::Probe] = {\n"
+        rewritten += "    #[allow(unused_imports)] use crate::content::compiled::record::*;\n    &[\n"
+        rewritten += "\n".join(recordings) + "\n    ]\n};\n"
     return rewritten, sites
 
 
@@ -139,9 +146,11 @@ def migrate(files, crate):
     if counts != EXPECTED or len(modules) != 34 or len(previews) != 3:
         raise ValueError(f"Review changed coverage: {counts}, modules={len(modules)}, previews={len(previews)}")
     bridge = stage.read(Path(__file__).with_name("rule_bridge.rs")).decode()
+    recording = stage.read(Path(__file__).with_name("rule_record.rs")).decode()
+    bridge += '\n#[cfg(feature = "rule-checks")]\npub mod record {\n' + recording + "\n}\n"
     bridge = bridge.replace("/*PREVIEWS*/", "\n".join(previews))
-    for kind in ("ROWS", "PROBES"):
-        group = "\n".join(f"super::{module}::RULE_{kind}," for module in modules)
+    for kind in ("ROWS", "PROBES", "RECORDINGS"):
+        group = "\n".join(f"crate::content::{module}::RULE_{kind}," for module in modules)
         bridge = bridge.replace(f"/*{kind}*/", group)
     body = files[prefix + "mod.rs"].decode()
     marker = "    let mut v = minions::scripts();"

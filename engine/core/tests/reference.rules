@@ -1,0 +1,126 @@
+1|give 1/2|hand 1|hand 2
+1|give 1/2|hand 1|hand 2
+2|give 1/2|hand 1|hand 2
+2|give 1/2|hand 1|hand 2
+3|give 1/2|hand 1|hand 2
+3|give 1/2|hand 1|hand 2
+4|summon 1 match|board 1 0|board 1 1
+5|summon 2 match|board 2 0|board 2 1
+6|summon 1 match|board 1 0|board 1 1
+7|summon 1/2 normal|board 1 0|board 2 0
+0|gold 3|now 3|now 3
+0|max_gold 1/2|capacity 1|capacity 2
+0|self 4 4|source 4 4|source 4 4
+0|gold 12|now 12|now 12
+8|give 2|hand 2|hand 2
+9|give 2|hand 2|hand 2
+10|give 1|hand 1|hand 1
+10|give 1|hand 1|hand 1
+11|give 1/2|hand 1|hand 2
+12|give 1/2|hand 1|hand 2
+12|give 1/2|hand 1|hand 2
+13|give 1/2|hand 1|hand 2
+13|give 1/2|hand 1|hand 2
+14|give 1/2|hand 1|hand 2
+0|self 10 0|source 10 0|source 10 0
+0|self 0 10|source 0 10|source 0 10
+0|self 15 0|source 15 0|source 15 0
+0|self 0 15|source 0 15|source 0 15
+15|give 2|hand 2|hand 2
+0|gold 2|now 2|now 2
+15|give 2|hand 2|hand 2
+0|max_gold 1|capacity 1|capacity 1
+0|next_gold 1|next 1|next 1
+16|summon 1 normal|board 1 0|board 1 0
+0|target 1 1|chosen 1 1|chosen 1 1
+0|gold 1|now 1|now 1
+17|give 1/2|hand 1|hand 2
+0|next_gold 1/2|next 1|next 2
+0|self 0 1/2|source 0 1|source 0 2
+18|summon 2/4 normal|board 2 0|board 4 0
+19|summon 1 match|board 1 0|board 1 1
+0|self 2/4 0|source 2 0|source 4 0
+7|summon 1/2 normal|board 1 0|board 2 0
+20|give 1/2|hand 1|hand 2
+15|give 2/4|hand 2|hand 4
+7|summon 1/2 normal|board 1 0|board 2 0
+21|give 1/2|hand 1|hand 2
+15|give 1/2|hand 1|hand 2
+22|summon 1/2 normal|board 1 0|board 2 0
+18|summon 3/6 normal|board 3 0|board 6 0
+0|gold 1/2|now 1|now 2
+23|summon 1 match|board 1 0|board 1 1
+24|give 1/2|hand 1|hand 2
+24|give 1/2|hand 1|hand 2
+0|gold 1|now 1|now 1
+0|gold 2|now 2|now 2
+25|give 1|hand 1|hand 1
+26|give 1|hand 1|hand 1
+27|give 2|hand 2|hand 2
+28|give 1|hand 1|hand 1
+29|give 2/4|hand 2|hand 4
+0|self 1/2 1/2|source 1 1|source 2 2
+30|give 1|hand 1|hand 1
+31|give 2|hand 2|hand 2
+0|gem 1 1|gems 1 1|gems 1 1
+15|give 2|hand 2|hand 2
+0|gold 5|now 5|now 5
+0|gem 1/2 1/2|gems 1 1|gems 2 2
+0|gem 2/4 1/2|gems 2 1|gems 4 2
+0|gem 2/4 1/2|gems 2 1|gems 4 2
+32|give 1/2|hand 1|hand 2
+33|give 1/2|hand 1|hand 2
+33|give 1/2|hand 1|hand 2
+33|give 1/2|hand 1|hand 2
+34|give 1/2|hand 1|hand 2
+0|gold 3|now 3|now 3
+0|target 2 2|chosen 2 2|chosen 2 2
+0|gold 1|now 1|now 1
+0|next_gold 2|next 2|next 2
+0|max_gold 1|capacity 1|capacity 1
+0|gold 2|now 2|now 2
+0|target 2 2|chosen 2 2|chosen 2 2
+0|target 4 8|chosen 4 8|chosen 4 8
+0|gold 2|now 2|now 2
+0|gold 1|now 1|now 1
+0|gold 1|now 1|now 1
+35|give 3|hand 3|hand 3
+0|target 4 0|chosen 4 0|chosen 4 0
+0|max_gold 1|capacity 1|capacity 1
+0|gold 3|now 3|now 3
+23|give 1|hand 1|hand 1
+36|give 1|hand 1|hand 1
+37|give 1|hand 1|hand 1
+38|give 1|hand 1|hand 1
+39|give 1|hand 1|hand 1
+40|give 1|hand 1|hand 1
+41|give 1|hand 1|hand 1
+42|give 1|hand 1|hand 1
+43|give 1|hand 1|hand 1
+44|give 1|hand 1|hand 1
+45|give 1|hand 1|hand 1
+46|give 1|hand 1|hand 1
+47|give 2|hand 2|hand 2
+1|give 1|hand 1|hand 1
+48|give 2|hand 2|hand 2
+49|give 1|hand 1|hand 1
+50|give 1|hand 1|hand 1
+51|give 1|hand 1|hand 1
+52|give 1|hand 1|hand 1
+53|give 1|hand 1|hand 1
+54|give 1|hand 1|hand 1
+0|gem 0 1|gems 0 1|gems 0 1
+0|gem 1 1|gems 1 1|gems 1 1
+15|give 2|hand 2|hand 2
+0|next_gold 1/2|next 1|next 2
+0|next_gold 1/2|next 1|next 2
+0|max_gold 2/4|capacity 2|capacity 4
+55|give 1/2|hand 1|hand 2
+56|give 1/2|hand 1|hand 2
+43|give 1/2|hand 1|hand 2
+0|gem 0 2/4|gems 0 2|gems 0 4
+12|give 1|hand 1|hand 1
+57|give 1|hand 1|hand 1
+58|give 1|hand 1|hand 1
+0|max_gold 1/2|capacity 1|capacity 2
+59|give 1/2|hand 1|hand 2

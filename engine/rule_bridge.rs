@@ -7,13 +7,14 @@ use tavern_core::rule::{Action, Gold, Rule};
 pub(super) type Row = (&'static str, Option<&'static str>);
 type Bound = Rule<&'static str>;
 
+const GROUPS: &[&[Row]] = &[
+    /*ROWS*/
+];
+
 pub(super) fn table() -> &'static [Bound] {
     static TABLE: OnceLock<Vec<Bound>> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let groups: &[&[Row]] = &[
-            /*ROWS*/
-        ];
-        groups
+        GROUPS
             .iter()
             .flat_map(|group| group.iter().copied())
             .enumerate()

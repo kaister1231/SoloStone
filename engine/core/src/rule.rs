@@ -124,3 +124,7 @@ impl<K: Copy> Rule<K> {
         if golden { self.golden } else { self.normal }
     }
 }
+
+#[cfg(test)]
+#[path = "rule_tests.rs"]
+mod tests;
