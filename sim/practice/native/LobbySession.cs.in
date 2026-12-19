@@ -55,6 +55,7 @@ public sealed partial class LocalLobby {
                 host.Boundary(host.drafting?"draft":"opening");
             }
             host.currentTask=__state.id;
+            host.WatchShopTransfer(task);
             host.taskStamp=Stamp();host.activeTicks=0;host.callDepth=0;
             host.Trace("Task begin id="+__state.id+" rev="+host.revision+" maxFrameUs="+Micros(host.maxGap)+host.Context(Stamp()));
         }
@@ -74,8 +75,68 @@ public sealed partial class LocalLobby {
             long active=host.activeTicks+(host.callDepth>0?now-host.activeStamp:0);
             host.Trace("Task end id="+__state.id+" rev="+host.revision+" spanUs="+Micros(now-host.taskStamp)+
                 " syncUs="+Micros(active)+" maxFrameUs="+Micros(host.maxGap)+host.Context(now));
+            if(host.shopTask==__state.id && host.shopZone!=null){
+                host.shopEnded=true;
+                host.ReadShopLayout("taskEnd");
+            }
             host.currentTask=host.callDepth=0;
         }
+    }
+    // Sample the existing shop zone, never force a sort or create a layout pass.
+    // A layout may finish before EndCurrentTaskList, or asynchronously after it.
+    ZonePlay shopZone;
+    int shopTask,shopRevision,shopBought,shopSamples;
+    bool shopEnded,shopLayoutBefore,shopLayoutAfter;
+    void StopShopWatch(){
+        try{if(shopZone!=null)shopZone.RemoveUpdateLayoutCompleteCallback(ShopLayoutComplete);}
+        catch(Exception ex){Trace("Shop layout detach unavailable "+ex.GetType().Name);}
+        shopZone=null;
+    }
+    void WatchShopTransfer(PowerTaskList task){
+        if(shopSamples>=24 || (shopZone!=null && shopRevision==revision && shopTask==task.GetId()))return;
+        try{
+            foreach(var entry in task.GetTaskList()){
+                var meta=entry.GetPower() as Network.HistMetaData;
+                if(meta==null || meta.MetaType!=PegasusGame.HistoryMeta.Type.CONTROLLER_AND_ZONE_CHANGE)continue;
+                var info=meta.Info;
+                if(info==null || info.Count!=5 || info[3]!=(int)TAG_ZONE.PLAY || info[4]!=(int)TAG_ZONE.HAND)continue;
+                StopShopWatch();
+                shopTask=task.GetId();shopRevision=revision;shopBought=info[0];shopSamples++;
+                shopEnded=shopLayoutBefore=shopLayoutAfter=false;
+                var e=GameState.Get().GetEntity(shopBought);
+                shopZone=ZoneMgr.Get().FindZoneForTags(info[1],TAG_ZONE.PLAY,e.GetCardType(),e) as ZonePlay;
+                if(shopZone==null || !shopZone.AddUpdateLayoutCompleteCallback(ShopLayoutComplete))
+                    Trace("Shop layout unavailable rev="+revision+" task="+shopTask);
+                break;
+            }
+        }catch(Exception ex){
+            shopSamples=24;
+            Trace("Shop layout probe unavailable "+ex.GetType().Name);
+        }
+    }
+    void ShopLayoutComplete(Zone zone,object data){
+        if(!sessionOpen || zone!=shopZone || revision!=shopRevision)return;
+        if(shopEnded?shopLayoutAfter:shopLayoutBefore)return;
+        if(shopEnded)shopLayoutAfter=true;else shopLayoutBefore=true;
+        ReadShopLayout(shopEnded?"layoutAfter":"layoutBefore");
+    }
+    void ReadShopLayout(string stage){
+        try{
+            var camera=Camera.main;
+            var slots=new List<string>();
+            foreach(var card in shopZone.GetCards().Take(12)){
+                var e=card==null?null:card.GetEntity();
+                if(e==null){slots.Add("-");continue;}
+                var actor=card.GetActor();
+                string x=camera==null || actor==null?"?":
+                    Mathf.RoundToInt(camera.WorldToScreenPoint(actor.transform.position).x).ToString();
+                slots.Add(e.GetEntityId()+":"+e.GetTag(GAME_TAG.ZONE_POSITION)+"/"+card.GetZonePosition()+"@"+x);
+            }
+            Trace("Shop layout rev="+shopRevision+" task="+shopTask+" bought="+shopBought+" stage="+stage+
+                " reserved="+shopZone.GetSlotMousedOver()+" blocked="+shopZone.IsBlockingLayout()+
+                " blockers="+shopZone.GetLayoutBlockerCount()+" dirty="+shopZone.IsLayoutDirty()+
+                " updating="+shopZone.IsUpdatingLayout()+" list[id:tag/card@px]="+String.Join(",",slots));
+        }catch(Exception ex){Trace("Shop layout read unavailable "+ex.GetType().Name);}
     }
     void InstallDiagnostics(Harmony h){
         try{
@@ -263,6 +324,7 @@ public sealed partial class LocalLobby {
     }
     void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
     void OnDestroy(){
+        StopShopWatch();
         AppDomain.CurrentDomain.UnhandledException-=Unhandled;
         AppDomain.CurrentDomain.ProcessExit-=ProcessExit;
         Application.logMessageReceived-=UnityError;
@@ -663,6 +725,7 @@ public sealed partial class LocalLobby {
             }
             practiceMatch|=manualSeed || matchRules!=0;
             Dress();closing=fighting=false;
+            StopShopWatch();shopSamples=0;
             sessionOpen=true;sent=leaving=false;buttonTurn=0;wasHolding=wasTargeting=false;pressedVersion=queuedVersion=-1;
             stageAt=checkAt=Time.realtimeSinceStartup;
             Expect("m_gameType",PegasusShared.GameType.GT_BATTLEGROUNDS_PLAYER_VS_AI);
@@ -906,6 +969,7 @@ public sealed partial class LocalLobby {
             inSync && (!observeInput || Done || !front.IsResponsePacketBlocked()))observed=revision;
     }
     void TableFrame(){
+        if(shopZone!=null && (shopLayoutAfter || revision!=shopRevision))StopShopWatch();
         var scene=SceneMgr.Get();if(scene==null)return;
         var mode=scene.GetMode();
         float now=Time.realtimeSinceStartup;
@@ -931,6 +995,7 @@ public sealed partial class LocalLobby {
             countdownText=null;
             TimingMark("closed",launchStamp);
             if(unityErrors.Total>0)Trace("Session Unity exceptions total="+unityErrors.Total+" dropped="+unityErrors.Dropped);
+            StopShopWatch();
             previous.Clear();sessionOpen=false;requested=mode==SceneMgr.Mode.BACON;
             RestoreTokens();tokenFailure=false;shownCoins=-1;nextWallet=0;
             leaving=opening=drafting=sent=false;pendingHero=null;walletFrame=null;

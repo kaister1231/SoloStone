@@ -626,6 +626,61 @@ public sealed partial class LocalLobby {
                     (e.FullEntity.Entity==bonus || e.FullEntity.Entity==id))==2,"Gift slot order, owner and preview");
         }
     }
+    static bool TransferEvent(PegasusGame.PowerHistoryData e){
+        return e.HasMetaData && e.MetaData.Type==PegasusGame.HistoryMeta.Type.CONTROLLER_AND_ZONE_CHANGE;
+    }
+    void VerifyPurchase(int id,int handSlot){
+        var meta=latest.Single(TransferEvent);
+        int at=latest.IndexOf(meta);
+        Require((int)meta.MetaData.Type==18 && meta.MetaData.Data==0 &&
+            meta.MetaData.Info.SequenceEqual(new[]{id,2,1,(int)TAG_ZONE.PLAY,(int)TAG_ZONE.HAND}),"Shop transfer header");
+        // No task boundary, effect, or unrelated tag between metadata and arrival.
+        var tags=new[]{GAME_TAG.CONTROLLER,GAME_TAG.ZONE_POSITION,GAME_TAG.ZONE,
+            GAME_TAG.NUM_TURNS_IN_HAND,GAME_TAG.ZONE_POSITION};
+        var values=new[]{1,0,(int)TAG_ZONE.HAND,1,handSlot};
+        for(int i=0;i<tags.Length;i++){
+            var e=latest[at+1+i];
+            Require(e.HasTagChange && e.TagChange.Entity==id && e.TagChange.Tag==(int)tags[i] &&
+                e.TagChange.Value==values[i],"Contiguous shop transfer "+id+" at "+i);
+        }
+    }
+    static void CheckShopTransfers(){
+        var t=new LocalLobby{seed=3759783168,matchRules=Seven|EndlessGold,drafting=true};
+        t.ReadStep(-4);t.StartTable();t.TakeHero(t.draftId,new List<int>{HeroFirst+2});
+        for(int i=0;i<6;i++)t.Do("up");
+        for(int i=0;i<4;i++){
+            t.Do("roll");
+            Require(!t.latest.Any(TransferEvent),"Shop removal cannot change owner");
+        }
+        var buy=t.commands.Single(c=>c.key=="buy" && c.piece.Position==4);
+        Require(t.M(3)==7 && buy.piece.id==38 && buy.piece.Cost==3 && buy.option==10 &&
+            t.cards.Any(c=>c.zone=="S" && c.Position==7 && !c.Unit),"Seven-tier mixed shop fixture");
+        t.NativeOption(t.revision,buy.option,buy.piece.id,-1,0);t.Verify();
+        t.VerifyPurchase(38,1);
+        int at=t.latest.FindIndex(TransferEvent);
+        Require(at>=3 && t.latest.Count(e=>e.HasSubSpellStart)==1 && t.latest.FindIndex(e=>e.HasSubSpellEnd)<at-3,
+            "One coin effect before shop compaction");
+        for(int i=0;i<3;i++){
+            var e=t.latest[at-3+i];
+            Require(e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ZONE_POSITION &&
+                e.TagChange.Entity==41-i && e.TagChange.Value==6-i,"Rightmost shop survivor first");
+        }
+        Require(t.cards.Where(c=>c.zone=="S").Select(c=>c.Position).SequenceEqual(Enumerable.Range(1,6)) &&
+            t.M(2)==99 && t.Value(38,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,"Six survivors and one hand card");
+        t.Do("play");
+        Require(!t.latest.Any(TransferEvent),"Friendly hand to board cannot change owner");
+        // The 99-gold case above still costs three. Exercise a real zero price
+        // granted by the equipped trinket, with five cards already in hand.
+        var free=new LocalLobby{seed=866,matchRules=EndlessGold};
+        foreach(int action in new[]{-4,30,0,0,0,0,30})free.ReadStep(action);
+        free.StartTable();free.Verify();
+        var first=free.commands.Single(c=>c.key=="buy" && c.piece.Position==1);
+        Require(first.piece.Unit && first.piece.Cost==0 && free.Value(first.source,GAME_TAG.COST)==0,"Free offer");
+        int handSize=free.Rows("H").Count;
+        Require(handSize==5,"Existing hand before free purchase");
+        free.Do("buy");free.VerifyPurchase(first.piece.id,handSize+1);
+        Console.WriteLine("Shop transfers: seven-tier mixed shelf 41/40/39 before 38, zero-price buy OK");
+    }
     static void CheckGiftOffer(bool gifts){
         if(facts.Count==0)return;
         var t=Begin(0);
@@ -756,6 +811,7 @@ public sealed partial class LocalLobby {
         CheckHandPower();
         CheckDraftFailure();
         CheckLinks();
+        CheckShopTransfers();
         CheckGiftOffer(false);CheckGiftOffer(true);
         CheckGiftTriple();
         var segment=new FrameSegment();
@@ -924,7 +980,8 @@ public sealed partial class LocalLobby {
         }
         var d=Begin(0);
         Require(d.names[10]==d.names[12],"Seed duplicates");
-        d.Do("buy",2);Require(d.Value(10,GAME_TAG.CONTROLLER)==2 && d.Value(12,GAME_TAG.ZONE)==3,"Duplicate buy");
+        d.Do("buy",2);d.VerifyPurchase(12,1);
+        Require(d.Value(10,GAME_TAG.CONTROLLER)==2 && d.Value(12,GAME_TAG.ZONE)==3,"Duplicate buy");
         d.Do("play");d.Do("play");
         var stale=d.revision;
         d.Choose(stale-1,new List<int>{12});
@@ -1030,6 +1087,7 @@ public sealed partial class LocalLobby {
         Console.WriteLine("Independent minion and spell options, crossed targets, refresh, target mode and gold OK");
         var cast=Begin(0);
         cast.Do("buy",3);
+        cast.VerifyPurchase(13,1);
         var coin=cast.latest.Single(x=>x.HasSubSpellStart).SubSpellStart;
         Require(coin.SourceEntityId==4 && coin.TargetEntityIds.Count==0,"Purchase effect");
         Require(cast.latest.Count(x=>x.HasTagChange && x.TagChange.Entity==13 && x.TagChange.Tag==(int)GAME_TAG.ZONE)==1,"Double zone change");
@@ -1053,9 +1111,11 @@ public sealed partial class LocalLobby {
         replay.NativeOption(version,mv.Key,0,-1,1);
         Require(replay.revision==version,"Invalid swap");
         replay.NativeOption(version,mv.Key,0,-1,2);replay.Verify();
+        Require(!replay.latest.Any(TransferEvent),"Reposition is not a transfer");
         Require(replay.Value(first.id,GAME_TAG.ZONE_POSITION)==2 && replay.M(2)==1,"Reposition");
         var sell=replay.commands.Single(a=>a.key=="sell" && a.piece.id==first.id);
         replay.NativeOption(replay.revision,sell.option,first.id,-1,0);replay.Verify();
+        Require(!replay.latest.Any(TransferEvent),"Selling is not a transfer");
         coin=replay.latest.Single(x=>x.HasSubSpellStart).SubSpellStart;
         Require(coin.SourceEntityId==5 && coin.TargetEntityIds.Single()==4 && replay.M(2)==2,"Sell effect and gold");
         Require(replay.Value(first.id,GAME_TAG.ZONE)==6 && replay.Value(first.id,GAME_TAG.TRANSIENT_ENTITY)==1,"Sale cleanup");
@@ -1200,7 +1260,9 @@ public sealed partial class LocalLobby {
         trip.StartTable();trip.Verify();
         var candidate=trip.cards.Single(x=>x.zone=="S" && x.Position==1);
         Require(trip.Value(candidate.id,GAME_TAG.BACON_TRIPLE_CANDIDATE)==1,"Triple candidate");
+        int arrival=trip.cards.Count(c=>c.zone=="H")+1;
         trip.Do("buy");
+        trip.VerifyPurchase(candidate.id,arrival);
         var merged=trip.latest.Where(x=>x.HasSubSpellStart).Select(x=>x.SubSpellStart).ToList();
         Require(merged.Count==3 && merged[1].TargetEntityIds.Count==3 &&
             merged[1].TargetEntityIds.All(id=>trip.Value(id,GAME_TAG.ZONE)==6) &&

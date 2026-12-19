@@ -949,6 +949,20 @@ public sealed partial class LocalLobby {
         Trace("Discover reserved slot="+at.Position+" entity="+at.id);
         return true;
     }
+    // ZoneMgr merges the next controller and zone changes in the same task.
+    // A position-only move, sale or ordinary hand play must not open a transfer.
+    static void MovePiece(PegasusGame.PowerHistory h,Piece prior,int owner,int zone,int position){
+        bool transfer=prior.Owner!=owner && prior.Zone!=zone;
+        bool purchase=transfer && prior.zone=="S" && zone==(int)TAG_ZONE.HAND;
+        if(transfer)h.List.Add(new PegasusGame.PowerHistoryData{MetaData=new PegasusGame.PowerHistoryMetaData{
+            Type=PegasusGame.HistoryMeta.Type.CONTROLLER_AND_ZONE_CHANGE,Data=0,
+            Info=new List<int>{prior.id,prior.Owner,owner,prior.Zone,zone}}});
+        Delta(h,prior.id,GAME_TAG.CONTROLLER,prior.Owner,owner);
+        if(purchase)SetTag(h,prior.id,GAME_TAG.ZONE_POSITION,0);
+        Delta(h,prior.id,GAME_TAG.ZONE,prior.Zone,zone);
+        if(purchase)SetTag(h,prior.id,GAME_TAG.NUM_TURNS_IN_HAND,1);
+        if(zone!=prior.Zone || position!=prior.Position)SetTag(h,prior.id,GAME_TAG.ZONE_POSITION,position);
+    }
     void Project(PegasusGame.PowerHistory h,Command command){
         if(command==null)bonuses=null;
         var stats=Rows("G").FirstOrDefault();
@@ -976,6 +990,8 @@ public sealed partial class LocalLobby {
         string dest=command==null || command.magnetHost!=0?"":command.key=="buy"?"H":
             (command.key=="play" || command.key=="move")?"B":"";
         if(moved!=null)old.Remove(moved);
+        var bought=command!=null && command.key=="buy"?command.piece:null;
+        var shifts=bought==null?null:new List<int>();
         // The regular offers remain in the simulator. Only publish their
         // entities and drag sources after the special shop closes.
         foreach(var zone in Warp?new[]{"H","B"}:new[]{"S","H","B"})foreach(var row in Rows(zone)){
@@ -1032,12 +1048,11 @@ public sealed partial class LocalLobby {
                 bool purchased=prior.zone=="S" && zone=="H";
                 if(!purchased)Delta(h,item.id,GAME_TAG.COST,prior.Cost,item.Cost);
                 if(zone=="S")Delta(h,BuySource(item.id),GAME_TAG.COST,prior.Cost,item.Cost);
-                // The receiving hand must be friendly when the bounce effect starts.
-                Delta(h,item.id,GAME_TAG.CONTROLLER,prior.Owner,item.Owner);
-                if(purchased)SetTag(h,item.id,GAME_TAG.ZONE_POSITION,0);
-                Delta(h,item.id,GAME_TAG.ZONE,prior.Zone,item.Zone);
-                if(purchased)SetTag(h,item.id,GAME_TAG.NUM_TURNS_IN_HAND,1);
-                if(item.Zone!=prior.Zone || item.Position!=prior.Position)SetTag(h,item.id,GAME_TAG.ZONE_POSITION,item.Position);
+                MovePiece(h,prior,item.Owner,item.Zone,item.Position);
+                // A same-shop move emits just the position tag. Track the run
+                // starting one slot to the right of the purchased item.
+                if(bought!=null && zone=="S" && prior.zone=="S" && prior.Position==item.Position+1 &&
+                    item.Position==bought.Position+shifts.Count)shifts.Add(h.List.Count-1);
                 Delta(h,item.id,GAME_TAG.ATK,prior.Attack,item.Attack);
                 Delta(h,item.id,GAME_TAG.HEALTH,prior.Health,item.Health);
                 Delta(h,item.id,GAME_TAG.FROZEN,prior.Frozen,item.Frozen);
@@ -1067,6 +1082,13 @@ public sealed partial class LocalLobby {
             }
             SyncEffects(zone=="S" && warpActive?returnShelf:h,item,item.Owner,command);
             next.Add(item);
+        }
+        // Native buy histories compact from the far edge. Keep all interleaved
+        // status, price and effect entries at their original offsets.
+        if(shifts!=null)for(int i=0,j=shifts.Count-1;i<j;i++,j--){
+            var swap=h.List[shifts[i]];
+            h.List[shifts[i]]=h.List[shifts[j]];
+            h.List[shifts[j]]=swap;
         }
         if(moved!=null && command.magnetHost==0)old.Add(moved);
         foreach(var gone in old){
@@ -1723,12 +1745,7 @@ public sealed partial class LocalLobby {
             int src=parts[0].id;
             BeginBlock(fx,PegasusGame.HistoryBlock.Type.TRIGGER,src,0);
             var bought=parts.FirstOrDefault(p=>p.zone=="S");
-            if(bought!=null){
-                SetTag(fx,bought.id,GAME_TAG.CONTROLLER,1);
-                SetTag(fx,bought.id,GAME_TAG.ZONE_POSITION,0);
-                SetTag(fx,bought.id,GAME_TAG.ZONE,(int)TAG_ZONE.HAND);
-                SetTag(fx,bought.id,GAME_TAG.ZONE_POSITION,before.Count(p=>p.zone=="H")+1);
-            }
+            if(bought!=null)MovePiece(fx,bought,1,(int)TAG_ZONE.HAND,before.Count(p=>p.zone=="H")+1);
             StartEffect(fx,"Bacon_TripleMerge_Impact_MergeMinions_Super:28874689ef553cb4892684a3f227cee7",src,parts.Select(p=>p.id).ToArray());
             foreach(var part in parts){
                 used.Add(part.id);
