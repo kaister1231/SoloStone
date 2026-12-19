@@ -402,3 +402,49 @@ method = '    pub fn draft_types() -> Vec<Races> {\n' + pool + """
 """
 anchor = code.index('    /// Create a lobby:')
 flow.write_text(code[:anchor] + method + code[anchor:], encoding='utf8')
+
+# A combat-only copy drops Doppelganger. Remove the same indices from
+# attachment_data so a later effect does not read the previous one's state.
+gifts = crate/'src/content/gifts.rs'
+code = gifts.read_text(encoding='utf8')
+a = code.index('                copy.attached', code.index('"BG36_MidGameEffect_000t90"'))
+b = code.index('                c.summon(me.side, pos, copy);', a)
+assert '.retain(' in code[a:b] and '000t90' in code[a:b]
+gifts.write_text(code[:a] + """
+                copy.attached.clear();
+                copy.attachment_data.clear();
+                for (index, &source) in m.attached.iter().enumerate() {
+                    if db().get(source).id != "BG36_MidGameEffect_000t90" {
+                        copy.attach(source, m.attachment_data_at(index));
+                    }
+                }
+""" + code[b:], encoding='utf8')
+
+# Keep origin identity for presentation only, independent of the hand/board
+# entity created by merging. Direct pushes default to the first host.
+edit('state.rs','pub attachment_data:', 'pub attachment_data: Vec<i32>,',
+     '\n    #[serde(skip)]\n    pub effect_sources: Vec<(EntityId, i32, i32)>,')
+edit('state.rs','attachment_data: Vec::new()', 'attachment_data: Vec::new(),',
+     '\n            effect_sources: Vec::new(),')
+edit('state.rs','    pub fn attach(', '    pub fn attach(', """
+    pub fn effect_source(&self, i: usize) -> (EntityId, i32, i32) {
+        self.effect_sources.get(i).copied().unwrap_or((self.eid, 0, 0))
+    }
+    pub fn mark_source(&mut self, origin: (EntityId, i32, i32)) {
+        self.effect_sources.resize(self.attached.len(), (self.eid, 0, 0));
+        *self.effect_sources.last_mut().unwrap() = origin;
+    }
+
+""", False)
+edit('state.rs','pub fn extend_attachments_from', 'self.attach(card, other.attachment_data_at(i));',
+     '\n            self.mark_source(other.effect_source(i));')
+edit('recruit.rs','pub fn magnetize_onto', 'hm.attach(m.card, 0);',
+     '\n            hm.mark_source((m.eid, m.atk, m.hp));')
+edit('engine.rs','fn reborn(', 'm.attachment_data = dead.attachment_data.clone();',
+     '\n            m.effect_sources = (0..dead.attached.len()).map(|i| dead.effect_source(i)).collect();')
+edit('content/gifts.rs','copy.attached.clear();', 'copy.attachment_data.clear();',
+     '\n                copy.effect_sources.clear();')
+edit('content/gifts.rs','copy.attached.clear();', 'copy.attach(source, m.attachment_data_at(index));',
+     '\n                        copy.mark_source(m.effect_source(index));')
+edit('content/gifts.rs','const STEADY_GROWTH:', 'const STEADY_GROWTH:', 'pub ', False)
+edit('content/mod.rs','pub use gifts::{','pub use gifts::{','\n    STEADY_GROWTH,')

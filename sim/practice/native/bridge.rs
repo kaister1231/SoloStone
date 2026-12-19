@@ -129,6 +129,18 @@ fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8)->Option<()> {
     let upgrade=d.golden.map_or(0,|id|db().get(id).dbf);
     let normal=d.normal.map_or(0,|id|db().get(id).dbf);
     writeln!(s,"K|{zone}|{i}|{state}|{}|{races}|{upgrade}|{normal}",m.eid).ok()?;
+    for (index,&source) in m.attached.iter().enumerate(){
+        let def=db().get(source);
+        let data=m.attachment_data_at(index);
+        let magnetic=m.effect_source(index).0!=m.eid && (def.mech.has(Mech::MAGNETIC) || def.kw.has(Kw::MAGNETIC));
+        let remaining=if def.id=="BG36_MidGameEffect_000t18"{2-m.cycle%2}else{0};
+        let (origin,mut a,mut h)=m.effect_source(index);
+        if def.id=="BG36_MidGameEffect_000t51"{
+            (a,h)=taverngym::content::STEADY_GROWTH[data.clamp(0,2) as usize];
+        }
+        writeln!(s,"ATT|{zone}|{i}|{}|{index}|{}|{}|{data}|{}|{remaining}|{origin}|{a}|{h}",
+            m.eid,def.id,def.dbf,magnetic as u8).ok()?;
+    }
     Some(())
 }
 fn choice_face(parent:CardId,i:usize)->CardId {
@@ -751,4 +763,52 @@ fn preview_catalog() {
             }
         });
     }
+}
+
+#[test]
+fn native_hint_rules(){
+    use taverngym::types::Races;
+    let mut g=Game::new(722,RulesConfig::from_json(include_str!("preset.json")).unwrap());
+    g.players[0].pending.clear();
+    g.with_recruit(0,|c|{
+        let id=db().id("BGS_004");
+        let m=Minion::new(1000,id);
+        assert_eq!(c.triple_hint(0,&m),0);
+        let mut host=Minion::new(1001,id);
+        host.attach(id,0);
+        c.boards[0].push(host);
+        assert_eq!(c.triple_hint(0,&m),1);
+        c.g.cfg.triple_copies=2;
+        assert_eq!(c.triple_hint(0,&m),2);
+        c.g.cfg.triple_copies=3;
+        c.add_to_hand(0,Item::Minion(Minion::new(1002,id))).unwrap();
+        assert_eq!(c.triple_hint(0,&m),2);
+        assert_eq!(c.triple_hint(0,&Minion::new(1003,db().golden_of(id))),0);
+        c.g.players[0].hand[0].locked=1;
+        assert_eq!(c.triple_hint(0,&m),1);
+        c.boards[0][0].combat_only=true;
+        assert_eq!(c.triple_hint(0,&m),0);
+        let wild=db().id("BG26_175");
+        let elem=db().iter().find(|d|d.id!="BG26_175" && d.golden.is_some() &&
+            d.races.intersects(Races::ELEMENTAL)).unwrap().cid;
+        c.boards[0]=vec![Minion::new(1,elem),Minion::new(2,elem)];
+        for card in [wild,db().golden_of(wild)]{
+            assert_eq!(c.triple_hint(0,&Minion::new(3,card)),2);
+            c.boards[0][1]=Minion::new(2,card);
+            assert_eq!(c.triple_hint(0,&Minion::new(3,elem)),2);
+            c.boards[0][1]=Minion::new(2,elem);
+        }
+        let mut mixed=m.clone();
+        mixed.attach(db().id("BG36_MidGameEffect_000t52"),7);
+        mixed.attach(db().id("BG36_MidGameEffect_000t90"),9);
+        let mut out=String::new();
+        keywords(&mut out,'X',2,&mixed,0).unwrap();
+        assert!(out.contains("ATT|X|2|1000|0|BG36_MidGameEffect_000t52|") &&
+            out.contains("|7|0|0") && out.contains("|9|0|0"));
+    });
+    let mut cfg=RulesConfig::from_json(include_str!("preset.json")).unwrap();
+    cfg.lobby_types=vec!["NAGA".into()];
+    let forced=Game::new(722,cfg);
+    assert!(forced.lobby_races.intersects(Races::NAGA));
+    assert_eq!(expanded_tribes(Races::ALL).split(',').count(),Races::COUNT);
 }

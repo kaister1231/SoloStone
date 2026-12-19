@@ -94,7 +94,9 @@ public sealed partial class LocalLobby {
     }
     static void Require(bool ok,string what){if(!ok)throw new Exception(what);}
     int shopEnds;
+    bool failDelivery;
     void Deliver(int id,IProtoBuf packet){
+        if(failDelivery)throw new IOException("Simulated local delivery failure");
         if(id==(int)PegasusGame.ShopChoiceEnded.PacketID.ID){
             Require(packet is PegasusGame.ShopChoiceEnded && !warpActive,"Close only on leaving the shop");
             shopEnds++;return;
@@ -129,6 +131,15 @@ public sealed partial class LocalLobby {
             if(id==17 || id==14)Require(receivedRaces,"Race packet before choice/menu");
             if(id==17){
                 var ask=new PegasusGame.EntityChoices();ask.Deserialize(stream);
+                if(drafting)Require(ask.CountMin==1 && ask.CountMax==1 &&
+                    ask.Entities.SequenceEqual(Enumerable.Range(HeroFirst,4)),"Four real heroes, single selection");
+                if(!drafting && choice!=null && choice.ChoiceType==2){
+                    for(int i=0;i<choice.Entities.Count;i++){
+                        int candidate=choice.Entities[i];
+                        Require(Value(candidate,GAME_TAG.BACON_PAIR_CANDIDATE)+
+                            Value(candidate,GAME_TAG.BACON_TRIPLE_CANDIDATE)<=1,"Mutually exclusive candidate tags");
+                    }
+                }
                 Require(ask.Id==revision && ask.Entities.Count>0 && ask.Entities.All(names.ContainsKey),"Choice");
                 return;
             }
@@ -173,6 +184,15 @@ public sealed partial class LocalLobby {
                             "Shop buttons and sigil only after turn one starts");
                     view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
                     names.Add(e.Entity,e.Name);
+                    int host=Value(e.Entity,GAME_TAG.ATTACHED);
+                    if(host>3 && Value(e.Entity,GAME_TAG.CARDTYPE)==6){
+                        int creator=Value(e.Entity,GAME_TAG.CREATOR);
+                        Require(BaseNumber(e.Name,GAME_TAG.CARDTYPE)==6 && names.ContainsKey(host) &&
+                            Value(host,GAME_TAG.CONTROLLER)==Value(e.Entity,GAME_TAG.CONTROLLER) &&
+                            Value(e.Entity,GAME_TAG.CREATOR_DBID)>0 && (creator==0 || names.ContainsKey(creator)) &&
+                            Value(e.Entity,GAME_TAG.SPAWN_TIME_COUNT)==1 && Value(e.Entity,GAME_TAG.ZONE)==1,
+                            "Enchantment definition, host order, controller and origin");
+                    }
                 }else if(evt.HasChangeEntity){
                     var e=evt.ChangeEntity;
                     Require(names.ContainsKey(e.Entity),"Unknown change");
@@ -373,6 +393,8 @@ public sealed partial class LocalLobby {
             if(tier==0)power=t.names[picked];else hand.Add(t.names[picked]);
             t.Choose(version,new List<int>{picked});
             t.Choose(version,new List<int>{picked});
+            Require(t.Rows("F").Count(x=>int.Parse(x[4])>0)==hand.Count,"Locked opening minions");
+            if(seed==61063 && tier==2)hand.Add("BG_EX1_014t"); // Normal turn-start gift
             Require(t.revision==version+1 && offer.Entities.All(id=>t.Value(id,GAME_TAG.ZONE)==5) &&
                 t.cards.Where(c=>c.zone=="H").Select(c=>c.row[2]).SequenceEqual(hand),"One receipt per opening choice");
         }
@@ -447,7 +469,59 @@ public sealed partial class LocalLobby {
             "Each reborn deathrattle updates once at its own combat source");
         Console.WriteLine("Sigil draft, battlecry, spell, listener, reborn deathrattles and no-deity restart OK");
     }
+    static void CheckDraftFailure(){
+        var game=new LocalLobby{drafting=true,seed=851};
+        game.ReadStep(-4);game.StartTable();
+        var funds=new PlayerBook();
+        funds.list[0].coins=1;
+        string file=Path.Combine(Path.GetTempPath(),"draft-"+Guid.NewGuid().ToString("N"));
+        try{
+            game.failDelivery=true;
+            try{game.RerollHero(game.draftId,HeroFirst+3,funds,file);}catch(IOException){}
+            game.failDelivery=false;
+            Require(game.rolled[3] && game.draftFault && PlayerBook.Read(file).list[0].coins==0,"Committed debit");
+            game.RetryReplacement();game.RetryReplacement();
+            Require(!game.draftFault && game.Value(HeroFirst+3,GAME_TAG.BACON_NUM_MULLIGAN_REFRESH_USED)==1 &&
+                game.names[HeroFirst+3]==game.Rows("C")[3][2],"Retry without a second charge");
+            // Desynchronise only this test's projection. The simulator has
+            // already consumed that reserve and must reject the second attempt.
+            funds.list[0].coins=1;game.rolled[3]=false;
+            bool rejected=false;
+            try{game.RerollHero(game.draftId,HeroFirst+3,funds,file);}catch(InvalidOperationException){rejected=true;}
+            Require(rejected && funds.list[0].coins==1 && PlayerBook.Read(file).list[0].coins==1,"Rejected roll refunded");
+        }finally{if(File.Exists(file))File.Delete(file);if(File.Exists(file+".bak"))File.Delete(file+".bak");}
+    }
+    static void CheckLinks(){
+        if(facts.Count==0)return;
+        var t=Begin(0);
+        var host=t.cards.First(c=>c.Unit);
+        var h=new PegasusGame.PowerHistory();
+        foreach(string suffix in new[]{"52","90","18","18"}){
+            string source="BG36_MidGameEffect_000t"+suffix;
+            host.effects.Add(new[]{"ATT",host.zone,host.row[1],host.instance,"0",source,
+                suffix=="52"?"132734":suffix=="90"?"134733":"132445","0","0",
+                suffix=="18"?"2":"0",host.instance,"0","0"});
+        }
+        t.SyncEffects(h,host,host.Owner);
+        t.Send(19,h);
+        var links=t.attachments[host.id];
+        Require(links.Count==4 && links.All(x=>t.Value(x.id,numberTags[5])==120225 &&
+            t.Value(x.id,GAME_TAG.IS_NIGHTMARE_BONUS)==1),"Gift scripts and stack");
+        h=new PegasusGame.PowerHistory();
+        t.SyncEffects(h,host,host.Owner);
+        Require(h.List.Count==0,"No duplicate attachments");
+        Require(EffectDefinition("BG36_731",false)==null &&
+            EffectDefinition("BG36_MidGameEffect_000t64",false)==null,"Unknown mappings stay absent");
+        host.effects[2][9]="1";
+        t.SyncEffects(h,host,host.Owner);
+        Require(h.List.Count==1 && h.List[0].TagChange.Value==1,"Only changed countdown");
+        t.RemoveEffects(h,host.id);t.Send(19,h);
+        Require(t.attachments.Count==0 && !t.names.Keys.Any(i=>t.Value(i,GAME_TAG.ATTACHED)==host.id &&
+            t.Value(i,GAME_TAG.ZONE)==1),"No live links after cleanup");
+    }
     public static void Check(){
+        CheckDraftFailure();
+        CheckLinks();
         var segment=new FrameSegment();
         segment.Begin("beforeTask",10);segment.Frame(90);segment.Frame(100);
         Require(segment.Peak(120)==80,"Preserve peak before first task");
@@ -863,6 +937,12 @@ public sealed partial class LocalLobby {
                     mag.Value(target.id,GAME_TAG.ATK)==4 && mag.Value(target.id,GAME_TAG.HEALTH)==2,"Host inheritance");
                 Require(mag.latest.Where(e=>e.HasTagChange && e.TagChange.Entity==source.id && e.TagChange.Tag==(int)GAME_TAG.ZONE)
                     .Select(e=>e.TagChange.Value).SequenceEqual(new[]{1,6}),"Magnetic landing and merge");
+                if(HasDefinition("BG_DEEP_015e")){
+                    int link=mag.attachments[target.id].Single().id;
+                    Require(mag.Value(link,GAME_TAG.CREATOR)==source.id && mag.Value(link,GAME_TAG.ATTACHED)==target.id &&
+                        mag.Value(link,GAME_TAG.MAGNETIC)==1 && mag.Value(link,numberTags[0])==source.Attack &&
+                        mag.Value(link,numberTags[1])==source.Health,"One magnetic enchantment");
+                }
                 mag.Do("sell",2);
                 Require(mag.attachments.Count==0,"Cleanup magnetic attachments");
             }else{

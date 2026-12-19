@@ -769,6 +769,7 @@ public sealed partial class LocalLobby {
                 if(front==null || front.GetGameEntity()==null)return;
                 PrepareGallery();GrantFrame();
                 if(drafting){
+                    RetryReplacement();
                     if(pendingHero==null){
                         if(front.GetEntity(HeroFirst)!=null && !front.GetPlayerInfoMap().ContainsKey(front.GetFriendlyPlayerId()))
                             throw new InvalidDataException("Missing friendly player in shared roster");

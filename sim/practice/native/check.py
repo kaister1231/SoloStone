@@ -62,6 +62,25 @@ run(-1,731)
 step=lib.lobby_step
 assert run(-2)==r
 print("Both hero choices and session isolation OK")
+# Four actual offline offers, four independent reserves. Reject repeats and
+# out-of-range actions without advancing another slot or the next game.
+for slot in range(4):
+    opening=run(-4,851)
+    visible=lambda rows:[x[2] for x in rows if x[0]=='C']
+    assert len(set(visible(opening)))==4
+    assert [int(x[1]) for x in opening if x[0]=='A']==[30,31,32,33]
+    r=opening
+    for i in (slot,slot^1,slot^2,slot^3):
+        r=run(-10-i,851)
+        for invalid in (-10-i,-14,34):
+            assert step(851,invalid,buf,len(buf))==-1 and run(-2,851)==r
+    assert len(set(visible(opening)+visible(r)))==8
+    assert run(-4,851)==opening
+    hero=visible(opening)[slot]
+    assert next(x[2] for x in run(30+slot,851) if x[0]=='I')==hero
+    assert step(851,-10-slot,buf,len(buf))==-1
+assert len(visible(run(-1,722)))==2
+print("Four slots, repeat rejection and legacy deal OK")
 
 # Preview a targeted battlecry on either side of the same board entity.
 # Reads must not consume the card, mutate the shop or advance the RNG.

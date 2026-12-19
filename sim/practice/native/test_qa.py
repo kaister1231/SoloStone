@@ -203,7 +203,7 @@ class LogTests(unittest.TestCase):
         if not (source/'TableState.cs.in').is_file():
             self.skipTest('C# sources not installed with the standalone log tools')
         common=(source/'TableState.cs.in').read_text(encoding='utf-8-sig')
-        for name in ('DropSlot','MagneticEnchantment','IsBattlecry','ApplyNumbers','NumberSlots'):
+        for name in ('DropSlot','EffectDefinition','SyncEffects','RemoveEffects','IsBattlecry','ApplyNumbers','NumberSlots'):
             method=r'(?m)^\s*(?:static\s+)?(?:void|bool|int|int\[\]|string)\s+'+name+r'\('
             self.assertEqual(len(re.findall(method,common)),1)
             for f in ('LobbySession.cs.in','TableChecks.cs.in'):

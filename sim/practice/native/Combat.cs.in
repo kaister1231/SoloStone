@@ -133,6 +133,7 @@ public sealed partial class LocalLobby {
             if(r[0]=="SIGIL"){frame.sigil.Add(r);continue;}
             if(r[0]=="GAIN"){frame.gains.Add(r);continue;}
             if(r[0]=="A"){frame.strikes.Add(r);continue;}
+            if(r[0]=="ATT"){frame.units[r[3]].piece.effects.Add(r);continue;}
             if(r[0]!="U")continue;
             var slot=int.Parse(r[3]);
             string[] row={"X",(slot-1).ToString(),r[4],"",r[5],r[6]+" / "+r[7],""};
@@ -233,6 +234,7 @@ public sealed partial class LocalLobby {
                 bool shield=u.piece.flags.ContainsKey(GAME_TAG.DIVINE_SHIELD) && !cur.piece.flags.ContainsKey(GAME_TAG.DIVINE_SHIELD);
                 if(shield)SetTag(h,u.Id,GAME_TAG.DIVINE_SHIELD_DAMAGE,1);
                 StatusChanges(h,u.piece,cur.piece);
+                SyncEffects(h,cur.piece,cur.side);
                 if(shield)DamageInfo(h,u.Id,0);
                 Delta(h,u.Id,GAME_TAG.ATK,u.piece.Attack,cur.piece.Attack);
                 Delta(h,u.Id,GAME_TAG.HEALTH,u.max,cur.max);
@@ -243,6 +245,7 @@ public sealed partial class LocalLobby {
                 if(source==0 || dead.Count!=0)BeginBlock(h,dead.Count==0?PegasusGame.HistoryBlock.Type.TRIGGER:PegasusGame.HistoryBlock.Type.DEATHS,
                     dead.Count==0?ourHero:1,0);
                 foreach(var u in dead){
+                    RemoveEffects(h,u.Id);
                     SetTag(h,u.Id,GAME_TAG.ZONE_POSITION,0);
                     SetTag(h,u.Id,GAME_TAG.ZONE,(int)TAG_ZONE.GRAVEYARD);
                     fallen++;
@@ -265,10 +268,10 @@ public sealed partial class LocalLobby {
                         BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,parent.Id,0);
                         h.List.Last().PowerStart.TriggerKeyword=(int)(reborn?GAME_TAG.REBORN:GAME_TAG.DEATHRATTLE);
                     }
-                    SpawnFighter(h,u);summoned++;
-                    if(source!=0 && parent==null)h.List.Last().FullEntity.Tags.Add(Tag(GAME_TAG.CREATOR,source));
+                    var entity=SpawnFighter(h,u);summoned++;
+                    if(source!=0 && parent==null)entity.Tags.Add(Tag(GAME_TAG.CREATOR,source));
                     if(parent!=null){
-                        h.List.Last().FullEntity.Tags.Add(Tag(GAME_TAG.CREATOR,parent.Id));
+                        entity.Tags.Add(Tag(GAME_TAG.CREATOR,parent.Id));
                         EndBlock(h);
                     }
                 }
@@ -316,6 +319,7 @@ public sealed partial class LocalLobby {
         }
         BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
         foreach(var u in old.Values){
+            RemoveEffects(h,u.Id);
             SetTag(h,u.Id,GAME_TAG.ZONE_POSITION,0);SetTag(h,u.Id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
         }
         SetTag(h,opp,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
@@ -344,13 +348,16 @@ public sealed partial class LocalLobby {
         packet.List.InsertRange(0,h.List);
         return true;
     }
-    void SpawnFighter(PegasusGame.PowerHistory h,Fighter f){
+    PegasusGame.PowerHistoryEntity SpawnFighter(PegasusGame.PowerHistory h,Fighter f){
         f.piece.id=nextId++;
         var tags=new List<PegasusGame.Tag>(StateTags(f.piece));
         tags.Add(Tag(GAME_TAG.ATK,f.piece.Attack));tags.Add(Tag(GAME_TAG.HEALTH,f.max));
         tags.Add(Tag(GAME_TAG.TECH_LEVEL,int.Parse(f.piece.row[4])));
         if(f.wounds>0)tags.Add(Tag(GAME_TAG.DAMAGE,f.wounds));
         Full(h,f.Id,f.def,4,f.side,f.slot,tags.ToArray());
+        var entity=h.List.Last().FullEntity;
+        SyncEffects(h,f.piece,f.side);
+        return entity;
     }
     void Pause(PegasusGame.PowerHistory h,int milliseconds){
         h.List.Add(new PegasusGame.PowerHistoryData{MetaData=new PegasusGame.PowerHistoryMetaData{
