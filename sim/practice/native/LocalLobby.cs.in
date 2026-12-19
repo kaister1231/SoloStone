@@ -120,7 +120,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     void OnGUI(){
         if(requested)DrawPlayerUI();
         if(sessionOpen){
-            if(drafting || galleryOpen)return;
+            if(galleryOpen)return;
             try{TableMouse(Event.current);}catch(Exception error){Fail(error);}
             return;
         }

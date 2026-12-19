@@ -432,6 +432,13 @@ public sealed partial class LocalLobby {
         Console.WriteLine("Sigil draft, battlecry, spell, listener, reborn deathrattles and no-deity restart OK");
     }
     public static void Check(){
+        var segment=new FrameSegment();
+        segment.Begin("beforeTask",10);segment.Frame(90);segment.Frame(100);
+        Require(segment.Peak(120)==80,"Preserve peak before first task");
+        segment.Begin("reroll",120);
+        Require(segment.Peak(155)==35,"Synchronous reroll without Update");
+        segment.Begin("draft",155);segment.Frame(160);
+        Require(segment.Peak(162)==5,"Do not attribute reroll to next frame");
         CheckSigil();
         CheckOpening(61001,3,0);
         CheckOpening(61003,0,6,4,2);

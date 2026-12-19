@@ -32,6 +32,17 @@ public sealed partial class LocalLobby {
     static extern ulong lobby_time_ns(uint index);
     static long Stamp(){return System.Diagnostics.Stopwatch.GetTimestamp();}
     static long Micros(long ticks){return (long)(ticks*(1000000.0/System.Diagnostics.Stopwatch.Frequency));}
+    // Cut Update intervals at phase boundaries. The full, unsplit frame
+    // still belongs to the session maximum in LobbySession.
+    struct FrameSegment {
+        public long start,last,peak;
+        public string phase;
+        public void Begin(string name,long now){
+            phase=name;start=last=now;peak=0;
+        }
+        public long Peak(long now){return Math.Max(peak,now-last);}
+        public void Frame(long now){peak=Peak(now);last=now;}
+    }
     long dispatchTicks,packStart;
     int historyEntries,packetCount;
     void StartPack(){

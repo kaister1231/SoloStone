@@ -5,12 +5,32 @@ public sealed partial class LocalLobby {
     void Trace(string msg){Logger.LogInfo(msg);}
     long launchStamp,lastFrame,maxGap,combatStamp,pickStamp;
     int currentTask,unityErrors;
+    FrameSegment segment;
+    string lastInput;
+    long inputAt;
+    bool firstTask;
+    string Context(long now){
+        return " segment="+segment.phase+" segmentPeakUs="+Micros(segment.Peak(now))+
+            " lastInput="+lastInput+" inputAgeUs="+Micros(now-inputAt);
+    }
+    void Boundary(string next){
+        long now=Stamp();
+        try{Trace("Timing segment next="+next+" rev="+revision+" task="+currentTask+
+            " spanUs="+Micros(now-segment.start)+Context(now));}catch(Exception){}
+        segment.Begin(next,now);
+    }
+    void InputMark(string name){
+        lastInput=name;inputAt=Stamp();
+        try{Trace("Input phase="+name+" atUs="+Micros(inputAt-launchStamp)+" segment="+segment.phase+
+            " task="+currentTask+" rev="+revision);}catch(Exception){}
+    }
     void TimingMark(string phase,long since){
         Trace("Timing session phase="+phase+" rev="+revision+" elapsedMs="+Micros(Stamp()-since)/1000+
-            " maxFrameUs="+Micros(maxGap)+" task="+currentTask);
+            " maxFrameUs="+Micros(maxGap)+" task="+currentTask+Context(Stamp()));
     }
     void MeasureFrame(){
         long now=Stamp();
+        segment.Frame(now);
         maxGap=Math.Max(maxGap,now-lastFrame);lastFrame=now;
     }
     // Measure synchronous processor calls separately from the full task span,
@@ -25,9 +45,13 @@ public sealed partial class LocalLobby {
         if(task==null)return;
         __state.id=task.GetId();
         if(__originalMethod.Name=="PrepareHistoryForCurrentTaskList"){
+            if(!host.firstTask){
+                host.firstTask=true;
+                host.Boundary(host.drafting?"draft":"opening");
+            }
             host.currentTask=__state.id;
             host.taskStamp=Stamp();host.activeTicks=0;host.callDepth=0;
-            host.Trace("Task begin id="+__state.id+" rev="+host.revision+" maxFrameUs="+Micros(host.maxGap));
+            host.Trace("Task begin id="+__state.id+" rev="+host.revision+" maxFrameUs="+Micros(host.maxGap)+host.Context(Stamp()));
         }
         __state.start=Stamp();
         if(host.currentTask==__state.id && host.callDepth++==0)host.activeStamp=__state.start;
@@ -44,7 +68,7 @@ public sealed partial class LocalLobby {
         if(__originalMethod.Name=="EndCurrentTaskList" && __exception==null){
             long active=host.activeTicks+(host.callDepth>0?now-host.activeStamp:0);
             host.Trace("Task end id="+__state.id+" rev="+host.revision+" spanUs="+Micros(now-host.taskStamp)+
-                " syncUs="+Micros(active)+" maxFrameUs="+Micros(host.maxGap));
+                " syncUs="+Micros(active)+" maxFrameUs="+Micros(host.maxGap)+host.Context(now));
             host.currentTask=host.callDepth=0;
         }
     }
@@ -90,9 +114,18 @@ public sealed partial class LocalLobby {
     }
     static bool DraftReroll(Entity __0){
         if(!Table)return true;
+        host.InputMark("rerollRequest");
         if(!host.drafting || host.pendingHero!=null || __0==null || host.leaving || host.profileError)return false;
+        string previousPhase=host.segment.phase;
+        host.Boundary("reroll");
+        long start=Stamp();
+        Exception failure=null;
         try{host.RerollHero(host.draftId,__0.GetEntityId(),host.book,host.BookPath);}
-        catch(Exception e){host.Logger.LogWarning("Local reroll rejected "+e.GetType().Name);}
+        catch(Exception e){failure=e;}
+        long elapsed=Micros(Stamp()-start);
+        host.Boundary(previousPhase);
+        if(failure!=null)host.Logger.LogWarning("Local reroll rejected "+failure.GetType().Name);
+        try{host.Trace("Timing reroll callUs="+elapsed);}catch(Exception){}
         return false;
     }
     static void InstallTable(Harmony h){
@@ -166,6 +199,7 @@ public sealed partial class LocalLobby {
         if(combat!=fighting){
             if(combat)combatStamp=Stamp();
             else if(combatStamp!=0)TimingMark("combatVisible",combatStamp);
+            Boundary(combat?"combat":"recruit");
             Trace("Combat visible="+combat);
         }
         fighting=combat;
@@ -265,6 +299,7 @@ public sealed partial class LocalLobby {
     }
     static bool ReceiveChoice(int __0,List<int> __1){
         if(!Table)return true;
+        host.InputMark(host.drafting?"heroSubmit":"choiceSubmit");
         try{if(!host.leaving){
             if(host.drafting){
                 host.Logger.LogInfo("Mulligan submit "+__0+" n="+(__1==null?-1:__1.Count));
@@ -278,6 +313,7 @@ public sealed partial class LocalLobby {
     }
     static bool Receive(int __0,int __1,int __2,int __3,int __4){
         if(!Table)return true;
+        host.InputMark("optionSubmit");
         host.Logger.LogInfo("Option "+__0+" "+__1+" "+__2+" "+__3+" "+__4);
         try{
             if(!host.leaving){
@@ -384,6 +420,7 @@ public sealed partial class LocalLobby {
             if(wardrobe || ruleMenu || rulesAfter>=0)return;
             launchStamp=lastFrame=pickStamp=Stamp();maxGap=combatStamp=taskStamp=0;
             currentTask=unityErrors=callDepth=0;activeTicks=activeStamp=0;
+            firstTask=false;segment.Begin("beforeTask",launchStamp);InputMark("launch");
             ResetGallery();
             matchRules=probe?0:chosenRules;
             Trace("Custom rules="+matchRules);
@@ -439,7 +476,7 @@ public sealed partial class LocalLobby {
         }catch(Exception e){Fail(e);}
     }
     void Fail(Exception e){
-        Trace("Session failure type="+e.GetType().Name+" rev="+revision+" task="+currentTask);
+        Trace("Session failure type="+e.GetType().Name+" rev="+revision+" task="+currentTask+Context(Stamp()));
         Logger.LogError(e);leaving=true;
     }
     bool PauseSession(){
@@ -712,8 +749,10 @@ public sealed partial class LocalLobby {
                     }
                     if(Time.frameCount<commitFrame)return;
                     var ids=pendingHero;pendingHero=null;
+                    InputMark("heroCommit");Boundary("afterPick");
                     pickStamp=Stamp();
                     TakeHero(pendingOffer,ids);
+                    if(drafting)Boundary("draft");
                     if(!drafting){HideWallet();observeAfter=now+.5f;}
                     return;
                 }
@@ -729,6 +768,7 @@ public sealed partial class LocalLobby {
                     }
                     TimingMark("openingReady",launchStamp);
                     if(ourHero>=HeroFirst)TimingMark("afterPick",pickStamp);
+                    Boundary("recruit");
                     opening=false;
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
@@ -777,6 +817,8 @@ public sealed partial class LocalLobby {
     void TableMouse(Event ev){
         if(ev==null)return;
         if(ev.button!=0 || (ev.rawType!=EventType.MouseDown && ev.rawType!=EventType.MouseUp))return;
+        InputMark(ev.rawType==EventType.MouseDown?"down":"up");
+        if(drafting)return;
         if(!sent || opening || leaving || applying || Done || Pending || !Table || Camera.main==null ||
             SceneMgr.Get()==null || SceneMgr.Get().GetMode()!=SceneMgr.Mode.GAMEPLAY || SceneMgr.Get().IsTransitionNowOrPending() ||
             (DialogManager.Get()!=null && DialogManager.Get().ShowingDialog())){pressedVersion=-1;return;}
@@ -908,6 +950,7 @@ public sealed partial class LocalLobby {
         bool holding=input!=null && input.GetHeldCard()!=null;
         bool targeting=front.IsInTargetMode();
         if(holding!=wasHolding || targeting!=wasTargeting){
+            InputMark(targeting?"target":holding?"held":"released");
             Trace("Native gesture held="+holding+" targeting="+targeting);
             wasHolding=holding;wasTargeting=targeting;
         }

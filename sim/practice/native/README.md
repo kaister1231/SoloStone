@@ -69,6 +69,34 @@ python -B -X utf8 check_custom.py $lib
 - `Timing session` 的 `openingReady` 包含用户选将，`afterPick` 从提交选将算起，`combatVisible` 是可见战斗阶段跨度。任务 `spanUs` 含等待，`syncUs` 仅统计准备、执行与结束方法的同步区间，差额也可能包含资源加载和调度。`maxFrameUs` 是本局主线程 Update 的最大间隔。
 - `Timing step` 的 `engineUs` 包含建局或克隆、自动行动、战斗、快照和视图生成。自动行动 `advanceUs` 可能包含战斗，`combatUs` 包含全桌战斗和帧复制 `framesUs`，这些值有重叠。`closingUs`、`replayUs`、`viewUs` 分别为收尾快照、战斗回放文本和当前视图生成。`bytes` 只计桥接返回的字节。`Timing packets` 分开记录组包、同步下发和历史条数。客户端接收对象，不为计数额外序列化。后台验收的下发包含测试反序列化与校验，不能推断实机帧率。
 
+### 单次退出取证（Windows x64）
+
+普通对局在现有 TableMouse、持牌和目标变化、提交及重掷入口记录 Input phase。只记游戏内阶段和相对时间，不记录键值、文本或坐标。按日志顺序核对，原生提交可能早于同一帧的鼠标释放回调。Timing segment 按单调时钟在首次任务准备、重掷、选将提交、招募及战斗切段。segment 是结束的区段，next 是新区段。segmentPeakUs 将跨界 Update 间隔裁至本段，包含未到下一次 Update 的部分。beforeTask 从开始建局计，重掷另记 callUs。maxFrameUs 仍统计本局完整 Update 间隔。同步耗时、帧间隔和等待玩家的时间需分别看待。
+
+用现有的离线安装和用户私有的新输出目录。先在隔离目录运行自检，正常样例返回 37，crash 样例只让测试副本异常退出，会产生系统错误事件。检查两个目录里的 exit.txt、日志摘要和 events 文件。只有故障样例应有 crash.dmp。每个样例退出后还需约 45 秒核对迟到事件。
+
+~~~powershell
+$csc = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+& $csc /nologo /platform:x64 /main:ExitWatchChecks "/out:$out/Checks.exe" ExitWatch.cs ExitWatchChecks.cs
+if ($LASTEXITCODE) { throw 'test build failed' }
+foreach ($case in 'normal','crash') {
+    & "$out/Checks.exe" $case
+    if ($LASTEXITCODE) { throw 'inspect self-test folder' }
+}
+& $csc /nologo /platform:x64 /target:winexe "/out:$out/ExitWatch.exe" ExitWatch.cs
+if ($LASTEXITCODE) { throw 'observer build failed' }
+~~~
+
+核对离线安装记录、清单、插件及绑定库，确认没有游戏进程和自动回放后，仅执行一次以下命令。观察器写好 ready.txt 后自行调用已安装的 SoloStone 启动器，清除子进程环境中的 SOLOSTONE_ 变量，游戏正常显示。不要再手工启动。
+
+~~~powershell
+Start-Process "$out/ExitWatch.exe" -ArgumentList '--launch', ('"'+$client+'"') -WorkingDirectory $out -WindowStyle Hidden -PassThru
+~~~
+
+在输出目录的 run-* 下核对 bound.txt。只接受本次启动器创建的指定路径、创建时间和 PID，持有同一进程句柄。两分钟未绑定或已有游戏时停止，极短命进程可能未被看到。退出时先写 exit.txt，再从本轮 LogOutput、Unity、Power 的尾部提取有限标记，保留轮换前的近期采样。按进程及报告编号关联 Application Error、Hang 和 WER。查看 errors.txt、缺失标记及 complete.txt。快速轮换、未刷盘、超出观察窗口或缺少标识的事件可能遗漏。
+
+仅在观察到该进程创建的系统 WerFault 时尝试一次系统 MiniDumpNormal。未修改 WER 配置，未附加调试器。正常退出、强杀、自行处理的崩溃、报告进程过短或没有读取权限都可能没有转储。armed 表示已开始观察，只有写完才发布 crash.dmp。转储可能含私有栈数据和路径，仅留本机。此方案不提供故障时精确的异常上下文。
+
 ## 卡面字段验收
 
 模拟器、客户端语言、适配器和卡库版本需对应。使用按上节准备的编译工程和安装了 UnityPy 的 Python 环境。将 $engine 指向该工程，$audit 指向新的独立目录。先执行构建，回到本目录后运行以下命令。
