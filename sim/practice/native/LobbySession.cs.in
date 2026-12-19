@@ -2,7 +2,368 @@
 public sealed partial class LocalLobby {
     bool sessionOpen,sent,leaving;
     float stageAt,checkAt;
+    void Warn(string msg){
+        Logger.LogWarning(msg);
+        if(msg.StartsWith("Unmapped dark gift ",StringComparison.Ordinal))SaveGiftLine(msg);
+    }
     void Trace(string msg){Logger.LogInfo(msg);}
+    long launchStamp,lastFrame,maxGap,combatStamp,pickStamp;
+    int currentTask;
+    UnityDiagnostics unityErrors=new UnityDiagnostics();
+    FrameSegment segment;
+    string lastInput;
+    long inputAt;
+    bool firstTask;
+    string Context(long now){
+        return " segment="+segment.phase+" segmentPeakUs="+Micros(segment.Peak(now))+
+            " lastInput="+lastInput+" inputAgeUs="+Micros(now-inputAt);
+    }
+    void Boundary(string next){
+        long now=Stamp();
+        try{Trace("Timing segment next="+next+" rev="+revision+" task="+currentTask+
+            " spanUs="+Micros(now-segment.start)+Context(now));}catch(Exception){}
+        segment.Begin(next,now);
+    }
+    void InputMark(string name){
+        lastInput=name;inputAt=Stamp();
+        try{Trace("Input phase="+name+" atUs="+Micros(inputAt-launchStamp)+" segment="+segment.phase+
+            " task="+currentTask+" rev="+revision);}catch(Exception){}
+    }
+    void TimingMark(string phase,long since){
+        Trace("Timing session phase="+phase+" rev="+revision+" elapsedMs="+Micros(Stamp()-since)/1000+
+            " maxFrameUs="+Micros(maxGap)+" task="+currentTask+Context(Stamp()));
+    }
+    void MeasureFrame(){
+        long now=Stamp();
+        segment.Frame(now);
+        maxGap=Math.Max(maxGap,now-lastFrame);lastFrame=now;
+    }
+    // Measure synchronous processor calls separately from the full task span,
+    // which can include animation, asset loading and multiple Unity frames.
+    struct TaskSample {public long start;public int id;}
+    long taskStamp,activeStamp,activeTicks;
+    int callDepth;
+    static void TaskEnter(PowerProcessor __instance,MethodBase __originalMethod,out TaskSample __state){
+        __state=new TaskSample();
+        if(host==null || !host.sessionOpen)return;
+        var task=__instance.GetCurrentTaskList();
+        if(task==null)return;
+        __state.id=task.GetId();
+        if(__originalMethod.Name=="PrepareHistoryForCurrentTaskList"){
+            if(!host.firstTask){
+                host.firstTask=true;
+                host.Boundary(host.drafting?"draft":"opening");
+            }
+            host.currentTask=__state.id;
+            host.WatchShopTask(task);
+            host.taskStamp=Stamp();host.activeTicks=0;host.callDepth=0;
+            host.Trace("Task begin id="+__state.id+" rev="+host.revision+" maxFrameUs="+Micros(host.maxGap)+host.Context(Stamp()));
+        }
+        __state.start=Stamp();
+        if(host.currentTask==__state.id && host.callDepth++==0)host.activeStamp=__state.start;
+    }
+    static void TaskLeave(MethodBase __originalMethod,TaskSample __state,Exception __exception){
+        if(__state.start==0 || host==null || !host.sessionOpen)return;
+        long now=Stamp(),work=Micros(now-__state.start);
+        if(__exception!=null || work>=5000)
+            host.Trace("Task call id="+__state.id+" method="+__originalMethod.Name+" syncUs="+work+
+                " exception="+(__exception==null?"none":__exception.GetType().Name));
+        if(host.currentTask!=__state.id || host.callDepth==0)return;
+        // End can be called synchronously inside Do. Count overlapping intervals once.
+        if(--host.callDepth==0)host.activeTicks+=now-host.activeStamp;
+        if(__originalMethod.Name=="EndCurrentTaskList" && __exception==null){
+            long active=host.activeTicks+(host.callDepth>0?now-host.activeStamp:0);
+            host.Trace("Task end id="+__state.id+" rev="+host.revision+" spanUs="+Micros(now-host.taskStamp)+
+                " syncUs="+Micros(active)+" maxFrameUs="+Micros(host.maxGap)+host.Context(now));
+            if(host.shopTask==__state.id && host.shopZone!=null){
+                host.shopEnded=true;
+                host.shopEndFrame=Time.frameCount;
+                host.ReadShopLayout("taskEnd");
+            }
+            host.currentTask=host.callDepth=0;
+        }
+    }
+    // Sample the existing shop zone, never force a sort or create a layout pass.
+    // A layout may finish before EndCurrentTaskList, or asynchronously after it.
+    ZonePlay shopZone;
+    int shopTask,shopRevision,shopBought,shopSamples;
+    int shopSource,shopEndFrame;
+    const int MaxShopSamples=64;
+    string shopAction,shopOld;
+    bool shopEnded,shopLayoutBefore,shopLayoutAfter,shopSampled;
+    void StopShopWatch(){
+        try{if(shopZone!=null)shopZone.RemoveUpdateLayoutCompleteCallback(ShopLayoutComplete);}
+        catch(Exception ex){Trace("Shop layout detach unavailable "+ex.GetType().Name);}
+        shopZone=null;
+    }
+    partial void ObserveShopCommand(Command command){
+        if(command.key!="roll" && command.key!="buy")return;
+        var item=command.piece??cards.FirstOrDefault(c=>c.zone=="S");
+        if(item!=null)StartShopWatch(command.key,command.key=="buy"?item.id:command.source,
+            revision+1,-1,item.id,item.Owner);
+    }
+    void StartShopWatch(string action,int source,int version,int task,int id,int owner){
+        StopShopWatch();
+        if(shopSamples>=MaxShopSamples)return;
+        shopSamples++;
+        shopEndFrame=Time.frameCount;
+        shopAction=action;shopSource=source;shopTask=task;shopRevision=version;
+        shopBought=action=="buy"?source:0;
+        shopEnded=shopLayoutBefore=shopLayoutAfter=shopSampled=false;
+        shopOld=String.Join(",",cards.Where(p=>p.zone=="S").Select(p=>p.id.ToString()).ToArray());
+        try{
+            var e=GameState.Get().GetEntity(id);
+            shopZone=ZoneMgr.Get().FindZoneForTags(owner,TAG_ZONE.PLAY,e.GetCardType(),e) as ZonePlay;
+            if(shopZone==null || !shopZone.AddUpdateLayoutCompleteCallback(ShopLayoutComplete))
+                Trace("Shop layout unavailable rev="+version+" task="+task);
+            if(shopZone!=null)ReadShopLayout("before");
+        }catch(Exception ex){Trace("Shop layout probe unavailable "+ex.GetType().Name);}
+    }
+    void WatchShopTask(PowerTaskList task){
+        if(shopZone==null && shopSamples>=MaxShopSamples)return;
+        if(shopZone!=null && shopRevision==revision && shopTask==task.GetId())return;
+        try{
+            foreach(var entry in task.GetTaskList()){
+                var power=entry.GetPower();
+                var block=power as Network.HistBlockStart;
+                if(shopZone!=null && shopTask<0 && shopRevision==revision && shopAction!="buy" && block!=null &&
+                    block.Entities!=null && block.Entities.Contains(shopSource)){
+                    shopTask=task.GetId();
+                    ReadShopLayout("taskBegin");
+                    return;
+                }
+                var meta=power as Network.HistMetaData;
+                if(meta==null || meta.MetaType!=PegasusGame.HistoryMeta.Type.CONTROLLER_AND_ZONE_CHANGE)continue;
+                var info=meta.Info;
+                if(info==null || info.Count!=5 || info[3]!=(int)TAG_ZONE.PLAY || info[4]!=(int)TAG_ZONE.HAND)continue;
+                if(shopZone!=null && shopRevision==revision && shopBought==info[0]){
+                    shopTask=task.GetId();ReadShopLayout("taskBegin");
+                }else StartShopWatch("buy",info[0],revision,task.GetId(),info[0],info[1]);
+                break;
+            }
+        }catch(Exception ex){
+            shopSamples=MaxShopSamples;
+            Trace("Shop layout probe unavailable "+ex.GetType().Name);
+        }
+    }
+    void ShopLayoutComplete(Zone zone,object data){
+        if(!sessionOpen || zone!=shopZone || revision!=shopRevision)return;
+        if(shopEnded?shopLayoutAfter:shopLayoutBefore)return;
+        if(shopEnded)shopLayoutAfter=true;else shopLayoutBefore=true;
+        ReadShopLayout(shopEnded?"layoutAfter":"layoutBefore");
+    }
+    void ReadShopLayout(string stage){
+        try{
+            var camera=Camera.main;
+            var slots=new List<string>();
+            foreach(var card in shopZone.GetCards()){
+                var e=card==null?null:card.GetEntity();
+                if(e==null){slots.Add("-");continue;}
+                var actor=card.GetActor();
+                string x=camera==null || actor==null?"?":
+                    Mathf.RoundToInt(camera.WorldToScreenPoint(actor.transform.position).x).ToString();
+                slots.Add(e.GetEntityId()+":"+e.GetTag(GAME_TAG.ZONE_POSITION)+"/"+card.GetZonePosition()+
+                    "/"+card.GetPredictedZonePosition()+"@"+x);
+            }
+            Trace("Shop layout rev="+shopRevision+" task="+shopTask+" bought="+shopBought+" stage="+stage+
+                " action="+shopAction+" source="+shopSource+" prior="+shopOld+" count="+slots.Count+
+                " pending="+ZoneMgr.Get().HasUnresolvedLocalChange()+" predicted="+ZoneMgr.Get().HasPredictedPositions()+
+                " reserved="+shopZone.GetSlotMousedOver()+" blocked="+shopZone.IsBlockingLayout()+
+                " blockers="+shopZone.GetLayoutBlockerCount()+" dirty="+shopZone.IsLayoutDirty()+
+                " updating="+shopZone.IsUpdatingLayout()+" list[id:tag/card/predicted@px]="+String.Join(",",slots));
+        }catch(Exception ex){Trace("Shop layout read unavailable "+ex.GetType().Name);}
+    }
+    void InstallDiagnostics(Harmony h){
+        try{
+            foreach(string name in new[]{"PrepareHistoryForCurrentTaskList","DoCurrentTaskList","EndCurrentTaskList"})
+                h.Patch(Need(typeof(PowerProcessor),name),prefix:new HarmonyMethod(Need(typeof(LocalLobby),"TaskEnter")),
+                    finalizer:new HarmonyMethod(Need(typeof(LocalLobby),"TaskLeave")));
+        }catch(Exception e){Logger.LogWarning("Task timing unavailable "+e.GetType().Name);}
+        WatchGift(h,typeof(ChoiceCardMgr),"GetCustomChoiceRevealSpell","GiftRevealLookup");
+        WatchGift(h,typeof(ChoiceCardMgr),"RevealChoiceCardsUsingCustomSpell","GiftRevealStarted");
+        WatchGift(h,typeof(ChoiceCardMgr),"OnCustomChoiceRevealSpellFinished","GiftRevealFinished");
+        WatchGift(h,typeof(HutongGames.PlayMaker.Actions.UpdateArtificialEnchantmentBannerAction),"OnEnter","GiftChoiceBanners");
+        WatchGift(h,typeof(Entity),"AddAttachment","GiftAttach");
+        WatchGift(h,typeof(BigCard),"Show","GiftFocus");
+        WatchGift(h,typeof(BigCard),"CanUseBonesForBigCardPlacement","GiftBones");
+        WatchGift(h,typeof(TooltipPanelManager),"SetupKeywordPanelIfNecessary","GiftKeyword");
+        WatchGift(h,typeof(EnchantmentBanner),"UpdateEnchantments","GiftBanner");
+        WatchGift(h,typeof(BigCardEnchantmentPanel),"Show","GiftPanel");
+        WatchGift(h,typeof(BigCardEnchantmentPanel),"OnEnchantmentCardDefLoaded","GiftLoaded");
+        WatchGift(h,typeof(BigCardEnchantmentPanel),"SetEnchantmentAsset","GiftAsset");
+        AppDomain.CurrentDomain.UnhandledException+=Unhandled;
+        AppDomain.CurrentDomain.ProcessExit+=ProcessExit;
+        Application.logMessageReceived+=UnityError;
+    }
+    // Observe the existing UI only. Banner layout, panel activation and a
+    // visible, correctly formatted tooltip are separate pieces of evidence.
+    readonly HashSet<string> giftReads=new HashSet<string>();
+    void WatchGift(Harmony h,Type type,string name,string callback){
+        try{h.Patch(Need(type,name),postfix:new HarmonyMethod(Need(typeof(LocalLobby),callback)));}
+        catch(Exception ex){Warn("Gift probe unavailable "+callback+" "+ex.GetType().Name);}
+    }
+    // Keep only compact diagnostics, never match actions or account information.
+    string giftFile;
+    bool giftFileFailed;
+    void SaveGiftLine(string line){
+        if(giftFileFailed)return;
+        try{
+            if(giftFile==null){
+                string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "SoloStone","GiftReadback");
+                Directory.CreateDirectory(dir);
+                giftFile=Path.Combine(dir,DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff")+"-"+Guid.NewGuid().ToString("N")+".log");
+                Trace("Gift diagnostics "+giftFile);
+            }
+            File.AppendAllText(giftFile,DateTime.UtcNow.ToString("O")+" "+line+Environment.NewLine);
+        }catch(Exception e){
+            giftFileFailed=true;
+            Logger.LogWarning("Gift diagnostics unavailable "+e.GetType().Name);
+        }
+    }
+    void GiftLog(string line){
+        if(giftReads.Count>=96 || !giftReads.Add(line))return;
+        string text="Gift readback rev="+revision+" "+line;
+        Trace(text);SaveGiftLine(text);
+    }
+    // Observe the existing spell. Asking the card for another spell can start a second load.
+    static bool WatchingGift(){
+        return host!=null && host.sessionOpen && host.giftOfferSource!=0 && host.giftReads.Count<96;
+    }
+    static void GiftRevealLookup(ChoiceCardMgr.ChoiceState __0,object __result){
+        if(!WatchingGift() || __0==null || __0.m_sourceEntityId!=host.giftOfferSource)return;
+        try{
+            var e=GameState.Get().GetEntity(__0.m_sourceEntityId);
+            var card=e==null?null:e.GetCard();
+            var def=card==null?null:card.GetCardDefComponent<CardDef>();
+            string path=def==null?"":def.m_CustomChoiceRevealSpellPath;
+            host.GiftLog("choice source="+__0.m_sourceEntityId+"/"+(e==null?"missing":e.GetCardId())+
+                " path="+(String.IsNullOrEmpty(path)?"missing":path.Split(':')[0])+" spell="+(__result!=null));
+        }catch(Exception ex){host.GiftLog("choice lookup unavailable "+ex.GetType().Name);}
+    }
+    static void GiftRevealStarted(ChoiceCardMgr.ChoiceState __1){
+        if(WatchingGift() && __1!=null && __1.m_sourceEntityId==host.giftOfferSource)
+            host.GiftLog("choice reveal started source="+__1.m_sourceEntityId);
+    }
+    static void GiftRevealFinished(object __1){
+        var state=__1 as ChoiceCardMgr.ChoiceState;
+        if(WatchingGift() && state!=null && state.m_sourceEntityId==host.giftOfferSource)
+            host.GiftLog("choice reveal callback source="+state.m_sourceEntityId+" revealed="+state.m_hasBeenRevealed);
+    }
+    static int GiftTextLength(GameObject banner,string child){
+        var node=banner==null?null:banner.transform.Find(child);
+        var label=node==null?null:node.GetComponent<UberText>();
+        return label==null?-1:(label.Text??"").Length;
+    }
+    static void GiftChoiceBanners(HutongGames.PlayMaker.Actions.UpdateArtificialEnchantmentBannerAction __instance){
+        if(!WatchingGift())return;
+        try{
+            var spell=__instance.GetSpell() as CustomChoiceSpell;
+            var state=spell==null?null:spell.GetChoiceState();
+            var slots=__instance.m_EnchantmentBannerGameObjects;
+            if(state==null || state.m_sourceEntityId!=host.giftOfferSource || slots==null || slots.IsNone){
+                host.GiftLog("choice banners missing state or slots source="+host.giftOfferSource);
+                return;
+            }
+            var banners=slots.Values;
+            for(int i=0;i<state.m_cards.Count;i++){
+                var e=state.m_cards[i].GetEntity();
+                var banner=i<banners.Length?banners[i] as GameObject:null;
+                host.GiftLog("choice banner source="+state.m_sourceEntityId+" slot="+i+" host="+e.GetEntityId()+
+                    " bonus="+e.GetTag(GAME_TAG.DARK_GIFT_ENTITY)+" active="+(banner!=null && banner.activeInHierarchy)+
+                    " header="+GiftTextLength(banner,"HeaderName")+" body="+GiftTextLength(banner,"BodyText"));
+            }
+        }catch(Exception ex){host.GiftLog("choice banners unavailable "+ex.GetType().Name);}
+    }
+    static void GiftAttach(Entity __instance,Entity __0){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            if(__0!=null && __0.HasTag(GAME_TAG.IS_NIGHTMARE_BONUS))
+                host.InspectGift(__instance,"attach "+__0.GetEntityId(),true);
+        }catch(Exception ex){host.GiftLog("attach unavailable "+ex.GetType().Name);}
+    }
+    static void GiftKeyword(GAME_TAG __1,bool __result){
+        if(host!=null && host.sessionOpen && __1==GAME_TAG.HAS_DARK_GIFT)
+            host.GiftLog("keyword accepted="+__result);
+    }
+    static void GiftBones(Card ___m_card,bool __result){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            if(___m_card!=null && ___m_card.GetEntity()!=null)
+                host.InspectGift(___m_card.GetEntity(),"bones usable="+__result);
+        }catch(Exception ex){host.GiftLog("bones unavailable "+ex.GetType().Name);}
+    }
+    static void GiftFocus(Card __0){GiftView(__0,null,null);}
+    static void GiftBanner(Card __0,Actor __1,EnchantmentBanner __instance){GiftView(__0,__instance,__1);}
+    static void GiftView(Card card,EnchantmentBanner banner,Actor actor){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            var entity=card==null?null:card.GetEntity();
+            if(entity==null || (!host.attachments.ContainsKey(entity.GetEntityId()) && !entity.HasTag(GAME_TAG.HAS_DARK_GIFT)))return;
+            host.InspectGift(entity,banner==null?"focus":"banner count="+banner.GetEnchantmentCount()+
+                " bone="+(actor!=null && actor.FindBone("EnchantmentTooltip")!=null)+" active="+banner.IsBannerVisible());
+        }catch(Exception ex){host.GiftLog("view unavailable "+ex.GetType().Name);}
+    }
+    static void GiftLoaded(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"definition callback");}
+    static void GiftPanel(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"show");}
+    static void GiftAsset(BigCardEnchantmentPanel __instance,bool __result){
+        GiftPanelState(__instance,"asset="+__result);
+    }
+    static void GiftPanelState(BigCardEnchantmentPanel panel,string stage){
+        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        try{
+            var e=panel.GetEnchantment();
+            if(e!=null && e.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)!=0)
+                host.GiftLog("panel "+stage+" host="+e.GetTag(GAME_TAG.ATTACHED)+" effect="+e.GetEntityId()+"/"+e.GetCardId()+
+                    " active="+panel.gameObject.activeInHierarchy);
+        }catch(Exception ex){host.GiftLog("panel unavailable "+ex.GetType().Name);}
+    }
+    static string GiftSourceState(Entity effect){
+        int id=effect.GetTag(GAME_TAG.CREATOR);
+        var state=GameState.Get();
+        var source=id==0 || state==null?null:state.GetEntity(id);
+        return id+"/"+(source==null?"missing":(TAG_ZONE)source.GetTag(GAME_TAG.ZONE)+"/"+
+            source.GetTag(numberTags[0])+","+source.GetTag(numberTags[1])+","+source.GetTag(numberTags[2]));
+    }
+    void InspectGift(Entity entity,string stage,bool attaching=false){
+        if(giftReads.Count>=96)return;
+        try{
+            int id=entity.GetEntityId(),flag=entity.GetTag(GAME_TAG.HAS_DARK_GIFT);
+            List<EnchantmentLink> links;
+            attachments.TryGetValue(id,out links);
+            if(!attaching && flag==0 && (links==null || !links.Any(x=>x.dark)))return;
+            var shown=entity.GetDisplayedEnchantments(false)??new List<Entity>();
+            var all=entity.GetAttachments()??new List<Entity>();
+            var rows=all.Where(x=>x!=null).Take(12).Select(x=>
+                x.GetEntityId()+"/"+x.GetCardId()+"/"+(x.GetTag(GAME_TAG.ENCHANTMENT_INVISIBLE)!=0?"hidden":
+                    shown.Contains(x)?"listed":"filtered")+"/gift="+x.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)+
+                "/type="+x.GetTag(GAME_TAG.CARDTYPE)+"/zone="+(TAG_ZONE)x.GetTag(GAME_TAG.ZONE)+
+                "/owner="+x.GetTag(GAME_TAG.CONTROLLER)+"/attached="+x.GetTag(GAME_TAG.ATTACHED)+
+                "/creator="+GiftSourceState(x)+"/nums="+x.GetTag(numberTags[0])+","+x.GetTag(numberTags[1]));
+            GiftLog(stage+" host="+id+" zone="+(TAG_ZONE)entity.GetTag(GAME_TAG.ZONE)+" flag="+flag+
+                " expected="+(links==null?"":String.Join(",",links.Where(x=>x.dark).Select(x=>x.id.ToString()).ToArray()))+
+                " displayed="+String.Join(",",shown.Take(12).Select(x=>x.GetEntityId().ToString()).ToArray())+
+                " attachments="+String.Join(" ",rows.ToArray()));
+        }catch(Exception ex){GiftLog(stage+" unavailable "+ex.GetType().Name);}
+    }
+    void ProcessExit(object sender,EventArgs e){
+        if(sessionOpen)TimingMark("processExit",launchStamp);
+    }
+    void Unhandled(object sender,UnhandledExceptionEventArgs e){
+        if(sessionOpen)Trace("Session exception type="+e.ExceptionObject.GetType().Name+" terminating="+e.IsTerminating+
+            " rev="+revision+" task="+currentTask);
+    }
+    void UnityError(string message,string stack,LogType level){
+        if(sessionOpen && level==LogType.Exception)
+            unityErrors.Record(message,stack,revision,currentTask,Trace);
+    }
+    void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
+    void OnDestroy(){
+        StopShopWatch();
+        AppDomain.CurrentDomain.UnhandledException-=Unhandled;
+        AppDomain.CurrentDomain.ProcessExit-=ProcessExit;
+        Application.logMessageReceived-=UnityError;
+    }
     static bool Table {get{return host!=null && host.sessionOpen && Offline();}}
     static bool AllowPickerRoute(){return !Table;}
     static PropertyInfo profile,pendingReward,pendingMatch;
@@ -10,21 +371,55 @@ public sealed partial class LocalLobby {
         var save=profile.GetValue(null,null);
         return save==null || pendingReward.GetValue(save,null)!=null || pendingMatch.GetValue(save,null)!=null;
     }
-    // Only the isolated local table reads a simulated balance. There is no
-    // shop, wallet update or outgoing reroll request for this session.
+    // Only the isolated draft reads a simulated balance. No remote wallet
+    // or reroll requests. The temporary display model is restored on exit.
     static bool DraftBalance(ref long __result){
         if(!Table || !host.drafting || host.book==null)return true;
         __result=host.profileError?0:host.book.list[0].coins;return false;
     }
-    static bool DraftReroll(Entity __0){
+    static bool CurrentOffer(Entity entity){
+        if(!host.drafting || host.pendingHero!=null || host.leaving || host.draftFault || host.replacing ||
+            host.profileError || entity==null || GameState.Get()==null || host.book==null || host.book.list[0].coins<1)return false;
+        int id=entity.GetEntityId(),i=id-HeroFirst;
+        return host.LegalSlot(i) && !host.rolled[i] && ReferenceEquals(GameState.Get().GetEntity(id),entity) &&
+            entity.GetCardId()==host.Appearance(host.Rows("C")[i][2]);
+    }
+    // Keep native deselection and popup cleanup, intercept the outbound call.
+    static bool LocalRerollActor(Entity __0){return !Table || CurrentOffer(__0);}
+    static bool DraftReroll(int __0){
         if(!Table)return true;
-        if(!host.drafting || host.pendingHero!=null || __0==null || host.leaving || host.profileError)return false;
-        try{host.RerollHero(host.draftId,__0.GetEntityId(),host.book,host.BookPath);}
-        catch(Exception e){host.Logger.LogWarning("Local reroll rejected "+e.GetType().Name);}
+        host.InputMark("rerollRequest");
+        if(GameState.Get()==null || !CurrentOffer(GameState.Get().GetEntity(__0)))return false;
+        string previousPhase=host.segment.phase;
+        host.Boundary("reroll");
+        long start=Stamp();
+        Exception failure=null;
+        try{host.RerollHero(host.draftId,__0,host.book,host.BookPath);}
+        catch(Exception e){failure=e;}
+        long elapsed=Micros(Stamp()-start);
+        host.Boundary(previousPhase);
+        if(failure!=null)host.Logger.LogWarning("Local reroll rejected "+failure.GetType().Name);
+        try{host.Trace("Timing reroll callUs="+elapsed);}catch(Exception){}
         return false;
     }
+    // Skip only the introductory bubbles. Normal tooltips and choice flows
+    // keep their own listeners. No option or save-data overrides.
+    static bool AllowIntroduction(){
+        if(!Table || host.leaving || host.meta==null || GameState.Get()==null)return true;
+        var manager=GameMgr.Get();
+        return manager==null || manager.GetGameType()!=PegasusShared.GameType.GT_BATTLEGROUNDS_PLAYER_VS_AI ||
+            manager.IsBattlegroundsTutorial();
+    }
+    static bool AllowDraftIntroduction(){return AllowIntroduction() || !host.drafting;}
     static void InstallTable(Harmony h){
-        Hook(h,typeof(MulliganManager),"RequestHeroReroll","DraftReroll");
+        Hook(h,typeof(MulliganManager),"ShowRerollButtonFTUENotificationIfNeeded","AllowDraftIntroduction");
+        Hook(h,AccessTools.TypeByName("BattlegroundsGuideButton"),"StartGuideTutorial","AllowIntroduction");
+        Hook(h,typeof(BattlegroundsShopChoice),"StartTimewarpedTavernTutorial","AllowIntroduction");
+        Hook(h,typeof(TB_BaconShop),"StartDarkGiftTutorial","AllowIntroduction");
+        BindPracticeBar(h);
+        InstallGallery(h);
+        Hook(h,typeof(MulliganManager),"RequestHeroReroll","LocalRerollActor");
+        Hook(h,typeof(Network),"RequestReplaceBattlegroundsMulliganHero","DraftReroll");
         Hook(h,typeof(NetCache),"GetBattlegroundsTokenBalance","DraftBalance");
         grab=Need(typeof(InputManager),"GrabCard");
         positionHeld=Need(typeof(InputManager),"PositionHeldCard");
@@ -41,44 +436,29 @@ public sealed partial class LocalLobby {
         h.Patch(Need(typeof(EndTurnButton),"UpdateButtonText"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"EndText")));
         Hook(h,typeof(Network),"SendChoices","ReceiveChoice");
         Hook(h,typeof(Network),"Concede","QuitTable");
-        Hook(h,typeof(Network),"DisconnectFromGameServer","QuitTable");
+        Hook(h,typeof(Network),"DisconnectFromGameServer","DisconnectTable");
+        Hook(h,typeof(EndGameScreen),"Show","PrepareTableResult");
+        Hook(h,typeof(EndGameScreen),"ContinueEvents","ContinueTable");
         Hook(h,typeof(Networking.QueueDispatcher),"IsConnectedToGameServer","Link");
         h.Patch(AccessTools.Method(typeof(Networking.QueueDispatcher),"SendGamePacket",
             new Type[]{typeof(int),typeof(IProtoBuf),typeof(System.Action)}),
             prefix:new HarmonyMethod(Need(typeof(LocalLobby),"LocalOnly")){priority=Priority.First});
     }
-    int DropSlot(string id,int fallback){
-        var def=DefLoader.Get().GetEntityDef(id);
-        int slot=def==null?0:def.GetTag(GAME_TAG.MOVE_MINION_HOVER_TARGET_SLOT);
-        Trace("Drop target "+id+" slot="+slot);
-        return slot!=0?slot:fallback;
-    }
-    int BaseNumber(string id,GAME_TAG tag){
+    static int ChoiceDbid(string id){return GameUtils.TranslateCardIdToDbId(id);}
+    static int BaseNumber(string id,GAME_TAG tag){
         var def=DefLoader.Get().GetEntityDef(id);
         return def==null?0:def.GetTag(tag);
     }
-    // The native formatter reads numbered slots. Fixed numbers in a card
-    // description count for the simulation hook, but do not consume a slot.
-    static void ApplyNumbers(Piece piece){
-        var raw=CardTextBuilder.GetRawCardTextInHand(piece.row[2])??"";
-        var tokens=System.Text.RegularExpressions.Regex.Matches(raw,@"\{([0-5])\}|[0-9]+");
-        if(tokens.Count==piece.numbers.Length){
-            for(int i=0;i<tokens.Count;i++){
-                var token=tokens[i].Groups[1];
-                if(token.Success)piece.flags[numberTags[int.Parse(token.Value)]]=piece.numbers[i];
-            }
-        }else if(!piece.Unit){
-            for(int i=0;i<Math.Min(numberTags.Length,piece.numbers.Length);i++)
-                piece.flags[numberTags[i]]=piece.numbers[i];
-        }
-    }
-    static string MagneticEnchantment(string id){
-        string key=id+"e";
-        return DefLoader.Get().GetEntityDef(key)!=null?key:null;
-    }
-    static bool IsBattlecry(string id){
+    static bool HasDefinition(string id){return DefLoader.Get().GetEntityDef(id)!=null;}
+    static bool HasPrintedTag(string id,GAME_TAG tag){
         var def=DefLoader.Get().GetEntityDef(id);
-        return def!=null && def.HasTag(GAME_TAG.BATTLECRY);
+        return def!=null && def.HasTag(tag);
+    }
+    static string NumberTemplate(string id){return CardTextBuilder.GetRawCardTextInHand(id)??"";}
+    static bool SingleSlot(string id){
+        var def=DefLoader.Get().GetEntityDef(id);
+        var builder=def==null?null:def.GetCardTextBuilder();
+        return builder!=null && builder.GetType().Name=="ScriptDataNum1CardTextBuilder";
     }
     static void EndText(EndTurnButton __instance){
         if(!Table || !host.sent || host.meta==null || host.drafting)return;
@@ -105,7 +485,12 @@ public sealed partial class LocalLobby {
         bool busy=wait || combat || Pending || Done || front.IsInTargetMode();
         bool changed=buttonRevision!=revision || busy!=buttonBusy || combat!=fighting || wait!=closing;
         closing=wait;
-        if(combat!=fighting)Trace("Combat visible="+combat);
+        if(combat!=fighting){
+            if(combat)combatStamp=Stamp();
+            else if(combatStamp!=0)TimingMark("combatVisible",combatStamp);
+            Boundary(combat?"combat":"recruit");
+            Trace("Combat visible="+combat);
+        }
         fighting=combat;
         if(changed){
             buttonBusy=busy;
@@ -140,20 +525,74 @@ public sealed partial class LocalLobby {
         host.leaving=true;
         return false;
     }
+    static bool DisconnectTable(){
+        if(!Table)return true;
+        if(!host.Done)host.leaving=true;
+        return false;
+    }
+    // A practice table has no account achievements, rewards or rating update.
+    // Leave Show, the placement animation and its click listener to the client.
+    static void PrepareTableResult(EndGameScreen __instance,ref bool ___m_netCacheReady,
+            ref bool ___m_achievesReady,ref bool ___m_rewardsLoaded){
+        if(!Table || !host.Done || host.leaving || !(__instance is BaconEndGameScreen))return;
+        bool net=___m_netCacheReady,achievements=___m_achievesReady,rewards=___m_rewardsLoaded;
+        ___m_netCacheReady=___m_achievesReady=___m_rewardsLoaded=true;
+        host.resultAt=Time.realtimeSinceStartup;
+        host.placementAt=-1;
+        host.resultCheck=0;
+        var front=GameState.Get();
+        if(front==null || front.GetGameEntity()==null)return;
+        var options=front.GetGameEntity().GetGameOptions();
+        bool rating=options.GetBooleanOption(GameEntityOption.WAIT_FOR_RATING_INFO);
+        if(rating)options.SetBooleanOption(GameEntityOption.WAIT_FOR_RATING_INFO,false);
+        var hero=front.GetEntity(host.ourHero);
+        host.Trace("Result screen turn="+host.M(1)+" net="+net+" achieves="+achievements+" rewards="+rewards+
+            " rating="+rating+" tag="+(hero==null?0:hero.GetTag(GAME_TAG.PLAYER_LEADERBOARD_PLACE))+
+            " rank="+(hero==null?0:hero.GetRealTimePlayerLeaderboardPlace()));
+    }
+    float resultAt=-1,placementAt=-1,resultCheck;
+    void ObservePlacement(float now,bool click=false){
+        if(resultAt<0 || placementAt>=0 || (!click && now<resultCheck))return;
+        resultCheck=now-resultAt>=10?float.PositiveInfinity:now+1;
+        var screen=EndGameScreen.Get();
+        if(screen==null)return;
+        var field=AccessTools.Field(typeof(EndGameScreen),"m_twoScoop");
+        var panel=field==null?null:field.GetValue(screen) as BaconTwoScoop;
+        if(panel==null || panel.m_Root==null || panel.m_First.m_Root==null ||
+            panel.m_Win.m_Root==null || panel.m_Lost.m_Root==null)return;
+        var kind=panel.m_First.m_Root.activeInHierarchy?"first":panel.m_Win.m_Root.activeInHierarchy?"win":
+            panel.m_Lost.m_Root.activeInHierarchy?"lost":"none";
+        if(kind!="none" && panel.m_Root.activeInHierarchy && panel.IsShown())placementAt=now;
+        Trace("Result panel turn="+M(1)+" place="+M(9)+" loaded="+panel.IsLoaded()+" shown="+panel.IsShown()+
+            " root="+panel.m_Root.activeInHierarchy+" kind="+kind+" ms="+Mathf.RoundToInt(1000*(now-resultAt)));
+    }
+    static bool ContinueTable(){
+        if(!Table || !host.Done)return true;
+        // The native click handler is registered before the hero prefab loads.
+        // Ignore a premature click, but never trap a player if the asset fails.
+        float now=Time.realtimeSinceStartup;
+        host.ObservePlacement(now,true);
+        if(host.resultAt>=0 && host.placementAt<0 && now-host.resultAt<2)return false;
+        host.Trace("Result continue turn="+host.M(1)+" visible="+(host.placementAt>=0));
+        host.FinishMatch();
+        host.leaving=true;
+        return false;
+    }
     static bool Initial(){
         if(!Table)return true;
         if(!host.sent && !host.leaving){
             host.sent=true;
-            try{host.opening=true;host.StartTable();}catch(Exception e){host.Fail(e);}
+            try{host.TimingMark("tableRequested",host.launchStamp);host.opening=true;host.StartTable();}catch(Exception e){host.Fail(e);}
         }
         return false;
     }
     static bool ReceiveChoice(int __0,List<int> __1){
         if(!Table)return true;
+        host.InputMark(host.drafting?"heroSubmit":"choiceSubmit");
         try{if(!host.leaving){
             if(host.drafting){
                 host.Logger.LogInfo("Mulligan submit "+__0+" n="+(__1==null?-1:__1.Count));
-                if(host.pendingHero==null && __1!=null){
+                if(host.pendingHero==null && host.ValidDraft(__0,__1)){
                     host.pendingHero=new List<int>(__1);host.pendingOffer=__0;
                     host.commitFrame=Time.frameCount+1;
                 }
@@ -163,9 +602,12 @@ public sealed partial class LocalLobby {
     }
     static bool Receive(int __0,int __1,int __2,int __3,int __4){
         if(!Table)return true;
+        host.InputMark("optionSubmit");
         host.Logger.LogInfo("Option "+__0+" "+__1+" "+__2+" "+__3+" "+__4);
         try{
             if(!host.leaving){
+                if(host.pendingShopDrop!=null)return false;
+                if(host.QueueShopDrop(__0,__1,__2,__3,__4,Time.frameCount))return false;
                 bool purchase=host.observeInput && host.IsPurchase(__0,__1,__2);
                 host.SubmitOption(__0,__1,__2,__3,__4);
                 if(purchase && __0!=host.revision){
@@ -180,31 +622,83 @@ public sealed partial class LocalLobby {
     List<int> pendingHero;
     int pendingOffer,commitFrame;
     CurrencyFrame walletFrame;
+    Hearthstone.DataModels.WalletDataModel draftWallet;
+    Hearthstone.DataModels.PriceDataModel savedTokens,displayTokens;
+    bool tokenFailure;
+    static Hearthstone.DataModels.PriceDataModel DraftTokenPrice(int amount){
+        // The native frame binds DisplayText independently of the numeric amount.
+        return new Hearthstone.DataModels.PriceDataModel{
+            Currency=CurrencyType.BG_TOKEN,Amount=amount,DisplayText=amount.ToString()
+        };
+    }
+    bool DisplayTokens(int amount){
+        if(!Blizzard.T5.Services.ServiceManager.IsAvailable<CurrencyManager>())return false;
+        var manager=Blizzard.T5.Services.ServiceManager.Get<CurrencyManager>();
+        var wallet=AccessTools.Field(typeof(CurrencyManager),"m_walletDataModel").GetValue(manager)
+            as Hearthstone.DataModels.WalletDataModel;
+        if(wallet==null)return false;
+        if(wallet!=draftWallet || wallet.BattlegroundsTokenBalance!=displayTokens){
+            RestoreTokens();
+            draftWallet=wallet;
+            savedTokens=wallet.BattlegroundsTokenBalance;
+        }
+        if(displayTokens==null || displayTokens.Amount!=amount){
+            displayTokens=DraftTokenPrice(amount);
+            wallet.BattlegroundsTokenBalance=displayTokens;
+        }
+        return true;
+    }
+    void RestoreTokens(){
+        if(draftWallet!=null && displayTokens!=null && draftWallet.BattlegroundsTokenBalance==displayTokens)
+            draftWallet.BattlegroundsTokenBalance=savedTokens;
+        draftWallet=null;savedTokens=displayTokens=null;
+    }
     int shownCoins=-1;
     float nextWallet;
     void HideWallet(){
+        RestoreTokens();tokenFailure=false;
         if(walletFrame!=null && walletFrame.CurrentCurrencyType==CurrencyType.BG_TOKEN)walletFrame.Hide(true);
+        var bar=BnetBar.Get();
+        if(bar!=null){bar.ResetVisibleCurrencies();bar.RefreshCurrency();bar.UpdateLayout();}
         walletFrame=null;shownCoins=-1;nextWallet=0;
     }
     void UpdateWallet(float now){
-        if(now<nextWallet || book==null)return;
+        if(now<nextWallet || book==null || tokenFailure)return;
         nextWallet=now+.25f;
+        try{RefreshDraftFrame();}
+        catch(Exception e){tokenFailure=true;Logger.LogWarning("Draft token display unavailable "+e);}
+    }
+    void RefreshDraftFrame(){
         var bar=BnetBar.Get();
         if(bar==null)return;
         int amount=profileError?0:book.list[0].coins;
+        if(!DisplayTokens(amount))return;
+        if(walletFrame==null || walletFrame.CurrentCurrencyType!=CurrencyType.BG_TOKEN){
+            walletFrame=null;
+            bar.SetVisibleCurrencies(new List<CurrencyType>{CurrencyType.BG_TOKEN});
+            bar.RefreshCurrency();
+        }
         if(walletFrame==null && !bar.TryGetRelevantCurrencyFrame(CurrencyType.BG_TOKEN,out walletFrame))return;
         if(walletFrame==null || walletFrame.CurrentCurrencyType!=CurrencyType.BG_TOKEN){walletFrame=null;return;}
-        if(shownCoins!=amount || !walletFrame.IsShown()){
-            walletFrame.Bind(CurrencyType.BG_TOKEN);walletFrame.Show(true);
-            Trace("Token display native="+walletFrame.IsShown()+" balance="+amount);
+        CurrencyFrame gold;
+        if(bar.TryGetRelevantCurrencyFrame(CurrencyType.GOLD,out gold) && gold!=null && gold.IsShown())
+            gold.Hide(true);
+        if(shownCoins!=amount || !walletFrame.IsShown() || !walletFrame.gameObject.activeSelf){
+            walletFrame.Show(true);
+            bar.UpdateLayout();
+            if(shownCoins!=amount)Trace("Token frame shown="+walletFrame.IsShown()+" active="+walletFrame.gameObject.activeInHierarchy+
+                " model="+draftWallet.BattlegroundsTokenBalance.Currency+" balance="+draftWallet.BattlegroundsTokenBalance.Amount+
+                " display="+draftWallet.BattlegroundsTokenBalance.DisplayText);
             shownCoins=amount;
         }
     }
-    bool HasWallet {get{return walletFrame!=null && walletFrame.CurrentCurrencyType==CurrencyType.BG_TOKEN &&
-        walletFrame.gameObject.activeInHierarchy && walletFrame.IsShown();}}
-    bool opening;
-    void Send(int id,IProtoBuf packet){
-        if(id==14 && opening)return;
+    void Deliver(int id,IProtoBuf packet){
+        if(id==(int)PegasusGame.NAckOption.PacketID.ID && shopZone!=null){
+            shopEnded=true;shopEndFrame=Time.frameCount;
+            ReadShopLayout("reject");
+        }
+        if(id==17 && giftOfferSource!=0)
+            GiftLog("choice sent source="+giftOfferSource+"/"+GiftDiscover);
         var dispatcher=(Networking.QueueDispatcher)Network.Get().QueueDispatcher;
         dispatcher.OnGamePacketReceived(new PegasusPacket(id,0,packet),null);
     }
@@ -214,18 +708,31 @@ public sealed partial class LocalLobby {
         var field=AccessTools.Field(typeof(GameMgr),name);
         previous.Add(field,field.GetValue(mgr));field.SetValue(mgr,value);
     }
+    bool consumedSeed;
     void LaunchSession(){
         var scene=SceneMgr.Get();
         if(sessionOpen || !Offline() || !requested || began>=0 || scene==null ||
             scene.GetMode()!=SceneMgr.Mode.BACON || scene.IsTransitionNowOrPending())return;
         if(DialogManager.Get()==null || DialogManager.Get().ShowingDialog())return;
         try{
-            if(wardrobe)return;
+            if(wardrobe || ruleMenu || rulesAfter>=0)return;
+            launchStamp=lastFrame=pickStamp=Stamp();maxGap=combatStamp=taskStamp=0;
+            unityErrors=new UnityDiagnostics();giftReads.Clear();giftFile=null;giftFileFailed=false;
+            SaveGiftLine("session begin");
+            currentTask=callDepth=0;activeTicks=activeStamp=0;
+            firstTask=false;segment.Begin("beforeTask",launchStamp);InputMark("launch");
+            ResetGallery();
+            matchRules=probe?0:chosenRules;
+            Trace("Custom rules="+matchRules);
             drafting=!probe;ourHero=4;
             if(drafting)seed=BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(),0);
-            shownHistory=0;practiceMatch=probe;resultsDone=false;resultKey=Guid.NewGuid().ToString("N");
+            shownHistory=0;checkPlacesAt=layoutAt=0;practiceMatch=probe;resultsDone=false;resultKey=Guid.NewGuid().ToString("N");
+            resultAt=placementAt=-1;
             ulong testSeed;
-            if(probe && ulong.TryParse(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_SEED"),out testSeed))seed=testSeed;
+            bool manualSeed=false;
+            if(!consumedSeed && ulong.TryParse(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_SEED"),out testSeed)){
+                seed=testSeed;consumedSeed=true;manualSeed=!probe;
+            }
             string replay=null;
             if(probe){
                 // One launch may consume one fixture. A return to the lobby always restores ordinary play.
@@ -249,7 +756,8 @@ public sealed partial class LocalLobby {
                 previewCapacity=M(2);
                 foreach(var token in replay.Split(',')){
                     int action;
-                    if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action==-10 || action==-11)) && (action<0 || !actions.ContainsValue(action))))
+                    if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action>=-13 && action<=-10)) &&
+                        !IsShopMove(action) && (action<0 || !actions.ContainsValue(action))))
                         throw new InvalidDataException("Illegal preview move");
                     int previousTurn=M(1);
                     ReadStep(action);
@@ -257,7 +765,9 @@ public sealed partial class LocalLobby {
                 }
                 if(Done || (Pending && !Warp))throw new InvalidDataException("Preview requires a recruit decision");
             }
+            practiceMatch|=manualSeed || matchRules!=0;
             Dress();closing=fighting=false;
+            StopShopWatch();shopSamples=0;
             sessionOpen=true;sent=leaving=false;buttonTurn=0;wasHolding=wasTargeting=false;pressedVersion=queuedVersion=-1;
             stageAt=checkAt=Time.realtimeSinceStartup;
             Expect("m_gameType",PegasusShared.GameType.GT_BATTLEGROUNDS_PLAYER_VS_AI);
@@ -266,10 +776,14 @@ public sealed partial class LocalLobby {
             Expect("m_nextMissionId",3414);
             Send(16,new PegasusGame.GameSetup{Board=71,BoardLayout=0,MaxSecretZoneSizePerPlayer=5,
                 MaxSecretsPerPlayer=5,MaxQuestsPerPlayer=3,MaxFriendlyMinionsPerPlayer=7,DisconnectWhenStuckSeconds=120});
+            TimingMark("staged",launchStamp);
             Logger.LogInfo("Native table staged");
         }catch(Exception e){Fail(e);}
     }
-    void Fail(Exception e){Logger.LogError(e);leaving=true;}
+    void Fail(Exception e){
+        Trace("Session failure type="+e.GetType().Name+" rev="+revision+" task="+currentTask+Context(Stamp()));
+        Logger.LogError(e);leaving=true;
+    }
     bool PauseSession(){
         if(!sessionOpen)return false;
         leaving=true;return true;
@@ -300,20 +814,96 @@ public sealed partial class LocalLobby {
         if(e!=null)PlayErrors.DisplayPlayError(PlayErrors.ErrorType.REQ_ENOUGH_MANA,null,e,null,null);
     }
     int shownHistory;
+    float checkPlacesAt,layoutAt;
+    void CheckPlaces(PlayerLeaderboardManager manager,bool corrected=false){
+        // A container can be aligned while the portrait inside it is not.
+        // Check the rendered portraits after the native transition has settled.
+        checkPlacesAt=0;
+        try{
+            var camera=Camera.main;
+            if(camera==null)return;
+            var y=new SortedDictionary<int,float>();
+            foreach(var row in Rows("R")){
+                int i=int.Parse(row[1]),id=i==0?ourHero:SeatBase+i;
+                var tile=manager.GetTileForPlayerId(Participant(i+1));
+                if(tile==null || tile.Team==null || tile.m_portraitMesh==null || !seats.ContainsKey(id))continue;
+                int place=seats[id][GAME_TAG.PLAYER_LEADERBOARD_PLACE];
+                y[place]=camera.WorldToScreenPoint(tile.m_portraitMesh.bounds.center).y;
+            }
+            var points=y.Values.ToArray();
+            var gaps=points.Zip(points.Skip(1),(a,b)=>a-b).ToArray();
+            bool complete=points.Length==Rows("R").Count && gaps.Length>0;
+            bool aligned=complete && gaps.Min()>0 && gaps.Min()>gaps.Max()*.65f;
+            Trace("Leaderboard layout turn="+shownHistory+" aligned="+aligned+" tiles="+points.Length+" corrected="+corrected+
+                " portraitY="+string.Join(",",points.Select(v=>Mathf.RoundToInt(v).ToString()).ToArray()));
+            if(complete && !aligned && !corrected){
+                manager.UpdateLayout(false);
+                CheckPlaces(manager,true);
+            }
+        }catch(Exception e){Logger.LogWarning("Leaderboard readback unavailable "+e.GetType().Name);}
+    }
     void SyncRecent(GameState front){
-        if(historySent==0 || shownHistory==historySent || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0)return;
+        if(historySent==0 || Done || (shownHistory==historySent && checkPlacesAt==0) ||
+            front.IsResponsePacketBlocked() || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0 ||
+            front.GetGameEntity().GetTag(GAME_TAG.TURN)!=M(1))return;
         var manager=PlayerLeaderboardManager.Get();
         if(manager==null || front.GetEntity(SeatBase+1)==null)return;
+        if(shownHistory==historySent){
+            if(layoutAt>0 && Time.realtimeSinceStartup>=layoutAt){
+                layoutAt=0;
+                manager.UpdateLayout(true);
+                checkPlacesAt=Time.realtimeSinceStartup+1.25f;
+            }
+            if(Time.realtimeSinceStartup>=checkPlacesAt)CheckPlaces(manager);
+            return;
+        }
+        // Wait for every seat, including eliminated players, before asking
+        // the native layout to sort the tiles and resume paused health bars.
+        foreach(var row in Rows("R")){
+            int i=int.Parse(row[1]), id=i==0?ourHero:SeatBase+i;
+            var e=front.GetEntity(id);
+            if(e==null || !seats.ContainsKey(id) ||
+                e.GetTag(GAME_TAG.PLAYER_LEADERBOARD_PLACE)!=seats[id][GAME_TAG.PLAYER_LEADERBOARD_PLACE] ||
+                (i!=0 && e.GetTag(GAME_TAG.HEALTH)-e.GetTag(GAME_TAG.DAMAGE)!=Math.Max(0,int.Parse(row[6]))))return;
+        }
         var recent=manager.GetRecentCombatHistoryForPlayer(1);
         if(recent==null || recent.Count<rounds.Rounds.Count){
             // Preview starts at an arbitrary turn, without a native turn transition.
             manager.UpdateRoundHistory(rounds);
             AccessTools.Method(typeof(PlayerLeaderboardManager),"ApplyIncomingCombatHistory").Invoke(manager,new object[]{false});
         }
+        // Wait for the round-change pop-in to finish before moving its parent.
+        // The same native layout also resumes the health bars.
+        layoutAt=Time.realtimeSinceStartup+1.25f;
+        recent=manager.GetRecentCombatHistoryForPlayer(1);
+        var hero=front.GetEntity(ourHero);
+        Trace("Leaderboard history="+(recent==null?0:recent.Count)+" turn="+historyTurn+
+            " hp="+(hero.GetTag(GAME_TAG.HEALTH)-hero.GetTag(GAME_TAG.DAMAGE))+" expected="+M(4)+
+            " seats="+Rows("R").Count+" alive="+Rows("R").Count(r=>int.Parse(r[6])>0));
         shownHistory=historySent;
+        checkPlacesAt=layoutAt+1.25f;
     }
     int observed;
     float observeAfter;
+    void InspectPreview(Piece piece,Entity entity){
+        if(piece.numbers.Length==0)return;
+        // Read the actual entity after the task queue drains. This can
+        // diagnose a stale formatter even if the sent tags looked correct.
+        try{
+            var slots=NumberSlots(piece.row[2],NumberTemplate(piece.row[2]),piece.numbers.Length,piece.Unit);
+            var text=entity.GetCardTextInHand();
+            if(String.IsNullOrEmpty(text))return;
+            var digits=System.Text.RegularExpressions.Regex.Matches(Plain(text),@"[0-9]+")
+                .Cast<System.Text.RegularExpressions.Match>().Select(m=>m.Value).ToArray();
+            for(int i=0;i<slots.Length;i++){
+                if(slots[i]<0)continue;
+                int actual=entity.GetTag(numberTags[slots[i]]),expected=piece.numbers[i];
+                if(actual!=expected || (expected>0 && digits.Length>0 && !digits.Contains(expected.ToString())))
+                    Trace("Readback preview card="+piece.row[2]+" zone="+piece.zone+" entity="+piece.id+
+                        " slot="+(slots[i]+1)+" expected="+expected+" got="+actual+" digits="+String.Join(",",digits));
+            }
+        }catch(Exception e){Trace("Card preview unavailable "+piece.row[2]+" "+e.GetType().Name);}
+    }
     void InspectTable(float now){
         if(observed==revision || now<observeAfter)return;
         observeAfter=now+1;
@@ -321,8 +911,25 @@ public sealed partial class LocalLobby {
         if(front==null || front.GetGameEntity()==null)return;
         var player=front.GetFriendlySidePlayer();
         var hero=front.GetEntity(ourHero);
+        if(sigilDbid!=0){
+            var sigil=front.GetEntity(SigilId);
+            Trace("Sigil readback rev="+revision+" expected="+sigilDbid+"/"+sigilAttack+"/"+sigilHealth+
+                " global="+front.GetGameEntity().GetTag(GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID)+
+                " req="+front.GetGameEntity().GetTag(GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ)+
+                " player="+(player==null?"missing":player.GetTag(GAME_TAG.BACON_OLD_GOD_ATTACK)+"/"+player.GetTag(GAME_TAG.BACON_OLD_GOD_HEALTH))+
+                " entity="+SigilId+" state="+(sigil==null?"missing":sigil.GetTag(GAME_TAG.BACON_DEITY_SIGIL)+"/"+
+                (TAG_ZONE)sigil.GetTag(GAME_TAG.ZONE)+" sdn="+sigil.GetTag(GAME_TAG.TAG_SCRIPT_DATA_NUM_2)+"/"+
+                sigil.GetTag(GAME_TAG.TAG_SCRIPT_DATA_NUM_3)+" preview="+sigil.GetTag(GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_ATK)+"/"+
+                sigil.GetTag(GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_HEALTH)));
+        }
         int gold=player==null?-1:player.GetTag(GAME_TAG.RESOURCES)-player.GetTag(GAME_TAG.RESOURCES_USED);
         bool identity=hero!=null && hero.GetCardId()==Appearance(Rows("I")[0][2]);
+        if(!front.IsResponsePacketBlocked())foreach(var trinket in trinkets.Values){
+            var e=front.GetEntity(trinket.id);
+            bool ready=e!=null && e.GetCardId()==trinket.row[3] && e.GetTag(GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
+                e.GetTag(GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET;
+            if(!ready)Trace("Trinket missing card="+trinket.row[3]+" entity="+trinket.id);
+        }
         bool board=BaconBoard.Get()!=null;
         int matching=0,visible=0;bool inSync=true;
         foreach(var piece in cards){
@@ -330,6 +937,8 @@ public sealed partial class LocalLobby {
             if(e==null || e.GetCardId()!=piece.row[2] || e.GetTag(GAME_TAG.ZONE)!=piece.Zone ||
                 e.GetTag(GAME_TAG.CONTROLLER)!=piece.Owner || e.GetTag(GAME_TAG.ZONE_POSITION)!=piece.Position)continue;
             matching++;
+            if(attachments.ContainsKey(piece.id))InspectGift(e,front.IsResponsePacketBlocked()?"pending":"state");
+            if(!front.IsResponsePacketBlocked() && piece.zone!="B")InspectPreview(piece,e);
             if(observeInput){
                 var leaked=piece.cleared.Where(k=>e.GetTag(k)!=0).ToArray();
                 bool ready=piece.flags.All(kv=>e.GetTag(kv.Key)==kv.Value) && leaked.Length==0;
@@ -402,6 +1011,17 @@ public sealed partial class LocalLobby {
             inSync && (!observeInput || Done || !front.IsResponsePacketBlocked()))observed=revision;
     }
     void TableFrame(){
+        if(shopZone!=null){
+            if(revision!=shopRevision)StopShopWatch();
+            else if(!shopEnded && shopTask<0 && Time.frameCount>shopEndFrame+30){
+                // Prediction can consume the entire block before a task runs.
+                ReadShopLayout("noTask");StopShopWatch();
+            }
+            else if(shopEnded && Time.frameCount>shopEndFrame+1){
+                if(!shopSampled){shopSampled=true;ReadShopLayout("after");}
+                if(shopLayoutAfter || Time.frameCount>shopEndFrame+30)StopShopWatch();
+            }
+        }
         var scene=SceneMgr.Get();if(scene==null)return;
         var mode=scene.GetMode();
         float now=Time.realtimeSinceStartup;
@@ -425,16 +1045,31 @@ public sealed partial class LocalLobby {
             foreach(var pair in previous)pair.Key.SetValue(GameMgr.Get(),pair.Value);
             if(countdownText!=null)countdownText.SetActive(true);
             countdownText=null;
+            TimingMark("closed",launchStamp);
+            if(unityErrors.Total>0)Trace("Session Unity exceptions total="+unityErrors.Total+" dropped="+unityErrors.Dropped);
+            StopShopWatch();
             previous.Clear();sessionOpen=false;requested=mode==SceneMgr.Mode.BACON;
+            RestoreTokens();tokenFailure=false;shownCoins=-1;nextWallet=0;
             leaving=opening=drafting=sent=false;pendingHero=null;walletFrame=null;
             practiceMatch=false;probe=false;stableAt=-1;
+            matchRules=0;ResetGallery();
             Logger.LogInfo("Table closed destination="+mode);return;
         }
         if(!leaving && mode==SceneMgr.Mode.GAMEPLAY && sent){
             try{
                 var front=GameState.Get();
                 if(front==null || front.GetGameEntity()==null)return;
+                if(pendingShopDrop!=null){
+                    var drop=pendingShopDrop;
+                    if(drop.frame!=Time.frameCount && drop.version==revision){
+                        StartShopWatch("drop",drop.piece.id,revision+1,-1,drop.piece.id,drop.piece.Owner);
+                        FlushShopDrop(Time.frameCount);
+                    }else if(drop.version!=revision)pendingShopDrop=null;
+                    return;
+                }
+                PrepareGallery();GrantFrame();
                 if(drafting){
+                    RetryReplacement();
                     if(pendingHero==null){
                         if(front.GetEntity(HeroFirst)!=null && !front.GetPlayerInfoMap().ContainsKey(front.GetFriendlyPlayerId()))
                             throw new InvalidDataException("Missing friendly player in shared roster");
@@ -442,7 +1077,10 @@ public sealed partial class LocalLobby {
                     }
                     if(Time.frameCount<commitFrame)return;
                     var ids=pendingHero;pendingHero=null;
+                    InputMark("heroCommit");Boundary("afterPick");
+                    pickStamp=Stamp();
                     TakeHero(pendingOffer,ids);
+                    if(drafting)Boundary("draft");
                     if(!drafting){HideWallet();observeAfter=now+.5f;}
                     return;
                 }
@@ -456,11 +1094,15 @@ public sealed partial class LocalLobby {
                         }
                         return;
                     }
+                    TimingMark("openingReady",launchStamp);
+                    if(ourHero>=HeroFirst)TimingMark("afterPick",pickStamp);
+                    Boundary("recruit");
                     opening=false;
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
                 UpdateEndButton();
-                if(!fighting && !closing){SyncRecent(front);InspectTable(now);FinishMatch();InputFrame();}
+                if(Done){FinishMatch();ObservePlacement(now);return;}
+                if(!fighting && !closing){SyncRecent(front);InspectTable(now);if(!galleryOpen)InputFrame();}
             }catch(Exception e){Fail(e);}
         }
         if(leaving && mode==SceneMgr.Mode.GAMEPLAY){
@@ -503,6 +1145,8 @@ public sealed partial class LocalLobby {
     void TableMouse(Event ev){
         if(ev==null)return;
         if(ev.button!=0 || (ev.rawType!=EventType.MouseDown && ev.rawType!=EventType.MouseUp))return;
+        InputMark(ev.rawType==EventType.MouseDown?"down":"up");
+        if(drafting)return;
         if(!sent || opening || leaving || applying || Done || Pending || !Table || Camera.main==null ||
             SceneMgr.Get()==null || SceneMgr.Get().GetMode()!=SceneMgr.Mode.GAMEPLAY || SceneMgr.Get().IsTransitionNowOrPending() ||
             (DialogManager.Get()!=null && DialogManager.Get().ShowingDialog())){pressedVersion=-1;return;}
@@ -587,7 +1231,7 @@ public sealed partial class LocalLobby {
         if(observeInput)ObserveShop();
         if(queuedVersion<0 || Time.frameCount<=queuedFrame)return;
         int version=queuedVersion;queuedVersion=-1;
-        if(version!=revision || !Table || applying || leaving || opening || Pending || Done ||
+        if(version!=revision || pendingShopDrop!=null || !Table || applying || leaving || opening || Pending || Done ||
             (DialogManager.Get()!=null && DialogManager.Get().ShowingDialog()))return;
         try{
             var input=InputManager.Get();
@@ -634,6 +1278,7 @@ public sealed partial class LocalLobby {
         bool holding=input!=null && input.GetHeldCard()!=null;
         bool targeting=front.IsInTargetMode();
         if(holding!=wasHolding || targeting!=wasTargeting){
+            InputMark(targeting?"target":holding?"held":"released");
             Trace("Native gesture held="+holding+" targeting="+targeting);
             wasHolding=holding;wasTargeting=targeting;
         }
