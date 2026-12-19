@@ -1,4 +1,4 @@
-# SoloStone 本地战棋开发版 0.6.23
+# SoloStone 本地战棋开发版 0.6.24
 
 实测范围见 [CHECKPOINT.md](CHECKPOINT.md)。[经典案例](CASES.md) 和 [待核实事项](OPEN_QUESTIONS.md) 记录已复现问题与待验证的原版规则。限定已有 SoloStone 的本地副本，源码包不含客户端依赖和账户信息。
 
@@ -11,6 +11,8 @@
 赠礼在 `bridge.rs` 的 `GIFT_LAYOUTS` 统一登记来源、已核实附魔和四个数字槽，依次为附魔 NUM_1、NUM_2 和来源法术 NUM_2、NUM_3。无动态覆盖的槽沿用本地定义。战斗按帧保留双方的战吼、亡语、酒馆法术和弃牌累计次数。修改表后须重建模拟库和插件。新增映射要有定义类型、脚本含义和对应的消息回归。未映射来源每局首次出现时记录 `Unmapped dark gift`，不推断附魔编号。
 
 在插件日志查 `Gift readback`。本地每场另存到 `%LOCALAPPDATA%\SoloStone\GiftReadback` 下的独立日志，文件名使用 UTC 时间与随机编号，重开保留。只记录诊断摘要与未映射告警，可在退出后手动清理。
+
+三选一先查 `choice sent`，再查 `choice source` 的实际法术、资源路径与揭示对象。原生 `ChoiceCardMgr` 的激活和结束回调分别记为 `choice reveal started`、`choice reveal callback`。横幅动作完成时逐格记录 `choice banner`，包括宿主、赠礼、激活状态、标题和正文长度。槽位从 0 起算，长度 -1 表示未找到文本组件，0 表示内容为空。回调可能交错，按来源编号配对。文字长度不能证明画面可见或语义正确。
 
 按同一宿主和附魔编号核对。attach 是原生挂接时点，动态槽和标记可能尚未落地。pending 仍在处理任务，state 是商店读回，focus 是大卡悬停。hidden 和 filtered 分别标识隐藏和其余未入列项。手牌走 keyword，场上查 bones、banner 的挂点、数量与激活状态，再查 panel 的定义回调、资源设置与激活。每局最多 96 条去重摘要，每次最多列 12 项。手牌提示可独立于场上横幅。检查 `Gift probe unavailable`，无回调记录不能判定某次悬停结果。实机须分别核对发现、手牌、场上、三连和回店。
 
