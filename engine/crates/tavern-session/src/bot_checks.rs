@@ -41,7 +41,9 @@ struct Round {
 
 // Match the driver's first-ready order including free automatic decisions.
 fn run(seed: u32, flags: u8, candidate: bool) -> (Vec<Round>, u8) {
-    let mut g = Position::start(seed.into(), true, flags).unwrap().game;
+    let mut g = Position::<false>::start(seed.into(), true, flags)
+        .unwrap()
+        .game;
     let mut rounds = vec![Round::default()];
     for _ in 0..20000 {
         assert!(
@@ -122,6 +124,91 @@ fn compare_seeds() {
                     "BOT,{seed},{flags},{mode},{t},{},{},{},{},{},{place}",
                     r.rivals, r.tier_one, r.tier_sum, r.stats, r.home_life
                 );
+            }
+        }
+    }
+}
+
+#[test]
+fn insertion_only_moves_an_improvement_and_terminates() {
+    for mut scores in [
+        vec![],
+        vec![2, 2],
+        vec![2, 6, 6, 1, -4, 8, 5],
+        vec![-1, 0, 1, 2, 3, 4, 5],
+    ] {
+        for _ in 1..scores.len() {
+            let Some(Action::Move { from, to }) = next_move(&scores) else {
+                break;
+            };
+            assert!(from > to && scores[from] > scores[to]);
+            let m = scores.remove(from);
+            scores.insert(to, m);
+        }
+        assert!(next_move(&scores).is_none());
+        assert!(scores.windows(2).all(|w| w[0] >= w[1]));
+    }
+}
+
+// All eight seats are automated here, including the usual reference seat.
+// Swap the groups on the second run to balance first-player and offer effects.
+fn mirrored(seed: u32, flags: u8, reverse: bool, curve: bool) -> [u32; 3] {
+    let mut g = Position::<false>::start(seed.into(), true, flags)
+        .unwrap()
+        .game;
+    let ordered = |p: usize| (p % 2 == 0) != reverse;
+    for _ in 0..20000 {
+        assert!(g.stopped_reason.is_none() && !g.turn_limit_end && g.truncated_combats == 0);
+        if g.is_over() {
+            let mut scores = [0; 3];
+            let mut ranks = BTreeSet::new();
+            for (p, pl) in g.players.iter().enumerate() {
+                let rank = u32::from(pl.placement);
+                assert!((1..=8).contains(&rank) && ranks.insert(rank));
+                if ordered(p) {
+                    scores[0] += rank;
+                    scores[1] += u32::from(rank <= 4);
+                    scores[2] += u32::from(rank == 1);
+                }
+            }
+            assert_eq!(ranks.len(), 8);
+            return scores;
+        }
+        let p = (0..8).find(|&i| g.needs_action(i)).expect("ready seat");
+        if g.auto_claim_buddy(p) {
+            continue;
+        }
+        let mut base = legacy(&mut g, p);
+        if curve {
+            base = opening_curve(&g, p, base);
+        }
+        let action = if ordered(p) {
+            formation(&g, p, base)
+        } else {
+            base
+        };
+        assert!(
+            g.legal_mask(p)[action.encode()],
+            "illegal action {action:?}"
+        );
+        g.apply(p, action).unwrap();
+    }
+    panic!("incomplete seed {seed}")
+}
+
+#[test]
+#[ignore = "explicit mixed lobbies with a local seed file"]
+fn compare_formation() {
+    let path = std::env::var_os("TAVERN_BOT_SEEDS").unwrap();
+    let flags = u8::from(std::env::var_os("TAVERN_BOT_SEVEN").is_some());
+    let list = seeds(&std::fs::read_to_string(path).unwrap());
+    assert!(!list.is_empty());
+    println!("BOT,seed,seven,curve,swap,rank_sum,top4,wins");
+    for seed in list {
+        for curve in [false, true] {
+            for swap in [false, true] {
+                let [rank, top, wins] = mirrored(seed, flags, swap, curve);
+                println!("BOT,{seed},{flags},{curve},{swap},{rank},{top},{wins}");
             }
         }
     }

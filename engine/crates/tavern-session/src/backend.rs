@@ -6,7 +6,7 @@ use crate::{
 use tavern_core::{Mode, Rules, Status, Step, lobby, practice};
 use taverngym::{Action, Game};
 
-impl Rules for Position {
+impl<const CLASSIC: bool> Rules for Position<CLASSIC> {
     type View = Game;
     type Action = Action;
     type Capture = Option<bool>;
@@ -40,7 +40,11 @@ impl Rules for Position {
     }
 
     fn choose(&mut self, seat: usize) -> Action {
-        policy::ai(&mut self.game, seat)
+        if CLASSIC {
+            policy::legacy(&mut self.game, seat)
+        } else {
+            policy::ai(&mut self.game, seat)
+        }
     }
 
     fn index(action: Action) -> usize {

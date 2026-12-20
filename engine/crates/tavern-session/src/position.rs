@@ -9,12 +9,12 @@ use taverngym::{
 pub const PRESET: &str = include_str!("../../../../policies/presets/separate.json");
 
 #[derive(Clone)]
-pub(crate) struct Position {
+pub(crate) struct Position<const CLASSIC: bool = false> {
     pub game: Game,
     reserves: Reserves<CardId>,
 }
 
-impl Position {
+impl<const CLASSIC: bool> Position<CLASSIC> {
     pub(crate) fn start(seed: u64, four: bool, flags: u8) -> Option<Self> {
         // Session validates the mode and flag combination before constructing a position.
         let mut reserves = Reserves::empty();
