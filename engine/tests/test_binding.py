@@ -32,7 +32,7 @@ def test_binding(dll):
     binder = (HERE.parent / "native/EngineBinding.cs.in").read_text(encoding="utf-8-sig")
     body = dll.read_bytes()
     with TemporaryDirectory() as tmp:
-        root = Path(tmp) / "Example Root"
+        root = Path(tmp).resolve(strict=True) / "Example Root"
         folder = root / "binding"
         folder.mkdir(parents=True)
         digest = sha256(("test" + str(root).upper()).encode()).hexdigest().upper()
