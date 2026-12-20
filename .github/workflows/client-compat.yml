@@ -1,0 +1,29 @@
+name: Client compatibility
+on:
+  schedule:
+    - cron: '23 3,15 * * *'
+  workflow_dispatch:
+  push:
+    paths: ['compat/**', '.github/workflows/client-compat.yml']
+permissions:
+  contents: read
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s compat
+      - name: Check US and EU builds and SoloStone
+        shell: bash
+        run: |
+          code=0
+          python3 compat/check.py > versions.txt || code=$?
+          cat versions.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$code" = 2 ]; then
+            echo "::warning::Upstream changed. Run the isolated Windows probe before promotion."
+            exit 2
+          fi
+          exit "$code"
