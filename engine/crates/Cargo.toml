@@ -9,7 +9,7 @@ publish = false
 
 # Historical comparison only. Keep this graph out of the standard workspace.
 [workspace.dependencies]
-taverngym = { path = "../../private/tavern/candidate/rules-76f8398381b5/crates/taverngym" }
+taverngym = { path = "../../private/tavern/candidate/rules-90924841c7e9/crates/taverngym" }
 
 [profile.release]
 strip = "symbols"

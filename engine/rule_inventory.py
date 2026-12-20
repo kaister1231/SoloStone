@@ -19,11 +19,14 @@ from legacy import stage
 import rule_import
 
 
-HELPERS = {"sp": "spell", "tsp": "spell", "plain": "spell", "target_spell": "spell",
+HELPERS = {"sp": "spell", "tsp": "spell", "plain": "spell", "target_spell": "spell", "sc_spell": "spell",
            "active": "hero_power", "each_turn": "start_of_turn", "every_turn!": "on_attach"}
+FLOW_DIRECT = re.compile(r"\b__flow_(\d+)\b")
 DIRECT = re.compile(
-    r"\|c, me(?:, \w+)?\| crate::content::compiled::fire\(c, me, [0t], (\d+)\)")
-SHOWN = re.compile(r"\|c, sh\| crate::content::compiled::shown\(c, sh, \d+, (?:false|true)\)")
+    r"(?:\|c, me(?:, \w+)?\| crate::content::compiled::fire\(c, me, [0t], "
+    r"|\|m\| crate::content::compiled::initialize\(m, )(\d+)\)")
+SHOWN = re.compile(r"\|c, sh\| crate::content::compiled::shown\(c, sh, \d+, "
+                   r"crate::content::compiled::Preview::(?:Attack|Health|Both)\)")
 TYPES = {"Fx": 2, "FxT": 3, "FxE": 3, "FxPick": 4, "FxShown": 2}
 
 # Pinned population only. A port may change how a callback is implemented,
@@ -71,15 +74,47 @@ def rust(fields, template):
 # Count only explicit block closures with known destination fields. A block
 # is a syntactic category, not a prediction of migration cost. Helpers and
 # indirect function pointers with no recognized shape stay unclassified.
-TRIVIA = re.compile(r'//[^\n]*|/\*.*?\*/|r(?P<hash>#{0,15})".*?"(?P=hash)|'
-                    r'"(?:[^"\\]|\\.)*"|\x27(?:\\.|[^\\\x27\n])\x27', re.S)
+TRIVIA = rule_import.TRIVIA
+
+
+def materialize_flow_constants(live):
+    """Use temporary probe factories so each pass can evaluate marker calls."""
+    masked = TRIVIA.sub(lambda m: re.sub("[^\n]", " ", m[0]), live)
+    declarations = re.compile(
+        r"^const (?P<name>\w+): Script = (?P<body>Script \{\n.*?^\});",
+        re.M | re.S,
+    )
+    marked = [item for item in declarations.finditer(masked)
+              if FLOW_DIRECT.search(item["body"])]
+    if not marked:
+        return live
+    # Reject aliases, nonliteral registrations and otherwise ambiguous names
+    # before changing any expression in the private probe copy.
+    flow_builder_slots(live)
+    replacements = []
+    for declaration in marked:
+        name = declaration["name"]
+        factory = "__inventory_const_" + name.lower()
+        require(not re.search(rf"\b{factory}\b", masked))
+        body = live[declaration.start("body"):declaration.end("body")]
+        replacements.append((declaration.start(), declaration.end(),
+                             f"fn {factory}() -> Script {{ {body} }}"))
+        for use in re.finditer(rf"\b{name}\b", masked):
+            if use.start() != declaration.start("name"):
+                replacements.append((use.start(), use.end(), factory + "()"))
+    for left, right, text in sorted(replacements, reverse=True):
+        live = live[:left] + text + live[right:]
+    return live
 
 
 def tag_source(text, fields, bindings, found):
     live, sep, probes = text.partition("pub(super) const RULE_ROWS:")
+    if not sep:
+        live, sep, probes = text.partition("pub(super) const FLOW_ROWS:")
+    live = materialize_flow_constants(live)
     masked = TRIVIA.sub(lambda m: re.sub("[^\n]", " ", m[0]), live)
     changes = []
-    for match in DIRECT.finditer(masked):
+    for match in (*DIRECT.finditer(masked), *FLOW_DIRECT.finditer(masked)):
         slot = int(match[1])
         hook = bindings[slot]["hook"]
         field = HELPERS.get(hook, hook)
@@ -109,7 +144,8 @@ def tag_source(text, fields, bindings, found):
     return live + sep + probes
 
 
-def prepare(files, bindings, fields):
+def prepare(files, bindings, fields, *, catalog_slots=None, upgrade_slots=None):
+    from rule_upgrade import catalog_upgrade_checks
     prefix = f"{code_stage.CRATE}/src/"
     scripts = {k[len(prefix):]: v.decode("utf-8") for k, v in files.items()
                if k.startswith(prefix) and k.endswith(".rs")}
@@ -119,6 +155,16 @@ def prepare(files, bindings, fields):
             scripts[name] = tag_source(scripts[name], fields, bindings, found)
     require(sorted(found) == list(range(len(bindings))))
     template = Path(__file__).with_suffix(".rs").read_text(encoding="utf-8")
+    catalog_checks = []
+    for slot, prefix in (catalog_slots or {}).items():
+        require(re.fullmatch(rule_import.LITERAL, prefix))
+        catalog_checks.append(
+            f"assert_eq!(calls.contains(&({list(fields).index('spell')}, {slot + 1})), "
+            f"key.starts_with({prefix}) && crate::cards::db().get(crate::cards::cid(key)).kind "
+            "== crate::cards::CardKind::TavernSpell);"
+        )
+    catalog_checks.extend(catalog_upgrade_checks(upgrade_slots or {}, fields))
+    template = template.replace("/*CATALOG_CHECKS*/", "\n".join(catalog_checks))
     scripts["inventory.rs"] = rust(fields, template)
     scripts["main.rs"] = scripts.pop("lib.rs") + "\nmod inventory;\nfn main() { inventory::run(); }\n"
     return scripts
@@ -229,12 +275,99 @@ def count(fields, rows, tags, recipes, modules):
                 actions=dict(actions))
 
 
-def check_slots(fields, rows, tags):
-    """Every source slot binds once, except the known paired macro fields."""
+def builder_slots(live):
+    """Count the reviewed Script builders independently of the marker pass.
+
+    Only direct fields in a pinned free function can be shared this way.
+    Do not infer expected multiplicity from the registrations under test.
+    """
+    masked = TRIVIA.sub(lambda m: re.sub("[^\n]", " ", m[0]), live)
+    builders = re.compile(r"^fn (\w+)\([^\n]*\) -> Script \{\n    Script \{\n"
+                          r"(.*?)^    \}\n\}", re.M | re.S)
+    members = re.compile(r"^        (spell|on_attach|start_of_turn|on_create): Some\(", re.M)
+    slots = {}
+    for builder in builders.finditer(masked):
+        name, body = builder.groups()
+        # Exclude the definition itself. One call site means an ordinary slot.
+        count = len(re.findall(r"\b" + name + r"\(", masked)) - 1
+        for member in members.finditer(body):
+            direct = DIRECT.match(body, member.end())
+            if count <= 1 or not direct:
+                continue
+            slot = int(direct[1])
+            require(slot not in slots)
+            slots[slot] = (member[1], count)
+    return slots
+
+
+def flow_builder_slots(live):
+    """Derive flow multiplicities from the explicit source registrations."""
+    live = live.replace("\r\n", "\n")
+    masked = TRIVIA.sub(lambda m: re.sub("[^\n]", " ", m[0]), live)
+    builders = re.compile(
+        r"^fn (?P<function>\w+)\(\) -> Script \{\n    Script \{\n(?P<fn_body>.*?)^    \}\n\}"
+        r"|^const (?P<constant>\w+): Script = Script \{\n(?P<const_body>.*?)^\};",
+        re.M | re.S,
+    )
+    members = re.compile(
+        r"^ +(?P<field>\w+): Some\((?P<tuple>\([^,\n]+, [^,\n]+, )?"
+        r"__flow_(?P<slot>\d+)(?(tuple)\))\),$",
+        re.M,
+    )
+    registry = re.compile(r"^(?:pub )?fn scripts\(\) -> Vec<\(&'static str, Script\)> \{", re.M)
+    ranges = [(m.end(), rule_import.close_at(masked, m.end() - 1)) for m in registry.finditer(masked)]
+    literal = rule_import.LITERAL
+    slots = {}
+    for builder in builders.finditer(masked):
+        name_group = "function" if builder["function"] else "constant"
+        body = builder["fn_body"] if builder["function"] else builder["const_body"]
+        found = list(members.finditer(body))
+        require(len(found) == len(FLOW_DIRECT.findall(body)))
+        if not found:
+            continue
+
+        name = builder[name_group]
+        call = rf"\b{re.escape(name)}\b"
+        uses = {m.start() for m in re.finditer(call, masked)} - {builder.start(name_group)}
+        if name_group == "function":
+            call += r"\(\)"
+        keys = []
+        tuples = re.compile(rf"^        \((?P<key>[^,\n]+), (?P<call>{call})\),[ \t]*$", re.M)
+        for match in tuples.finditer(masked):
+            require(any(start <= match.start() < end for start, end in ranges))
+            key = live[match.start("key"):match.end("key")]
+            require(re.fullmatch(literal, key))
+            keys.append(key)
+            uses.remove(match.start("call"))
+        loops = re.compile(rf"^    for (?P<id>\w+) in \[(?P<keys>[^\]]+)\] \{{\n"
+                           rf"        v\.push\(\((?P=id), (?P<call>{call})\)\);\n    \}}$",
+                           re.M)
+        for match in loops.finditer(masked):
+            require(any(start <= match.start() < end for start, end in ranges))
+            source_keys = live[match.start("keys"):match.end("keys")]
+            require(re.fullmatch(rf"(?:\s*{literal}\s*,)+\s*", source_keys))
+            keys.extend(re.findall(literal, source_keys))
+            uses.remove(match.start("call"))
+        require(not uses and len(keys) == len(set(keys)) > 1)
+        for member in found:
+            field = member["field"]
+            slot = int(member["slot"])
+            require(field in POPULATION and slot not in slots)
+            slots[slot] = (field, len(keys))
+    return slots
+
+
+def check_slots(fields, rows, tags, shared=None):
+    """Every slot must match its own source binding, even for shared helpers."""
     actual = Counter((tag - 1, fields[index]) for row in rows for index, tag in row if tag > 0)
     expected = Counter((slot, HELPERS.get(hook, hook)) for slot, hook in enumerate(tags))
     expected.update((slot, "start_of_turn") for slot, hook in enumerate(tags) if hook == "every_turn!")
+    for slot, (field, uses) in (shared or {}).items():
+        require(0 <= slot < len(tags) and tags[slot] == field and uses > 1)
+        expected[slot, field] += uses - 1
     require(actual == expected)
+    multiplicity = Counter(slot for slot, _ in actual.elements())
+    return {str(k): v for k, v in Counter(multiplicity.values()).items()}
 
 
 def check_population(report):
@@ -244,6 +377,9 @@ def check_population(report):
 
 
 def inventory(root):
+    from rule_shared import catalog_spell_factory
+    from rule_upgrade import catalog_upgrade_expectations, catalog_upgrade_slots
+
     old = code_stage.code_inputs(root / "observed")
     coverage = {}
     compiled = code_stage.adapt(old, audit=coverage)
@@ -253,27 +389,79 @@ def inventory(root):
     require([entry["slot"] for entry in tags] == list(range(info["total"])))
     prefix = code_stage.CRATE + "/src/"
     fields = schema(compiled[prefix + "script.rs"].decode())
-    source = prepare(compiled, tags, fields)
-    with TemporaryDirectory(prefix="rules-census-") as temp:
-        rows = probe(source, Path(temp), root / "observed" / code_stage.CRATE / "data/cards.json")
     recipes = []
+    programs = []
+    shared = {}
+    shared_flows = {}
+    catalog_slots = {}
+    upgrade_slots = {}
     modules = 0
     for name in sorted(compiled):
         if name.startswith(prefix + "content/") and name.endswith(".rs") and not name.endswith("/mod.rs"):
             modules += 1
+            for marker in ("FLOW_ROWS", "LATE_FLOW_ROWS", "ACCOUNTING_FLOW_ROWS"):
+                flow = compiled[name].decode().split(f"pub(super) const {marker}:", 1)
+                if len(flow) == 2:
+                    programs.extend(re.findall(r'^    \("(flow [a-z0-9_/ ]+)",', flow[1].split("\n];", 1)[0], re.M))
             live = compiled[name].decode().split("pub(super) const RULE_ROWS:", 1)
+            code = live[0].split("pub(super) const FLOW_ROWS:", 1)[0].split("pub(super) const LATE_FLOW_ROWS:", 1)[0]
+            local_flows = flow_builder_slots(code)
+            masked = TRIVIA.sub(lambda m: re.sub("[^\n]", " ", m[0]), code)
+            catalog_shared = catalog_spell_factory(masked, code)
+            require(not catalog_slots.keys() & catalog_shared.keys())
+            catalog_slots.update(catalog_shared)
+            upgrade_shared = catalog_upgrade_slots(masked, code)
+            require(not upgrade_slots.keys() & upgrade_shared.keys())
+            upgrade_slots.update(upgrade_shared)
+            require(not shared_flows.keys() & local_flows.keys())
+            shared_flows.update(local_flows)
             if len(live) == 2:
+                local = builder_slots(live[0])
+                require(not shared.keys() & local.keys())
+                shared.update(local)
                 table = live[1].split("\n];", 1)[0]
                 recipes.extend(re.findall(r'^    \("([a-z0-9_/ ]+)",', table, re.M))
+    require(len(programs) == rule_import.FLOW_COUNT)
+    recipes.extend(programs)
+    from rule_resolution import CASES
+    typed = [tag for tag in tags if tag["action"] == "resolution"]
+    require(len(typed)==len(CASES) and typed==tags[-len(typed):])
+    require(Counter(row["hook"] for row in typed)=={"on_merge":3,"discover_pick":4})
+    recipes.extend("resolution " + name for name in CASES.values())
     require(len(fields) == 25)
     names = [m["hook"] for m in tags]
+    require(Counter(shared.values()) == Counter({("spell", 2): 1, ("spell", 3): 1,
+                                                 ("on_attach", 2): 1, ("start_of_turn", 2): 2,
+                                                 ("on_create", 2): 2, ("on_attach", 5): 1,
+                                                 ("on_attach", 3): 1, ("start_of_turn", 3): 1}))
+    catalog_path = root / "observed" / code_stage.CRATE / "data/cards.json"
+    catalog = json.loads(catalog_path.read_bytes())["cards"]
+    for slot, literal in catalog_slots.items():
+        prefix = json.loads(literal)
+        keys = [card["id"] for card in catalog
+                if card["id"].startswith(prefix) and card["kind"] == "tavern_spell"]
+        require(len(keys) == len(set(keys)) > 1 and slot not in shared_flows)
+        shared_flows[slot] = ("spell", len(keys))
+    upgrade_expected = catalog_upgrade_expectations(upgrade_slots, catalog)
+    require(not shared_flows.keys() & upgrade_expected.keys())
+    shared_flows.update(upgrade_expected)
+    require(Counter(shared_flows.values()) == Counter({
+        ("on_attach", 2): 3, ("on_attach", 3): 1, ("on_attach", 5): 1, ("on_event", 3): 1, ("on_event", 4): 1, ("on_event", 5): 1, ("on_event", 8): 1, ("activate", 5): 1,
+        ("start_of_turn", 2): 2, ("hero_power", 2): 1,
+        ("start_of_combat", 7): 1, ("rally", 7): 1, ("deathrattle", 7): 1, ("end_of_turn", 3): 1,
+        ("spell", 2): 1, ("spell", 3): 1, ("spell", 4): 1, ("spell", 12): 1, ("spell", 46): 1,
+    }))
+    require(not shared.keys() & shared_flows.keys())
+    source = prepare(compiled, tags, fields, catalog_slots=catalog_slots, upgrade_slots=upgrade_slots)
+    with TemporaryDirectory(prefix="rules-census-") as temp:
+        rows = probe(source, Path(temp), root / "observed" / code_stage.CRATE / "data/cards.json")
     result = count(list(fields), rows, names, recipes, modules)
     check_population(result)
-    check_slots(list(fields), rows, names)
+    result["source"]["binding_histogram"] = check_slots(list(fields), rows, names, shared | shared_flows)
     result["source"]["v1_modules"] = info["modules"]
     require(result["actions"] == rule_import.EXPECTED == info["actions"])
     require(result["callbacks"]["previews"] == info["previews"])
-    require(result["source"]["v1_slots"] == 126)
+    require(result["source"]["v1_slots"] == 437 + rule_import.FLOW_COUNT + rule_import.EXPECTED["resolution"])
     return result
 
 

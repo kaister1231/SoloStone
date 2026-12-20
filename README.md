@@ -4,6 +4,20 @@ This is a local engineering workspace for the Battlegrounds practice engine. It 
 
 This repository contains no ladder implementation, game client, card catalog, client extraction utility, installer or public game package. The optional M7 session temporarily swaps one plugin in an existing offline installation.
 
+## Data and code provenance
+
+The M26 local launcher accepts the pre-generated `crates/taverngym/data/cards.json` from
+`MCG-NJU/AutoTavern` at revision `1c2086a997afde46d68c6c5992cab194ddcfce88`.
+Use a local copy you have permission to use. Select the AutoTavern root containing `crates`
+or select the unmodified file. The launcher checks its SHA-256 locally and applies the two
+display corrections in memory. It does not bundle, download or generate the catalog.
+
+See [section 9 of the project notice](NOTICE#L211) for the file fingerprint and the separate
+historical regression fixture. The [upstream notice](https://github.com/MCG-NJU/AutoTavern/blob/1c2086a997afde46d68c6c5992cab194ddcfce88/NOTICE)
+describes the scope of the upstream license. Third-party game content is
+outside the software licenses. The [core](engine/core/Cargo.toml) declares AGPL-3.0-or-later.
+The compatibility build uses [third-party simulator code](engine/THIRD_PARTY_NOTICES.txt).
+
 ## Project layout
 
 | Area | Responsibility |
@@ -27,7 +41,7 @@ python -B -X utf8 engine/candidate.py --regression
 
 | Entry point | Coverage | Additional inputs |
 | --- | --- | --- |
-| `--regression` | Clean builds, core, 252 frozen action checks, synthetic scenarios, negative controls, event and log checks, switch faults, Windows binding and two-session channel check | Windows C# compiler for the managed checks |
+| `--regression` | Clean builds, core, frozen action checks for both grades, synthetic scenarios, negative controls, event and log checks, switch faults, Windows binding and two-session channel check | Windows C# compiler for the managed checks |
 | `--replay <catalog>` | Rebuild the candidate separately and compare 36 policy games to saved responses | Windows, prepared rules, local QA catalog, offline dependencies and the saved private oracle |
 | `--from-stage <root> --verify` | All the checks above plus the pinned catalog, migrated callbacks, policy games, real ABI comparisons and recovery | Trusted local Windows workspace, frozen provider, original DLL and offline dependencies |
 | [Native checks](native/README.md) | Client task logs and direct visual observation | A local test session |
@@ -151,17 +165,53 @@ The [v1 parser](engine/core/src/rule.rs) compiles a row into two typed actions, 
 | `next_gold 2` | Gain two next turn |
 | `max_gold 1` | Raise capacity by one |
 | `give 1/2` | Give copies of the bound item |
+| `random 1/2` | Draw from a bound pool in provider RNG order |
+| `bundle 2` | Grant both entries of a bound list in order, preserving duplicates |
+| `temporary 1` | Grant one temporary spell through the provider |
+| `effect 1/2` | Add stacks of the source card's player effect |
+| `data 0` | Reset the source card's counter |
+| `counter 0` | Reset the source unit's counter on the board |
+| `create source_id` | Copy the new unit's own entity ID into its counter before zone insertion |
+| `create all_tribes` | Assign the full tribe set at creation |
+| `discount 3` | Reduce the owner's upgrade cost by three, stopping at zero |
+| `tavern_bonus 12/24 12/24` | Accumulate the shop bonus and buff the minions already offered |
+| `craft_race 2/4 2/4 naga reborn` | Scale the buff with the spell card, then grant the keyword if the target matches |
+| `any_counter_add 1/2` | Increment the source counter wherever the provider can find the unit |
+| `tick_give 2 1` | Advance the player's source counter and grant one item every second call |
+| `refresh 2/4` | Add free refreshes |
+| `spell_bonus 1/2 0` | Raise the player's spell attack bonus |
+| `spellcraft 2/4 6/12 taunt` | Use the cast card's form to scale the buff, then apply the keyword |
+| `discover_minion 3 4 tribal` | Offer three tier-four candidates with a tribe |
+| `discover_spells 2` | Offer spells twice with the player's tier as the ceiling |
 | `summon 2/4 normal` | Change the count and keep the summoned units normal |
 | `summon 2 match` | Keep the count and match the source grade |
 | `self 0 1/2` | Increase the source's health |
 | `target 4 0` | Apply a targeted spell buff through the provider |
 | `gem 1 2/4` | Increase the player's gem bonus |
+| `draw_minion 1/2 up_to_own beast` | Draw one or two matching units up to the player's tier |
+| `draw_choose_one 2` | Use the provider's weighted choice pool twice, with its fallback for zero weights |
+| `linked reward` | Give the reward linked to the source card if present |
+| `linked recruit` | Grant the linked temporary spell only outside combat |
+| `linked temporary` | Grant the linked temporary spell when this callback runs |
+| `power_counter_add 1` | Increment the matching power's counter |
+| `power_counter_target target` | Store the selected entity ID in the counter |
+| `next_power source_slot` | Replace the matching power, falling back to slot zero when absent |
+| `shop_minion 1/2 elemental frozen` | Add one or two frozen offers through the provider |
+| `golden_played 1 1` | Scale a board buff by one plus the number of golden plays |
+| `other_tribe 1/2 3/6 dragon` | Buff matching allies other than the source |
+| `target_taunt 0 3` | Apply the spell buff before granting taunt |
+| `summon_taunt 2` | Give each new unit taunt before appending it to the board |
+| `draw_spell 1/2 exact_1` | Request one or two one-cost spells up to the player's tier |
+| `shop_stats 1 2 spell_current` | Apply spell bonuses to the current shop without changing future rolls |
+| `consume 1 1/2 chosen_if_set` | Skip an absent target, otherwise consume once using the normal or golden multiplier |
+| `discover_own_spell 1 3 exact` | Offer three spells at the current tier |
+| `create attack_shield 6 1` | Set the counter to one and grant a shield at six or more attack |
 
-Only `give` and `summon` require an item key. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) tests a single row change against the same opponent and checks rejection of malformed tables. The integration test, command line example and opt-in session probe share the [synthetic offers](engine/core/tests/offers.rules).
+The provider binds one item for `give`, `summon`, `summon_taunt`, `next_power`, `temporary`, `start`, `recurring` and `tick_give`, a nonempty pool for `random` or an ordered list of the declared length for `bundle`. The summon form of `beetle_bonus` also requires one item. Other operations reject keys. Each number is an unsigned byte. Counts and gold amounts must be positive. Missing keys, unexpected keys, invalid quantities and unsupported operations are errors. The [two-seat test](engine/core/tests/numeric_session.rs) tests a single row change against the same opponent and checks rejection of malformed tables. The integration test, command line example and opt-in session probe share the [synthetic offers](engine/core/tests/offers.rules).
 
-For the compatibility build, the [importer](engine/rule_import.py) derives the rows from the frozen sources when preparing the private copy. It recognizes 126 single-expression callbacks in 34 modules. The historical table stays pinned. Changes to its recipe set require a new reviewed provider digest. Dynamic formulas, multi-step logic and macro parameters stay with their scripts. Three spell previews read the same base values as the corresponding effects.
+For the compatibility build, the [importer](engine/rule_import.py) derives the rows from the frozen sources when preparing the private copy. It recognizes 1,174 sites across 55 modules. The 437 primitive rows include single-call blocks and three reviewed literal macro templates. A second pass compiles 737 structured callbacks into 590 distinct flow recipes. The historical table stays pinned. Changes to its recipe set require a new reviewed provider digest. Unrecognized formulas, blocks and macros stay with their scripts. Five spell previews read the same base values as the corresponding effects. The importer preserves whether each preview shows attack, health or both.
 
-The [callback checks](engine/crates/practice_board/src/rule_checks.rs) compare the previous expression with the replacement in a controlled context for both grades with available space and with a full board and hand. They compare serialized state and the ordered observed writes. The original expressions used by the probes are enabled only in the test build. These probes do not exercise every trigger condition in a game. The full ABI matrix remains a separate check.
+The [callback checks](engine/crates/practice_board/src/rule_checks.rs) compare the previous expression with the replacement in a controlled context for both grades with available space and with a full board and hand. They compare serialized state and the ordered observed writes. A second pass exercises repeated calls with existing stacks, a nonzero counter and a single free hand slot. Focused tests vary the cast card independently of the owner’s grade. They also exercise saturation, board and hand lookups, missing sources and consecutive counter cycles. The original expressions used by the probes are enabled only in the test build. These probes do not exercise every trigger condition in a game. The full ABI matrix remains a separate check.
 
 Use the private inventory to map a failed slot to its module, hook and action. Slot numbers are local to one provider digest. The report omits item keys, descriptions and source snippets.
 
@@ -171,13 +221,23 @@ python -B -X utf8 engine/rules_audit.py --from-stage "$env:TAVERN_REFERENCE_ROOT
 
 ## M11 frozen regression cases
 
+### Structured callbacks
+
+A flow row stores the event selector, an ordered tree of operations and optional amounts. For example, `flow 0 grade2_give_buff 2_1_2` runs a grant and a buff once in normal form and twice in golden form. The number after a scope opener counts its child instructions, including nested instructions. Parsing rejects an instruction that extends beyond its parent. Event key zero accepts any event.
+
+A two-way choice evaluates its condition once. Its body must contain exactly two immediate children, an if arm followed by an unless arm. Only the selected arm may visit ports. The next sibling follows both arms. The importer keeps local function calls on their original path if it cannot resolve a unique definition and a supported signature. Provider keys stay in the private Rust ports.
+
+The core controls branch order, short-circuiting, repetition and whether to visit one or all candidates. Generated Rust ports destructure provider-specific values, evaluate queries and apply effects to the game. Two sites with the same control tree can have different ports. Coverage counts registered behavior fields that invoke a core action. The ports and catalog still depend on the private provider. This percentage does not measure standalone playability.
+
+[Program tests](engine/core/tests/rules.rs) run without a catalog. [Private comparisons](engine/crates/practice_board/src/rule_checks.rs) find each distinct registered source in the live registry, invoke the original and compiled callbacks on cloned positions, and compare serialized state, both warbands, combat counters and ordered effects. For each registered source, the original must produce a visible change on at least one input. The checks compare against a no-op control for state changes and inspect the effect journal after setup. The inventory independently counts registrations at the call sites of shared builders. The compiled source digest pins the generated ports. The input manifest also rejects changes that shift a deferred site onto a new callback.
+
 ### Independent actions
 
-The [action fixture](engine/core/tests/reference.rules) covers 126 slots from 0.6.26, with 40 distinct recipes. Each row contains an anonymous item number (zero means no item), a v1 input, the normal result and the golden result. Repeated keys share an alias. Slot numbers are zero-based.
+The [action fixture](engine/core/tests/reference.rules) covers 437 slots from 0.6.26, with 214 distinct recipes. Each row contains an anonymous item or list number (zero means no binding), a v1 input, the normal result and the golden result. Repeated keys share an alias. Slot numbers are zero-based.
 
 The [private recorder](engine/rule_record.rs) evaluates each original expression with the original grade calculation. It records the requested operation before limits, bonuses or follow-up triggers. It checks the actual item binding before anonymizing it. Private tests recheck both sides against the saved rows and separately compare full state and ordered events for open and full positions.
 
-The [core test](engine/core/src/rule_tests.rs) reads the saved rows without the private provider. It checks the production parser and resolver. Negative controls in disposable copies change count, destination, payment timing and summon grade. The import test pins the file digest so dropping or reordering distinct rows requires review. These checks cover action selection. They cannot prove that a hook fired in play or that an animation was visible.
+The [core test](engine/core/src/rule_tests.rs) reads the saved rows without the private provider. It checks the production parser and resolver. Negative controls in disposable copies change counts, destinations, payment timing, summon grade, player effects, random draws, combat guards and keyword grants. The import test pins the file digest so dropping or reordering distinct rows requires review. These checks cover action selection. They cannot prove that a hook fired in play or that an animation was visible.
 
 ### Private game replay
 
@@ -235,12 +295,26 @@ python -B -X utf8 engine/migration_report.py --from-stage "$env:TAVERN_REFERENCE
 
 The [counter](engine/rule_inventory.py) builds a temporary offline executable from the verified QA code and a subset of its locked dependencies. It reads the fixed local QA catalog for dynamic registrations. It registers twice, first normally and then with typed markers on recognized callbacks. Both passes must agree on the keys and populated fields. No callbacks are played. The output omits item identifiers, source code and local paths.
 
-| 0.6.26 population | M14 observation |
+| 0.6.26 population | M25 observation |
 |---|---|
 | Registered scripts | 1,353 unique, including 98 without callback fields |
-| Behavior fields | 128 of 1,511 bound to v1 actions, 1,383 remaining |
-| Separate fields | 197 display and 4 filter bindings, including 3 linked display previews |
-| Source slots | 126 bound, two of them bound to two fields each |
+| Behavior fields | 1,298 of 1,511 bound to v1 actions (85.90%), 213 remaining |
+| Separate fields | 197 display and 4 filter bindings, including 5 linked display previews |
+| Source slots | 1,174 bound, including 1,132 single and 42 shared sites, with up to 46 registrations per site |
+
+M25 added 150 behavior fields from 66 sources across 10 hooks. The comparison covered 838 registrations from 737 structured callbacks. Additional controls rejected 18 swapped registrations and two deliberate changes to event handling and branching. The 197 display fields and four offer filters are counted separately.
+
+M24 added 86 behavior fields from 82 sources across 12 hooks. The 14 cases deferred in M23 now produce a visible change with the original callback. New cases cover quest progress, thresholds for gold spent, purchased spells, stored combat copies and granted deathrattles. All 688 bindings of the 671 structured callbacks are compared with their original implementations. The core handles conditional inputs, typed sequences of effects and threshold counters. The provider still supplies data and executes individual effects. These counts measure migrated fields, not standalone playability or client animation coverage.
+
+M23 added 199 behavior fields across 17 hooks. The 186 newly accepted source sites include three shared callbacks with two, two and twelve registrations. The additions include 63 event handlers, 26 spells, 19 combat-start effects and 16 deathrattles. New test positions cover frozen shops, eligible golden upgrades, sources held in hand, and events with a death record. Of 603 recognized structured callbacks, 14 were deferred for additional test inputs.
+
+M22 added 403 single registrations across 16 hooks. The core handles event routing, conditions, required bindings or fixed repetition in 299 of them. The other 104 use candidate selection, with 61 optional picks, 42 list traversals and one pair. They include 172 event handlers, 41 spell effects and 31 combat-start effects. Of the 68 sites deferred in M22, M23 covered 62 with additional test positions and two by checking all registrations of the shared helpers. Four remain deferred. The original 437 primitive fixtures remain frozen.
+
+M21 added 72 behavior fields. The first 25 cover combat-start buffs, Tavern spell draws and shop or tribe bonuses. The next 30 cover consumption, Discover and power offers, and player stats. The final 17 cover hand operations, targeted edits and minion initialization. Comparisons check both state and ordered effects. The test positions cover missed draws, depleted shops, mixed tribes, damage before a health-dependent effect, and normal and golden forms.
+
+The core drives ordered delivery through the `Hand` interface for 165 source slots. The historical adapter still supplies candidate pools, randomness, card identity and game state. It also handles specialized choices, including trinket eligibility. A numeric backend compares the delivery order against the recorded results without the adapter.
+
+Four random Spellcraft grants remain on the historical path. The pinned default lobby excludes Naga. Historical links remain in the catalog, but none of the minion or tier-seven candidates supply a spell for these callbacks. Require a nonempty comparison before migrating them. Fixed temporary grants and draws from explicit pools have separate tests.
 
 Counts measure binding coverage. In particular, a script with all its callbacks mapped to v1 can still need the historical provider to dispatch events, resolve targets or apply changes. Explicit block bodies are a syntactic category. The remaining unclassified callbacks include helpers and indirect registrations. The [synthetic controls](engine/tests/test_rule_inventory.py) run in CI without the stage, private catalog or compiler probe.
 

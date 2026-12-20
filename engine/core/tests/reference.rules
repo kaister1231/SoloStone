@@ -1,126 +1,437 @@
+0|draw_spell 1/2 exact_1|spell_0_0_31_0_0_0_0_0_0_0_0_0 give|spell_0_0_31_0_0_0_0_0_0_0_0_0 give spell_0_0_31_0_0_0_0_0_0_0_0_0 give
 1|give 1/2|hand 1|hand 2
 1|give 1/2|hand 1|hand 2
 2|give 1/2|hand 1|hand 2
 2|give 1/2|hand 1|hand 2
+0|spell_bonus 0 4/8|boost 0 4|boost 0 8
 3|give 1/2|hand 1|hand 2
 3|give 1/2|hand 1|hand 2
+0|draw_minion 1/2 up_to_own beast|draw_0_31_0_0_31 give|draw_0_31_0_0_31 give draw_0_31_0_0_31 give
 4|summon 1 match|board 1 0|board 1 1
 5|summon 2 match|board 2 0|board 2 1
 6|summon 1 match|board 1 0|board 1 1
 7|summon 1/2 normal|board 1 0|board 2 0
+0|any_counter_add 1|increment any 1|increment any 1
+0|left 10/20 0|first 10 0|first 20 0
+0|right 0 10/20|last 0 10|last 0 20
+0|shop_minion 1/2 pirate tier|shop_minion 1 3 pirate 0 0 0|shop_minion 1 3 pirate 0 0 0 1 3 pirate 0 0 0
+0|copy_left_hand 2/1|copy left 2|copy left 1
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
 0|gold 3|now 3|now 3
 0|max_gold 1/2|capacity 1|capacity 2
+8|random 1/2|random 1|random 2
+8|random 1/2|random 1|random 2
+8|random 1/2|random 1|random 2
+0|draw_minion 1/2 up_to_own demon|draw_0_0_31_0_31 give|draw_0_0_31_0_31 give draw_0_0_31_0_31 give
+0|direct 1 1|raw 1 1|raw 1 1
+0|counter 2/4|sourcecounter 2|sourcecounter 4
+0|counter 2/4|sourcecounter 2|sourcecounter 4
+0|create source_id|sourcecounter id|sourcecounter id
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|shop_minion 1/2 any next|shop_minion 4 4 any 0 0 0|shop_minion 4 4 any 0 0 0 4 4 any 0 0 0
+0|shop_minion 1/2 elemental frozen|shop_minion 1 3 elemental 1 0 0|shop_minion 1 3 elemental 1 0 0 1 3 elemental 1 0 0
+0|effect 1|stacks 1|stacks 1
+0|combat_edges 1/2|combat source 2 17|combat source 2 17 source 2 17
+0|discover_minion 3 1 any|minions 3 2 2|minions 3 2 2
 0|self 4 4|source 4 4|source 4 4
+0|discover_own_minion 3|minions 3 32 32|minions 3 32 32
+0|shop_stats 1 1 game|shop_stats 1 1 0 0 any 1 1|shop_stats 1 1 0 0 any 1 1
+0|target_sequence buff_10_0 divine_shield|target stages buff_10_0 divine_shield|target stages buff_10_0 divine_shield
+0|refresh 5|free 5|free 5
 0|gold 12|now 12|now 12
-8|give 2|hand 2|hand 2
+0|target_sequence divine_shield windfury buff_15_15|target stages divine_shield windfury buff_15_15|target stages divine_shield windfury buff_15_15
+0|refresh 1|free 1|free 1
+0|turn 1|turnadd 1|turnadd 1
 9|give 2|hand 2|hand 2
-10|give 1|hand 1|hand 1
-10|give 1|hand 1|hand 1
-11|give 1/2|hand 1|hand 2
+0|draw_spell 1 at_least_2|spell_0_0_0_31_31_31_31_31_31_31_31_31 give|spell_0_0_0_31_31_31_31_31_31_31_31_31 give
+0|discover_own_spell 1 3 exact|spells 3 16|spells 3 16
+0|turn 1|turnadd 1|turnadd 1
+0|spell_bonus 1 1|boost 1 1|boost 1 1
+0|consume 1 1/2 source|consume source 1|consume source 2
+0|consume 1 1/2 chosen_if_set|consume chosen 1|consume chosen 2
+0|fodder 1/2 3|fodder 1 3|fodder 2 3
+0|consume 1 1/2 source|consume source 1|consume source 2
+0|fodder 1/2 3|fodder 1 3|fodder 2 3
+0|consume 3 1/2 source|consume source 1 source 1 source 1|consume source 2 source 2 source 2
+0|fodder 1/2 3|fodder 1 3|fodder 2 3
+0|consume 1 1/2 demons|consume source 1 chosen 1|consume source 2 chosen 2
+0|consume 2 1 chosen_keywords|consume chosen 1 chosen taunt chosen 1 chosen taunt|consume chosen 1 chosen taunt chosen 1 chosen taunt
+0|consume 1 1/2 demons|consume source 1 chosen 1|consume source 2 chosen 2
+0|consume 3 1 chosen|consume chosen 1 chosen 1 chosen 1|consume chosen 1 chosen 1 chosen 1
+0|consume 1 1/2 other_demons|consume chosen 1|consume chosen 2
+10|give 2|hand 2|hand 2
+11|give 1|hand 1|hand 1
+11|give 1|hand 1|hand 1
+0|counter 2/4|sourcecounter 2|sourcecounter 4
+0|counter 2/4|sourcecounter 2|sourcecounter 4
 12|give 1/2|hand 1|hand 2
-12|give 1/2|hand 1|hand 2
-13|give 1/2|hand 1|hand 2
-13|give 1/2|hand 1|hand 2
+0|draw_spell 1/2 exact_2|spell_0_0_0_31_0_0_0_0_0_0_0_0 give|spell_0_0_0_31_0_0_0_0_0_0_0_0 give spell_0_0_0_31_0_0_0_0_0_0_0_0 give
+0|spell_bonus 0 1/2|boost 0 1|boost 0 2
+0|other_tribe 1/2 3/6 dragon|board chosen 1 3|board chosen 2 6
+0|other_tribe 3/6 1/2 dragon|board chosen 3 1|board chosen 6 2
+0|spell_bonus 1/2 0|boost 1 0|boost 2 0
+13|random 1/2|random 1|random 2
+13|random 1/2|random 1|random 2
+13|random 1/2|random 1|random 2
+13|random 1|random 1|random 1
+13|random 1|random 1|random 1
+13|random 2|random 2|random 2
+0|create attack_shield 6 1|attack 6 keep / counter 1 shield / counter 1 shield|attack 6 keep / counter 1 shield / counter 1 shield
+0|spell_bonus 0 1/2|boost 0 1|boost 0 2
 14|give 1/2|hand 1|hand 2
+14|give 1/2|hand 1|hand 2
+0|spell_bonus 1/2 1/2|boost 1 1|boost 2 2
+0|combat_counter 4 3 any|combat chosen 20 15 source 20 15 right 20 15|combat chosen 24 18 source 24 18 right 24 18
+15|give 1/2|hand 1|hand 2
+15|give 1/2|hand 1|hand 2
+0|counter 0|sourcecounter 0|sourcecounter 0
+16|give 1/2|hand 1|hand 2
+0|combat_counter 4 4 elemental|combat chosen 20 20|combat chosen 24 24
+0|copy_hand source|copy hand source|copy hand source
 0|self 10 0|source 10 0|source 10 0
 0|self 0 10|source 0 10|source 0 10
 0|self 15 0|source 15 0|source 15 0
+0|combat_self attack_aura|combat source 10 0|combat source 10 0
 0|self 0 15|source 0 15|source 0 15
-15|give 2|hand 2|hand 2
+0|combat_self health|combat source 0 11|combat source 0 11
+0|draw_spell 1 any|spell_31_31_31_31_31_31_31_31_31_31_31_31 give|spell_31_31_31_31_31_31_31_31_31_31_31_31 give
+0|refresh 2|free 2|free 2
+0|fodder 1 3|fodder 1 3|fodder 1 3
+17|give 2|hand 2|hand 2
+0|power_options_source 3|powers 3 1|powers 3 1
+0|power_options 3 0|powers 3 0|powers 3 0
+0|power_options 3 0|powers 3 0|powers 3 0
+0|power_options_gold 3 1 3|powers 3 1 now 3|powers 3 1 now 3
+0|last_tavern_spell 1|last spell 1|last spell 1
+0|shop_minion 1 dragon tier|shop_minion 1 3 dragon 0 0 0|shop_minion 1 3 dragon 0 0 0
+0|refresh 1|free 1|free 1
 0|gold 2|now 2|now 2
-15|give 2|hand 2|hand 2
+17|give 2|hand 2|hand 2
 0|max_gold 1|capacity 1|capacity 1
+0|draw_spell 1 any|spell_31_31_31_31_31_31_31_31_31_31_31_31 give|spell_31_31_31_31_31_31_31_31_31_31_31_31 give
 0|next_gold 1|next 1|next 1
-16|summon 1 normal|board 1 0|board 1 0
+0|power_counter_add 1|power_counter_add 1|power_counter_add 1
+0|power_counter_add 1|power_counter_add 1|power_counter_add 1
+0|power_memory_clear memory|power_memory_clear|power_memory_clear
+18|summon 1 normal|board 1 0|board 1 0
+0|power_counter_set 0|power_counter_set 0|power_counter_set 0
+0|power_counter_target target|power_counter target|power_counter target
+0|power_counter_set 1|power_counter_set 1|power_counter_set 1
+0|power_counter_set 1|power_counter_set 1|power_counter_set 1
+0|power_counter_set 0|power_counter_set 0|power_counter_set 0
+19|start 1|append 1|append 1
+20|start 1|append 1|append 1
+21|start 1|append 1|append 1
+0|create all_tribes|tribes all|tribes all
+0|power_memory_clear memory|power_memory_clear|power_memory_clear
 0|target 1 1|chosen 1 1|chosen 1 1
+0|draw_minion 2 up_to_own demon|draw_0_0_31_0_31 give draw_0_0_31_0_31 give|draw_0_0_31_0_31 give draw_0_0_31_0_31 give
 0|gold 1|now 1|now 1
-17|give 1/2|hand 1|hand 2
+0|discover_seven 3|sevens 3|sevens 3
+22|random 1/2|random 1|random 2
+22|random 1/2|random 1|random 2
+22|random 1|random 1|random 1
+22|random 1|random 1|random 1
+22|random 2|random 2|random 2
+22|random 2|random 2|random 2
+23|give 1/2|hand 1|hand 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|counter 0|sourcecounter 0|sourcecounter 0
+0|draw_spell 2/4 exact_1|spell_0_0_31_0_0_0_0_0_0_0_0_0 give spell_0_0_31_0_0_0_0_0_0_0_0_0 give|spell_0_0_31_0_0_0_0_0_0_0_0_0 give spell_0_0_31_0_0_0_0_0_0_0_0_0 give spell_0_0_31_0_0_0_0_0_0_0_0_0 give spell_0_0_31_0_0_0_0_0_0_0_0_0 give
 0|next_gold 1/2|next 1|next 2
 0|self 0 1/2|source 0 1|source 0 2
-18|summon 2/4 normal|board 2 0|board 4 0
-19|summon 1 match|board 1 0|board 1 1
+24|summon 2/4 normal|board 2 0|board 4 0
+25|summon 1 match|board 1 0|board 1 1
 0|self 2/4 0|source 2 0|source 4 0
 7|summon 1/2 normal|board 1 0|board 2 0
-20|give 1/2|hand 1|hand 2
-15|give 2/4|hand 2|hand 4
+0|shop_stats 1/2 1/2 elemental|shop_stats 0 0 1 1 elemental 1 1|shop_stats 0 0 2 2 elemental 2 2
+26|give 1/2|hand 1|hand 2
+0|direct 3/6 3/6|raw 3 3|raw 6 6
+17|give 2/4|hand 2|hand 4
+0|undead_attack 1/2 plain|undead 1 1|undead 2 2
+0|other_tribe 1/2 1/2 dragon|board chosen 1 1|board chosen 2 2
+0|beetle_bonus 2/4 1/2|beetles 2 1|beetles 4 2
 7|summon 1/2 normal|board 1 0|board 2 0
-21|give 1/2|hand 1|hand 2
-15|give 1/2|hand 1|hand 2
-22|summon 1/2 normal|board 1 0|board 2 0
-18|summon 3/6 normal|board 3 0|board 6 0
+27|give 1/2|hand 1|hand 2
+17|give 1/2|hand 1|hand 2
+28|summon 1/2 normal|board 1 0|board 2 0
+24|summon 3/6 normal|board 3 0|board 6 0
+0|shield_self 1|shield source|shield source
 0|gold 1/2|now 1|now 2
-23|summon 1 match|board 1 0|board 1 1
-24|give 1/2|hand 1|hand 2
-24|give 1/2|hand 1|hand 2
+0|refresh 2/4|free 2|free 4
+0|undead_attack 4/8 2/4|undead 4 2|undead 8 4
+0|create shield_hits 3/4|shield hits 3 of 3|shield hits 4 of 4
+7|beetle_bonus 5/10 5/10 1/2|beetles 5 5 then board 1 0|beetles 10 10 then board 2 0
+0|effect 1/2|stacks 1|stacks 2
+0|effect 1/2|stacks 1|stacks 2
+29|summon 1 match|board 1 0|board 1 1
+0|shield_self 1|shield source|shield source
+0|set_target_stats 50/100|set chosen 50 50|set chosen 100 100
+0|spell_bonus 1/2 1/2|boost 1 1|boost 2 2
+30|give 1/2|hand 1|hand 2
+30|give 1/2|hand 1|hand 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|counter 1/2|sourcecounter 1|sourcecounter 2
+0|spellcraft 2/4 0 none|craft 2 0 none|craft 4 0 none
+0|spellcraft 2/4 0 none|craft 2 0 none|craft 4 0 none
+0|spellcraft 2/4 6/12 taunt|craft 2 6 taunt|craft 4 12 taunt
+0|spellcraft 2/4 6/12 taunt|craft 2 6 taunt|craft 4 12 taunt
+0|spellcraft 3/6 4/8 stealth|craft 3 4 stealth|craft 6 8 stealth
+0|spellcraft 3/6 4/8 stealth|craft 3 4 stealth|craft 6 8 stealth
+0|spellcraft 0 0 shield|craft 0 0 shield|craft 0 0 shield
+0|spellcraft 0 0 shield|craft 0 0 shield|craft 0 0 shield
+0|shield_target 1|shield chosen|shield chosen
+0|shield_target 1|shield chosen|shield chosen
+0|tier_craft both|craft 5 5 none|craft 10 10 none
+0|tier_craft both|craft 5 5 none|craft 10 10 none
+0|craft_race 2/4 2/4 naga reborn|chosen 2 2 then naga reborn|chosen 4 4 then naga reborn
+0|craft_race 2/4 2/4 naga reborn|chosen 2 2 then naga reborn|chosen 4 4 then naga reborn
+0|craft_race 2/4 2/4 naga windfury|chosen 2 2 then naga windfury|chosen 4 4 then naga windfury
+0|craft_race 2/4 2/4 naga windfury|chosen 2 2 then naga windfury|chosen 4 4 then naga windfury
 0|gold 1|now 1|now 1
 0|gold 2|now 2|now 2
-25|give 1|hand 1|hand 1
-26|give 1|hand 1|hand 1
-27|give 2|hand 2|hand 2
-28|give 1|hand 1|hand 1
-29|give 2/4|hand 2|hand 4
+31|give 1|hand 1|hand 1
+32|give 1|hand 1|hand 1
+33|give 2|hand 2|hand 2
+34|give 1|hand 1|hand 1
+8|random 1/2|random 1|random 2
+8|random 1/2|random 1|random 2
+8|random 2|random 2|random 2
+8|random 2|random 2|random 2
+8|random 2|random 2|random 2
+35|give 2/4|hand 2|hand 4
+9|give 2/4|hand 2|hand 4
+0|discover_own_spell 1/2 3 at_most|spells 3 31|spells 3 31 3 31
+0|last_tavern_spell 1/2|last spell 1|last spell 2
+0|lockbox 1/2|lockbox 1|lockbox 2
+0|lockbox 1/2|lockbox 1|lockbox 2
+0|create golden_without_reward|golden upgraded no reward|golden retained no reward
+0|discover_own_spell 1/2 3 at_most|spells 3 31|spells 3 31 3 31
+0|spell_bonus 1/2 0|boost 1 0|boost 2 0
+0|perm 1/2 2/4|permanent 1 2|permanent 2 4
+0|all 1/2 0|friends 1 0|friends 2 0
 0|self 1/2 1/2|source 1 1|source 2 2
-30|give 1|hand 1|hand 1
-31|give 2|hand 2|hand 2
+0|quest_options 2|quests 2|quests 2
+0|all 4 0|friends 4 0|friends 4 0
+0|data 0|counter 0|counter 0
+0|consume 1 1 edges|consume source 1 chosen 1|consume source 1 chosen 1
+0|discover_own_minion 3|minions 3 32 32|minions 3 32 32
+0|all 12 12|friends 12 12|friends 12 12
+0|card_data_flip 1|card_data -2 3 0 1 1 0 7 -6 257 -256 1500000000 -1499999999|card_data -2 3 0 1 1 0 7 -6 257 -256 1500000000 -1499999999
+36|give 1|hand 1|hand 1
+0|all 7 7|friends 7 7|friends 7 7
+0|target_sequence windfury divine_shield|target stages windfury divine_shield|target stages windfury divine_shield
+37|give 2|hand 2|hand 2
+0|shop_minion 2 chosen tier|shop_minion 1 3 pirate 0 0 0 1 3 pirate 0 0 0|shop_minion 1 3 pirate 0 0 0 1 3 pirate 0 0 0
 0|gem 1 1|gems 1 1|gems 1 1
-15|give 2|hand 2|hand 2
+17|give 2|hand 2|hand 2
+0|data 0|counter 0|counter 0
+0|draw_spell 3 any|spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give|spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give
+0|create all_tribes|tribes all|tribes all
 0|gold 5|now 5|now 5
+0|power_options 3 1|powers 3 1|powers 3 1
+0|linked reward|grant hand hand|grant hand hand
+0|linked recruit|grant temp skip|grant temp skip
+0|linked temporary|grant temp temp|grant temp temp
+0|data 1|counter 1|counter 1
 0|gem 1/2 1/2|gems 1 1|gems 2 2
 0|gem 2/4 1/2|gems 2 1|gems 4 2
 0|gem 2/4 1/2|gems 2 1|gems 4 2
-32|give 1/2|hand 1|hand 2
-33|give 1/2|hand 1|hand 2
-33|give 1/2|hand 1|hand 2
-33|give 1/2|hand 1|hand 2
-34|give 1/2|hand 1|hand 2
+38|give 1/2|hand 1|hand 2
+39|give 1/2|hand 1|hand 2
+39|give 1/2|hand 1|hand 2
+39|give 1/2|hand 1|hand 2
+40|give 1/2|hand 1|hand 2
 0|gold 3|now 3|now 3
 0|target 2 2|chosen 2 2|chosen 2 2
+0|effect 1|stacks 1|stacks 1
+0|effect 1|stacks 1|stacks 1
 0|gold 1|now 1|now 1
 0|next_gold 2|next 2|next 2
 0|max_gold 1|capacity 1|capacity 1
 0|gold 2|now 2|now 2
+0|refresh 2|free 2|free 2
 0|target 2 2|chosen 2 2|chosen 2 2
+0|target_taunt 0 3|chosen 0 3 then taunt|chosen 0 3 then taunt
+0|target_taunt 7 7|chosen 7 7 then taunt|chosen 7 7 then taunt
+0|set_spell_stats 20 20|set chosen 23 27|set chosen 23 27
 0|target 4 8|chosen 4 8|chosen 4 8
+0|spell_all 1 1 1|repeat 1 1 1|repeat 1 1 1
+0|spell_all 2 2 2|repeat 2 2 2|repeat 2 2 2
+0|spell_all 1 1 1|repeat 1 1 1|repeat 1 1 1
+0|spell_random 4 4 0|sample 4 4 0|sample 4 4 0
+0|spell_random 4 0 4|sample 4 0 4|sample 4 0 4
+0|spell_random 4 1 2|sample 4 1 2|sample 4 1 2
 0|gold 2|now 2|now 2
+0|shop_stats 2 2 spell_game|shop_stats 7 11 0 0 any 7 11|shop_stats 7 11 0 0 any 7 11
+0|shop_stats 1 2 spell_current|shop_stats 0 0 0 0 any 6 11|shop_stats 0 0 0 0 any 6 11
+0|draw_minion 1 1 any|draw_2_2_2_2_2 give|draw_2_2_2_2_2 give
+0|discover_minion 3 1 any|minions 3 2 2|minions 3 2 2
+0|effect 1|stacks 1|stacks 1
 0|gold 1|now 1|now 1
+0|toggle_taunt 1 2|edit buff_1_2 give_taunt / buff_1_2 remove_taunt strip_keywords / buff_1_2 give_taunt|edit buff_1_2 give_taunt / buff_1_2 remove_taunt strip_keywords / buff_1_2 give_taunt
 0|gold 1|now 1|now 1
-35|give 3|hand 3|hand 3
+0|effect 2|stacks 2|stacks 2
+41|give 3|hand 3|hand 3
 0|target 4 0|chosen 4 0|chosen 4 0
+0|golden_target board|edit golden / golden / none|edit golden / golden / none
+0|shield_target 1|shield chosen|shield chosen
+0|discover_seven 3|sevens 3|sevens 3
+0|combat_neighbors saturating|combat source 15 22|combat source 30 44
+42|next_power source_slot|next_power source_slot|next_power source_slot
+43|next_power source_slot|next_power source_slot|next_power source_slot
+0|perm 1/2 1/2|permanent 1 1|permanent 2 2
+0|combat_self both|combat source 7 11|combat source 14 22
+0|tavern_bonus 12/24 12/24|tavern 12 12|tavern 24 24
+0|tavern_bonus 12/24 12/24|tavern 12 12|tavern 24 24
+0|draw_minion 1/2 6 any|draw_64_64_64_64_64 give|draw_64_64_64_64_64 give draw_64_64_64_64_64 give
+0|draw_minion 1/2 6 any|draw_64_64_64_64_64 give|draw_64_64_64_64_64 give draw_64_64_64_64_64 give
+0|draw_minion 1/2 6 any|draw_64_64_64_64_64 give|draw_64_64_64_64_64 give draw_64_64_64_64_64 give
+0|counter 0|sourcecounter 0|sourcecounter 0
+0|shop_minion 1 any capped|shop_minion 4 4 any 0 0 0|shop_minion 4 4 any 0 0 0
 0|max_gold 1|capacity 1|capacity 1
 0|gold 3|now 3|now 3
-23|give 1|hand 1|hand 1
-36|give 1|hand 1|hand 1
-37|give 1|hand 1|hand 1
-38|give 1|hand 1|hand 1
-39|give 1|hand 1|hand 1
-40|give 1|hand 1|hand 1
-41|give 1|hand 1|hand 1
-42|give 1|hand 1|hand 1
-43|give 1|hand 1|hand 1
+0|draw_minion 3 4 any|draw_16_16_16_16_16 give draw_16_16_16_16_16 give draw_16_16_16_16_16 give|draw_16_16_16_16_16 give draw_16_16_16_16_16 give draw_16_16_16_16_16 give
+29|give 1|hand 1|hand 1
 44|give 1|hand 1|hand 1
-45|give 1|hand 1|hand 1
+45|bundle 1|bundle 1|bundle 1
 46|give 1|hand 1|hand 1
-47|give 2|hand 2|hand 2
-1|give 1|hand 1|hand 1
-48|give 2|hand 2|hand 2
-49|give 1|hand 1|hand 1
+19|bundle 1|bundle 1|bundle 1
+47|bundle 2|bundle 2|bundle 2
+48|bundle 1|bundle 1|bundle 1
+49|bundle 1|bundle 1|bundle 1
+50|give 1|hand 1|hand 1
 50|give 1|hand 1|hand 1
 51|give 1|hand 1|hand 1
-52|give 1|hand 1|hand 1
+52|bundle 1|bundle 1|bundle 1
 53|give 1|hand 1|hand 1
-54|give 1|hand 1|hand 1
+54|bundle 1|bundle 1|bundle 1
+55|give 1|hand 1|hand 1
+55|give 1|hand 1|hand 1
+56|give 1|hand 1|hand 1
+56|give 1|hand 1|hand 1
+57|give 1|hand 1|hand 1
+58|bundle 1|bundle 1|bundle 1
+59|bundle 1|bundle 1|bundle 1
+60|bundle 1|bundle 1|bundle 1
+61|bundle 1|bundle 1|bundle 1
+62|give 1|hand 1|hand 1
+62|tick_give 2 1|tick 2 hand 1|tick 2 hand 1
+63|give 1|hand 1|hand 1
+64|bundle 1|bundle 1|bundle 1
+65|give 1|hand 1|hand 1
+66|give 1|hand 1|hand 1
+67|give 1|hand 1|hand 1
+68|give 1|hand 1|hand 1
+0|lockbox 2|lockbox 2|lockbox 2
+0|lockbox 2|lockbox 2|lockbox 2
+69|random 1|random 1|random 1
+69|random 1|random 1|random 1
+70|give 2|hand 2|hand 2
+71|bundle 1|bundle 1|bundle 1
+1|give 1|hand 1|hand 1
+72|give 2|hand 2|hand 2
+73|give 1|hand 1|hand 1
+74|give 1|hand 1|hand 1
+74|give 1|hand 1|hand 1
+75|give 1|hand 1|hand 1
+76|give 1|hand 1|hand 1
+0|discover_spells 1|spells 3 31|spells 3 31
+0|discover_spells 2|spells 3 31 3 31|spells 3 31 3 31
+77|random 2|random 2|random 2
+78|give 1|hand 1|hand 1
+0|discover_minion 3 4 tribal|minions 3 0 16|minions 3 0 16
+0|discover_minion 3 6 tribal|minions 3 0 64|minions 3 0 64
+79|give 1|hand 1|hand 1
+79|tick_give 2 1|tick 2 hand 1|tick 2 hand 1
+0|draw_choose_one 1|choose_one 1|choose_one 1
+0|draw_choose_one 2|choose_one 2|choose_one 2
+0|discount 3|discount 3|discount 3
+0|discount 3|discount 3|discount 3
+0|data 2|counter 2|counter 2
+0|data 4|counter 4|counter 4
+0|undead_attack 2|undead 2 2|undead 2 2
+0|golden_played 1 1|board source 4 4 chosen 4 4|board source 4 4 chosen 4 4
+0|golden_played 4 4|board source 16 16 chosen 16 16|board source 16 16 chosen 16 16
+0|data 7|counter 7|counter 7
+0|card_data_scale 7 2|card_data -2 14 0 14 1 14 7 14 257 514 1500000000 2147483647|card_data -2 14 0 14 1 14 7 14 257 514 1500000000 2147483647
+0|last_tavern_spell 3|last spell 3|last spell 3
+0|offer_eclipse lesser|eclipse lesser|eclipse lesser
+0|offer_eclipse greater|eclipse greater|eclipse greater
+0|offer_eclipse lesser|eclipse lesser|eclipse lesser
+0|offer_eclipse greater|eclipse greater|eclipse greater
+80|give 1|hand 1|hand 1
+7|summon_taunt 1|append 1 taunt|append 1 taunt
+7|summon_taunt 2|append 2 taunt|append 2 taunt
 0|gem 0 1|gems 0 1|gems 0 1
 0|gem 1 1|gems 1 1|gems 1 1
-15|give 2|hand 2|hand 2
+17|give 2|hand 2|hand 2
+81|temporary 1|temporary 1|temporary 1
+81|temporary 1|temporary 1|temporary 1
+17|give 3|hand 3|hand 3
+17|give 5|hand 5|hand 5
+82|temporary 1|temporary 1|temporary 1
+82|temporary 1|temporary 1|temporary 1
+83|temporary 1|temporary 1|temporary 1
+83|temporary 1|temporary 1|temporary 1
+84|temporary 1|temporary 1|temporary 1
+84|temporary 1|temporary 1|temporary 1
+85|temporary 1|temporary 1|temporary 1
+85|temporary 1|temporary 1|temporary 1
+0|discover_timewarp minor|timewarp 3|timewarp 3
+0|discover_timewarp major|timewarp 5|timewarp 5
+86|temporary 1|temporary 1|temporary 1
+86|temporary 1|temporary 1|temporary 1
+0|target_sequence buff_2_2 reborn|target stages buff_2_2 reborn|target stages buff_2_2 reborn
+87|temporary 1|temporary 1|temporary 1
+87|temporary 1|temporary 1|temporary 1
+0|trigger_deathrattle target|deathrattle chosen|deathrattle chosen
+88|temporary 1|temporary 1|temporary 1
+88|temporary 1|temporary 1|temporary 1
+0|draw_spell 1/2 at_least_2|spell_0_0_0_31_31_31_31_31_31_31_31_31 give|spell_0_0_0_31_31_31_31_31_31_31_31_31 give spell_0_0_0_31_31_31_31_31_31_31_31_31 give
+7|beetle_bonus 2/4 2/4 1/2|beetles 2 2 then board 1 0|beetles 4 4 then board 2 0
+7|beetle_bonus 2/4 2/4 1/2|beetles 2 2 then board 1 0|beetles 4 4 then board 2 0
+7|beetle_bonus 2/4 2/4 1/2|beetles 2 2 then board 1 0|beetles 4 4 then board 2 0
+0|shop_minion 2 demon bonus|shop_minion 1 3 demon 0 28 28 1 3 demon 0 28 28|shop_minion 1 3 demon 0 35 35 1 3 demon 0 35 35
+0|board_counter_add 1/2|increment board 1|increment board 2
+0|draw_minion 1/2 up_to_own demon|draw_0_0_31_0_31 give|draw_0_0_31_0_31 give draw_0_0_31_0_31 give
+0|draw_spell 1/2 any|spell_31_31_31_31_31_31_31_31_31_31_31_31 give|spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give
+0|draw_spell 1/2 any|spell_31_31_31_31_31_31_31_31_31_31_31_31 give|spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give
+0|draw_spell 1/2 any|spell_31_31_31_31_31_31_31_31_31_31_31_31 give|spell_31_31_31_31_31_31_31_31_31_31_31_31 give spell_31_31_31_31_31_31_31_31_31_31_31_31 give
 0|next_gold 1/2|next 1|next 2
 0|next_gold 1/2|next 1|next 2
+0|combat_counter 5 5 any|combat chosen 25 25 source 25 25 right 25 25|combat chosen 30 30 source 30 30 right 30 30
+0|shop_minion 1/2 pirate tier|shop_minion 1 3 pirate 0 0 0|shop_minion 1 3 pirate 0 0 0 1 3 pirate 0 0 0
+89|give 1/2|hand 1|hand 2
 0|max_gold 2/4|capacity 2|capacity 4
+0|counter 0|sourcecounter 0|sourcecounter 0
 55|give 1/2|hand 1|hand 2
-56|give 1/2|hand 1|hand 2
-43|give 1/2|hand 1|hand 2
+0|shop_minion 1/2 elemental frozen|shop_minion 1 3 elemental 1 0 0|shop_minion 1 3 elemental 1 0 0 1 3 elemental 1 0 0
+90|give 1/2|hand 1|hand 2
+90|give 1/2|hand 1|hand 2
+65|give 1/2|hand 1|hand 2
+0|draw_minion 1/2 up_to_own mech|draw_0_0_0_31_31 give|draw_0_0_0_31_31 give draw_0_0_0_31_31 give
+0|combat_neighbors add|combat source 15 22|combat source 30 44
+91|random 1/2|random 1|random 2
 0|gem 0 2/4|gems 0 2|gems 0 4
-12|give 1|hand 1|hand 1
-57|give 1|hand 1|hand 1
-58|give 1|hand 1|hand 1
+0|draw_minion 1/2 own any|draw_16_16_16_16_16 give|draw_16_16_16_16_16 give draw_16_16_16_16_16 give
 0|max_gold 1/2|capacity 1|capacity 2
-59|give 1/2|hand 1|hand 2
+0|counter 0|sourcecounter 0|sourcecounter 0
+0|any_counter_add 1/2|increment any 1|increment any 2
+14|recurring 1|recurring 1|recurring 1
+14|give 1|hand 1|hand 1
+92|recurring 1|recurring 1|recurring 1
+92|give 1|hand 1|hand 1
+0|effect 1|stacks 1|stacks 1
+93|recurring 1|recurring 1|recurring 1
+93|give 1|hand 1|hand 1
+0|spell_bonus 2/4 2/4|boost 2 2|boost 4 4
+0|max_gold 1/2|capacity 1|capacity 2
+94|give 1/2|hand 1|hand 2
+0|counter 0|sourcecounter 0|sourcecounter 0
+0|spell_bonus 1/2 0|boost 1 0|boost 2 0
+76|give 1/2|hand 1|hand 2

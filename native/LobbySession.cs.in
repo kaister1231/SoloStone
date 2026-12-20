@@ -357,6 +357,8 @@ public sealed partial class LocalLobby {
     }
     void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
     void OnDestroy(){
+        ReleaseLobbyBar(false);
+        if(host==this){ClearHome();caption=null;}
         StopShopWatch();
         ClearGrant();
         DropGrantTemplate();
@@ -1220,6 +1222,8 @@ public sealed partial class LocalLobby {
     // A very fast drag can arrive between two Unity input polls. Recover only
     // missed edges, through the same pickup, drop and targeting path as normal.
     void LateUpdate(){
+        UpdateLobbyBar();
+        HomeFrame();
         if(observeInput)ObserveShop();
         if(queuedVersion<0 || Time.frameCount<=queuedFrame)return;
         int version=queuedVersion;queuedVersion=-1;

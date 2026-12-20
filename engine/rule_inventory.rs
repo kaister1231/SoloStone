@@ -50,6 +50,7 @@ pub fn run() {
                 calls.push((i, tag));
             }
         }
+        /*CATALOG_CHECKS*/
         rows.push(calls);
     }
     println!("{}", serde_json::to_string(&rows).unwrap());

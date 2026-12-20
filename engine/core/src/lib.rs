@@ -7,6 +7,7 @@ pub mod placement;
 pub mod practice;
 pub mod query;
 pub mod rule;
+pub mod resolution;
 
 pub use commit::{BuffZone, Publication, RecruitBuff, Revision, Snapshot, TraceEvent};
 use commit::{Head, Trace};

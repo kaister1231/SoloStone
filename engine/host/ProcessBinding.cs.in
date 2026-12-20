@@ -1,0 +1,129 @@
+// Alternative to the in-process library binding for a trusted, local session process.
+// The owner supplies the verified engine hash and an already-authorized catalog stream.
+internal static class EngineBinding {
+    internal delegate int Record(IntPtr output, UIntPtr capacity);
+    static readonly object gate=new object();
+    static System.Diagnostics.Process child;
+    static Stream input,output;
+    const int Max=16*1024*1024;
+
+    static string ReadLine() {
+        var bytes=new byte[80];
+        for(int i=0;i<bytes.Length;i++){
+            int b=output.ReadByte();
+            if(b<0)throw new EndOfStreamException("Session closed");
+            if(b==10)return System.Text.Encoding.ASCII.GetString(bytes,0,i);
+            if(b<32 || b>126)throw new InvalidDataException("Invalid header");
+            bytes[i]=(byte)b;
+        }
+        throw new InvalidDataException("Header too large");
+    }
+
+    static void Write(string request) {
+        var bytes=System.Text.Encoding.ASCII.GetBytes(request+"\n");
+        input.Write(bytes,0,bytes.Length);
+        input.Flush();
+    }
+
+    internal static void Start(string path, Stream catalog, int length) {
+        lock(gate){
+            if(child!=null)throw new InvalidOperationException("Session already running");
+            if(length<=0 || length>Max || !BitConverter.IsLittleEndian)
+                throw new InvalidDataException("Catalog length or platform");
+            if(!Path.IsPathRooted(path) || (File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+                throw new InvalidDataException("Expected local executable");
+            using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+            using(var hash=System.Security.Cryptography.SHA256.Create()){
+                var actual=BitConverter.ToString(hash.ComputeHash(file)).Replace("-","");
+                if(actual!="__HASH__")throw new InvalidDataException("Session build mismatch");
+                var start=new System.Diagnostics.ProcessStartInfo(path,"--catalog-stream");
+                start.WorkingDirectory=Path.GetDirectoryName(path);
+                start.CreateNoWindow=true;
+                start.UseShellExecute=false;
+                start.RedirectStandardInput=true;
+                start.RedirectStandardOutput=true;
+                start.EnvironmentVariables.Clear();
+                start.EnvironmentVariables["SystemRoot"]=Environment.GetEnvironmentVariable("SystemRoot");
+                child=System.Diagnostics.Process.Start(start);
+            }
+            try {
+                input=child.StandardInput.BaseStream;
+                output=child.StandardOutput.BaseStream;
+                input.Write(BitConverter.GetBytes(length),0,4);
+                var buffer=new byte[65536];
+                for(int left=length;left>0;){
+                    int n=catalog.Read(buffer,0,Math.Min(buffer.Length,left));
+                    if(n==0)throw new EndOfStreamException("Short catalog");
+                    input.Write(buffer,0,n);
+                    left-=n;
+                }
+                input.Flush();
+                if(ReadLine()!="TAVERN/1")throw new InvalidDataException("Session version mismatch");
+            } catch {Close();throw;}
+        }
+    }
+
+    internal static void Close() {
+        lock(gate){
+            if(child==null)return;
+            try {
+                if(input!=null)try{input.Close();}catch(IOException){}
+                if(!child.WaitForExit(3000)){
+                    child.Kill();
+                    child.WaitForExit(3000);
+                }
+            } finally {
+                child.Dispose();
+                input=null;output=null;child=null;
+            }
+        }
+    }
+
+    static string N(long value){return value.ToString(System.Globalization.CultureInfo.InvariantCulture);}
+    static string U(ulong value){return value.ToString(System.Globalization.CultureInfo.InvariantCulture);}
+    static long Exchange(string command, IntPtr dst, UIntPtr cap, bool scalar) {
+        lock(gate){
+            if(child==null)throw new InvalidOperationException("Session not started");
+            if(cap.ToUInt64()>Max || (cap.ToUInt64()!=0 && dst==IntPtr.Zero))
+                throw new InvalidDataException("Invalid output");
+            try {
+                Write(U(cap.ToUInt64())+" "+command);
+                var fields=ReadLine().Split(' ');
+                if(fields.Length!=2)throw new InvalidDataException("Bad header");
+                var status=long.Parse(fields[0],System.Globalization.CultureInfo.InvariantCulture);
+                var count=int.Parse(fields[1],System.Globalization.CultureInfo.InvariantCulture);
+                var expected=scalar || status<=0 || status>(long)cap.ToUInt64() ? 0 : status;
+                if(count!=expected)throw new InvalidDataException("Bad response length");
+                if(count>0){
+                    var raw=new byte[count];
+                    for(int i=0;i<count;){
+                        int n=output.Read(raw,i,count-i);
+                        if(n==0)throw new EndOfStreamException("Short response");
+                        i+=n;
+                    }
+                    Marshal.Copy(raw,0,dst,count);
+                }
+                return status;
+            } catch { Close();throw; }
+        }
+    }
+
+    internal static class Api {
+        static int Call(string command,IntPtr p,UIntPtr cap){return checked((int)Exchange(command,p,cap,false));}
+        internal static int lobby_step(ulong seed,int move,IntPtr p,UIntPtr cap){return Call("lobby_step "+U(seed)+" "+N(move),p,cap);}
+        internal static int board_step(ulong seed,int move,IntPtr p,UIntPtr cap){return Call("board_step "+U(seed)+" "+N(move),p,cap);}
+        internal static int lobby_custom(ulong seed,uint flags,IntPtr p,UIntPtr cap){return Call("lobby_custom "+U(seed)+" "+N(flags),p,cap);}
+        internal static int lobby_grant(uint id,IntPtr p,UIntPtr cap){return Call("lobby_grant "+N(id),p,cap);}
+        internal static int lobby_pool(IntPtr p,UIntPtr cap){return Call("lobby_pool",p,cap);}
+        internal static int lobby_targets(int move,IntPtr p,UIntPtr cap){return Call("lobby_targets "+N(move),p,cap);}
+        internal static int lobby_history(IntPtr p,UIntPtr cap){return Call("lobby_history",p,cap);}
+        internal static int lobby_replay(IntPtr p,UIntPtr cap){return Call("lobby_replay",p,cap);}
+        internal static int lobby_end_steps(IntPtr p,UIntPtr cap){return Call("lobby_end_steps",p,cap);}
+        internal static ulong lobby_time_ns(uint i){return checked((ulong)Exchange("lobby_time_ns "+N(i),IntPtr.Zero,UIntPtr.Zero,true));}
+        internal static int lobby_activation_cost(string id){
+            if(String.IsNullOrEmpty(id)||id.Length>256)return -1;
+            foreach(char ch in id)if(ch<33||ch>126)return -1;
+            return checked((int)Exchange("lobby_activation_cost "+id,IntPtr.Zero,UIntPtr.Zero,true));
+        }
+    }
+}

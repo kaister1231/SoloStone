@@ -19,13 +19,17 @@ The source check lists registration guards, reflected host types and engine entr
 
 ## Host dependencies
 
-Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. Reflection for the following four host types is confined to [LegacyHost.cs.in](LegacyHost.cs.in). The plugin retains its existing registration, installation and offline checks. The separate packet checks compile the shared channel without this host adapter.
+Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. Reflection for the following two host types is confined to [LegacyHost.cs.in](LegacyHost.cs.in). The plugin retains its existing registration, installation and offline checks. The separate packet checks compile the shared channel without this host adapter.
 
 | Caller via LegacyHost | Required interface |
 | --- | --- |
-| LocalLobby | `NativeUIProbe.Active` and `NativeHomeUI` methods `ShowModeTooltip`, `HideModeTooltip`, `LabelFanModes`, `DisableMode` |
+| LocalLobby | `NativeUIProbe.Active` |
 | LobbySession | `NativeUIProbe.Profile`, its `PendingRewardPresentation` and `Pending` properties, and `NativeUIProbe.RouteFinishedMatchToPicker` |
-| CustomRules | `NativeCollectionStatus.BarVisible`, `NativeHiddenEntries.Hide` and `Applies` (guide handling also uses the first parameter's `Id` field) |
+| CustomRules | `NativeHiddenEntries.Hide` and `Applies` (guide handling also uses the first parameter's `Id` field) |
+
+The [home button](LocalLobby.cs.in) uses the client's Box and scroll hover events. In a settled offline hub it restores the local caption and its original layout after drawer refreshes and rebinds the release listener when the event list changes. Other buttons retain their original handlers and route guards. On Windows, `test_boundary.py` exercises the production callbacks with UI doubles. Check the actual caption position, hover and click after returning to the hub in a private session.
+
+The [lobby settings control](CustomRules.cs.in) uses the client bar directly. During a settled local lobby it activates a dormant bar and refreshes its currency layout once. The adapter releases this layout on transition, replacement, offline shutdown or teardown and leaves an already owned bar alone. On Windows, `test_boundary.py` compiles these methods with UI doubles and checks late loading, cleanup, direct scene handoff and failure recovery. The actual gear position, menu clicks and return from gameplay still require visual confirmation.
 
 [GalleryControl](GalleryControl.cs.in) keeps a disabled copy of a custom settings row for the local gallery test option. Its button adds a selected item to the simulated hand for the current session only. It has no account or collection write path. Each session gets a separate button with bounds projected by the active bar camera. The Windows check `python -B -X utf8 native/test_gallery_control.py` compiles the production helper and grant methods with test doubles. It covers event isolation, repeat clicks, cleanup and geometry. Live rendering and input hit testing still require observation.
 

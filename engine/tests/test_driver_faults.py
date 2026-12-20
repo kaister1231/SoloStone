@@ -90,12 +90,27 @@ def check():
         rule = root / "core/src/rule.rs"
         code = rule.read_text(encoding="utf-8")
         for old, new in (
-            ("Give { item, count }", "Give { item, count: count.saturating_add(1) }"),
+            ("Action::Give { item, count }", "Action::Give { item, count: count.saturating_add(1) }"),
             ('"target" => Action::BuffTarget', '"target" => Action::BuffSelf'),
             ('"next_gold" => Gold::NextTurn', '"next_gold" => Gold::Now'),
             ("golden: copy,", "golden: !copy,"),
+            ("positive(first)?.map(Action::PlayerEffect)", "positive(first)?.map(Action::SetData)"),
+            ("Action::RandomGive { pool, count }", "Action::RandomGive { pool, count: count.saturating_add(1) }"),
+            ('"direct" => Action::DirectBuff', '"direct" => Action::BuffTarget'),
+            ('"left" => Action::BuffLeft', '"left" => Action::BuffRight'),
+            ('recruit_only: first == "recruit"', 'recruit_only: first != "recruit"'),
+            ('"target_taunt" => Action::TauntTarget', '"target_taunt" => Action::BuffTarget'),
         ):
             run(replace_once(code, old, new), "frozen_0626_primitives", rule)
+        for old, new in (
+            ("let index = hand.below(pool.len());", "let index = 0;"),
+            ("if !hand.due(every)", "if hand.due(every)"),
+            ("!recruit_only || !hand.in_combat()", "!recruit_only || hand.in_combat()"),
+            ("hand.stack();", ""),
+        ):
+            run(replace_once(code, old, new), "hand_observes_order_capacity_and_guards", rule)
+        run(replace_once(code, "tier != DrawTier::UpToOwn", "tier == DrawTier::UpToOwn"),
+            "hand_executes_frozen_rows_against_old_writes", rule)
 
 
 if __name__ == "__main__":

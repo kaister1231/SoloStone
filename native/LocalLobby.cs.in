@@ -86,17 +86,73 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     [MethodImpl(MethodImplOptions.NoInlining)]
     static IEnumerator LoadDisplay(BasicScene instance){throw new NotSupportedException();}
     static bool LeaveNativeLabel(){return !Offline();}
+    const string HomeTitle="酒馆战棋";
+    static Transform caption;
+    static Vector3 captionPosition;
+    static float captionWidth;
+    static bool eventsChanged;
+    static void CaptureHome(Box __instance){
+        if(!enabledHere || __instance==null)return;
+        var button=__instance.m_BattleGroundsButton;
+        if(button==null || button.m_TextMesh==null)return;
+        var text=button.m_TextMesh;
+        if(caption==text.transform)return;
+        caption=text.transform;
+        captionPosition=caption.localPosition;
+        captionWidth=text.Width;
+    }
+    static void HomeEventsReady(Box __instance){
+        if(enabledHere && __instance!=null && __instance==Box.Get())eventsChanged=true;
+    }
+    static bool AtLocalHome(){
+        if(!enabledHere || requested || !SceneMgr.IsInitialized() || LeaveNativeLabel())return false;
+        var scene=SceneMgr.Get();
+        return scene!=null && scene.GetMode()==SceneMgr.Mode.HUB && !scene.IsTransitionNowOrPending();
+    }
+    static void ClearHome(){
+        if(bound!=null){
+            bound.RemoveEventListener(UIEventType.RELEASE,Released);
+            if(hover){
+                var zone=bound.GetComponent<TooltipZone>();
+                if(zone!=null)zone.HideTooltip();
+            }
+        }
+        bound=null;hover=false;down=false;clicked=false;eventsChanged=false;
+    }
+    // The drawer and UI event list can be rebuilt independently of the scene.
+    // Repair the local entry after their updates, without replacing other routes.
+    static void HomeFrame(){
+        if(!enabledHere)return;
+        var box=AtLocalHome()?Box.Get():null;
+        var button=box==null?null:box.m_BattleGroundsButton;
+        if(button==null || !box.IsInStateWithButtons()){
+            if(bound!=null || hover || down)ClearHome();
+            return;
+        }
+        if(bound!=button)ClearHome();
+        CaptureHome(box);
+        if(bound!=button || eventsChanged || !button.gameObject.activeSelf ||
+           !button.IsEnabled(UIEventType.PRESS) || !button.IsEnabled(UIEventType.RELEASE) ||
+           !button.IsEnabled(UIEventType.ROLLOVER) || !button.IsEnabled(UIEventType.ROLLOUT)){
+            if(EnableButton(box,button))return;
+        }
+        if(button.GetText()!=HomeTitle){
+            button.SetText(HomeTitle);
+            if(caption!=null && button.m_TextMesh!=null && caption==button.m_TextMesh.transform){
+                caption.localPosition=captionPosition;
+                if(captionWidth>0)button.m_TextMesh.Width=captionWidth;
+            }
+        }
+    }
     static bool EnableButton(Box __0,BoxMenuButton __1){
         if(!Offline() || __0==null || __1==null || __1!=__0.m_BattleGroundsButton)return true;
         if(!__1.gameObject.activeSelf)__1.gameObject.SetActive(true);
-        if(__1.GetText()!="酒馆战棋")__1.SetText("酒馆战棋");
         __0.SetBoxButtonInteractions(true,__1,true);
-        if(bound!=__1){
-            if(bound!=null)bound.RemoveEventListener(UIEventType.RELEASE,Released);
-            hover=false;down=false;bound=__1;
-            bool hooked=bound.AddEventListener(UIEventType.RELEASE,Released);
-            host.Logger.LogInfo("Lobby button bound="+hooked);
-        }
+        if(bound!=null)bound.RemoveEventListener(UIEventType.RELEASE,Released);
+        bool first=bound!=__1;
+        bound=__1;eventsChanged=false;
+        bool hooked=bound.AddEventListener(UIEventType.RELEASE,Released);
+        if(first)host.Logger.LogInfo("Lobby button bound="+hooked);
         __1.SetEnabled(UIEventType.PRESS,true);
         __1.SetEnabled(UIEventType.RELEASE,true);
         __1.SetEnabled(UIEventType.ROLLOVER,true);
@@ -111,16 +167,29 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
         return !Offline() || __instance.GetComponent<BaconLobbyTutorial>()!=null;
     }
     static void LeftButton(Box __0,PegUIElement __1){
-        if(__0!=null && __1==__0.m_BattleGroundsButton){hover=false;down=false;}
+        if(__0!=null && __1!=null && __1==__0.m_BattleGroundsButton){
+            hover=false;down=false;
+            var zone=__1.GetComponent<TooltipZone>();
+            if(zone!=null)zone.HideTooltip();
+        }
     }
-    static bool Tooltip(Box __0,PegUIElement __1,ref bool __result){
+    static bool Tooltip(Box __0,PegUIElement __1){
         if(!Offline() || __0==null || __1==null || __1!=__0.m_BattleGroundsButton)return true;
         hover=true;
         TooltipZone zone=__1.GetComponent<TooltipZone>();
-        if(zone!=null && __0.IsInStateWithButtons())zone.ShowBoxTooltip("酒馆战棋","本地模拟对局");
-        __result=false;
+        if(zone!=null && __0.IsInStateWithButtons())zone.ShowBoxTooltip(HomeTitle,"本地模拟对局");
         return false;
     }
+    static bool HomePointer(Box box,PegUIElement item,bool entering){
+        if(!AtLocalHome() || box==null || box!=Box.Get() || item==null ||
+           item!=bound || item!=box.m_BattleGroundsButton)return true;
+        if(!entering){LeftButton(box,item);return false;}
+        return Tooltip(box,item);
+    }
+    static bool HomeOver(Box __instance,UIEvent __0){return HomePointer(__instance,__0==null?null:__0.GetElement(),true);}
+    static bool HomeOut(Box __instance,UIEvent __0){return HomePointer(__instance,__0==null?null:__0.GetElement(),false);}
+    static bool ScrollOver(BoxScrollButton __instance){return HomePointer(Box.Get(),__instance,true);}
+    static bool ScrollOut(BoxScrollButton __instance){return HomePointer(Box.Get(),__instance,false);}
     void OnGUI(){
         if(requested)DrawPlayerUI();
         if(sessionOpen){

@@ -78,6 +78,53 @@ public sealed partial class LocalLobby {
     static void LobbyGear(SceneMgr.Mode __0,bool __1,ref bool __result){
         if(!__1 && __0==SceneMgr.Mode.BACON && requested && Offline())__result=true;
     }
+    // The offline shell owns the bar outside our lobby. It drops it on a
+    // transition and will not run a disabled bar's Update. Reconcile once
+    // after scene updates, including while the menu is open or paused.
+    BnetBar lobbyBar;
+    bool lobbyBarError;
+    static FieldInfo layoutFlag;
+    void ReleaseLobbyBar(bool handedOff){
+        var bar=lobbyBar;lobbyBar=null;
+        if(bar==null || handedOff)return;
+        try{
+            layoutFlag.SetValue(bar,false);
+            bar.ToggleActive(false);
+        }catch(Exception ex){Logger.LogWarning("Lobby bar release failed "+ex.GetType().Name);}
+    }
+    void UpdateLobbyBar(){
+        if(!enabledHere || (!requested && lobbyBar==null && !lobbyBarError))return;
+        try{
+            var scene=SceneMgr.IsInitialized()?SceneMgr.Get():null;
+            bool moving=scene==null || scene.IsTransitioning();
+            var mode=scene==null?SceneMgr.Mode.INVALID:scene.GetMode();
+            bool show=false;
+            LobbyGear(mode,moving,ref show);
+            if(!show){
+                // A direct handoff can complete between two rendered frames.
+                bool otherOwner=!moving && (mode==SceneMgr.Mode.HUB ||
+                    mode==SceneMgr.Mode.COLLECTIONMANAGER || mode==SceneMgr.Mode.GAMEPLAY);
+                ReleaseLobbyBar(otherOwner && lobbyBar!=null && lobbyBar==BnetBar.Get());
+                lobbyBarError=false;
+                return;
+            }
+            if(lobbyBarError)return;
+            var bar=BnetBar.Get();
+            if(lobbyBar==bar)return;
+            ReleaseLobbyBar(false);
+            // Only take ownership of a dormant offline layout. This flag is
+            // local to the bar widget, not the network or account session.
+            if(bar==null || (bool)layoutFlag.GetValue(bar))return;
+            lobbyBar=bar;
+            layoutFlag.SetValue(bar,true);
+            bar.ToggleActive(true);
+            bar.RefreshCurrency();
+        }catch(Exception ex){
+            ReleaseLobbyBar(false);
+            if(!lobbyBarError)Logger.LogWarning("Lobby gear unavailable "+ex.GetType().Name);
+            lobbyBarError=true;
+        }
+    }
     static bool KeepLocalGuide(object __0,ref bool __result){
         // Keep the local guide visible without enabling any store or account routes.
         if(!Table || __0==null || LegacyHost.EntryId(__0)!="bar.bg-guide")return true;
@@ -99,6 +146,9 @@ public sealed partial class LocalLobby {
         __result=!host.drafting && !host.leaving;return false;
     }
     static void BindPracticeBar(Harmony h){
+        layoutFlag=AccessTools.Field(typeof(BnetBar),"m_isLoggedIn");
+        if(layoutFlag==null || layoutFlag.FieldType!=typeof(bool) || layoutFlag.IsStatic)
+            throw new MissingMemberException("Offline menu layout");
         h.Patch(Need(typeof(GameMenu),"Hide"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"MenuClosed")));
         h.Patch(Need(typeof(GameMenu),"GetButtons"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"SettingsRows")){priority=Priority.Last});
         LegacyHost.BindBar(h);

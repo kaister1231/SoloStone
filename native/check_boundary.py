@@ -9,8 +9,8 @@ HERE = Path(__file__).resolve().parent
 ENGINE = HERE.parent / "engine"
 HOST_FILE = Path("BepInEx/plugins/SoloStone.Plugin.dll")
 HOST_TYPES = {
-    "NativeHomeUI", "NativeUIProbe", "NativeCollectionStatus",
     "NativeHiddenEntries",
+    "NativeUIProbe",
 }
 
 
@@ -20,8 +20,9 @@ def host_inventory(sources, build, player):
     refs = set()
     registrations = []
     for name, text in sources.items():
-        if "NativeHelpUI" in text:
-            raise ValueError(f"retired gallery dependency in {name}")
+        for retired in ("NativeHelpUI", "NativeCollectionStatus", "NativeHomeUI"):
+            if retired in text:
+                raise ValueError(f"retired dependency {retired} in {name}")
         lookups = re.findall(r'\bTypeByName\s*\(\s*"([^"]+)"\s*\)', text)
         if len(lookups) != len(re.findall(r"\bTypeByName\s*\(", text)):
             raise ValueError(f"review nonliteral type lookup in {name}")

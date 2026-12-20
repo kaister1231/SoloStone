@@ -205,8 +205,37 @@ this notice nor ownership of a game installation grants permission to distribute
 The local simulator dependency is derived from AutoTavern / TavernGym 1.1.0, copyright (c) 2026
 The AutoTavern Authors, MIT for covered code. The pinned reference is 1c2086a997afde46d68c6c5992cab194ddcfce88.
 Local changes include observations, rule adjustments, a session and ABI layer, and separation of the
-catalog input from compiled code. The private regression catalog derives from a pack based on client
-build 253216 with subsequent corrections. It is separate from the files in section 5 and excluded from
-distribution. See sim/practice/tavern/THIRD_PARTY_NOTICES.txt for the simulator notice, MIT terms and
-notices for dependencies in the candidate Cargo.lock. The source and release restrictions for this
-candidate are described in sim/practice/tavern/RELEASE.md. There is no player release of this candidate.
+catalog input from compiled code. See engine/THIRD_PARTY_NOTICES.txt for the full simulator notice,
+MIT terms and dependency notices. See engine/RELEASE.md for this workspace's release boundaries.
+
+9. Tavern Standalone source and external catalog
+------------------------------------------------
+
+The standalone core (engine/core) declares AGPL-3.0-or-later. The compatibility build still uses
+TavernGym code, modified callbacks and a historical rules provider. Original contributions carry
+the applicable project license. Third-party code retains its own notices and license conditions.
+
+The M26 local launcher expects the pre-generated catalog from MCG-NJU/AutoTavern.
+Upstream revision    1c2086a997afde46d68c6c5992cab194ddcfce88
+Upstream path        crates/taverngym/data/cards.json
+File SHA-256         7a02d10794cf80c56fa77b1dd235d49b892c8d3e31c2cf56887f696e2cf922a6
+
+Users supply a local copy they have permission to use. The launcher verifies the original
+file locally. It does not bundle, download or generate the catalog. The session applies
+display corrections for two entries in memory and leaves the selected file unchanged.
+The separate modified regression fixture described below is for developer comparisons only.
+
+The private regression input references the output of AutoTavern's tools/gen_carddb.py at
+revision 1c2086a997afde46d68c6c5992cab194ddcfce88. The upstream metadata identifies a content
+pack based on client 253216 (36.6.1) with the 37.0.2 overlay (hsdata XML 256589). The local
+fixture preserves the 3,983 identifiers and their order. Two entries differ in keywords and in
+English and Chinese descriptions. This is a modified, external test input.
+
+The project supplies no card catalog, content pack, generator, client extractor or download
+service. The private input is excluded from source and distribution. AutoTavern's MIT license
+covers its licensed code and excludes third-party game content. See the upstream notice below.
+Attribution conveys no rights to reproduce or redistribute that content. Any use of third-party
+materials requires an applicable permission or other valid basis independent of this notice.
+
+https://github.com/MCG-NJU/AutoTavern/blob/1c2086a997afde46d68c6c5992cab194ddcfce88/NOTICE
+https://github.com/MCG-NJU/AutoTavern/blob/1c2086a997afde46d68c6c5992cab194ddcfce88/tools/gen_carddb.py
