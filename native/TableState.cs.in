@@ -482,7 +482,7 @@ public sealed partial class LocalLobby {
         // Opponent heroes are assigned only once the opening choices finish.
         if(M(1)!=0)Standings(h,true);
         if(finisher>0 && ourHero<HeroFirst)SetTag(h,ourHero,GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher);
-        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;bannerIds.Clear();bannerRows.Clear();attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();giftOfferSource=0;temporary.Clear();
+        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;buffDetails.Clear();attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();giftOfferSource=0;temporary.Clear();
         if(ourHero>=HeroFirst)EndDraft(h);
         OpenRecruit(h);
     }
@@ -553,6 +553,7 @@ public sealed partial class LocalLobby {
         public bool active,handInput,unaffordable;
         public int[] numbers;
         public string instance;
+        public string[] modifiers;
         public readonly List<string[]> effects=new List<string[]>();
         public Dictionary<GAME_TAG,int> flags=new Dictionary<GAME_TAG,int>();
         public readonly HashSet<GAME_TAG> cleared=new HashSet<GAME_TAG>();
@@ -612,24 +613,11 @@ public sealed partial class LocalLobby {
         return slot!=0?slot:fallback;
     }
     static bool IsBattlecry(string id){return HasPrintedTag(id,GAME_TAG.BATTLECRY);}
-    // Store immutable, per-match snapshots. In combat the simulator can be many
-    // frames ahead of the actor currently under the pointer. Let the native tag
-    // history select the version, including removals, rather than reading ahead.
-    const int FirstLocalBanner=1000000000;
-    readonly Dictionary<string,int> bannerIds=new Dictionary<string,int>();
-    readonly List<string[]> bannerRows=new List<string[]>();
-
-    void AddBanner(Piece piece,string[] row){
-        if(row==null || row.Length<5 || row[1]!=piece.zone || row[2]!=piece.row[1] ||
-           row[3]!=(piece.instance??"0") || BaseNumber(piece.row[2],GAME_TAG.ENCHANTMENT_BANNER_TEXT)!=0)return;
-        string key=String.Join("|",row,4,row.Length-4);
-        int tag;
-        if(!bannerIds.TryGetValue(key,out tag)){
-            tag=FirstLocalBanner+bannerRows.Count;
-            bannerIds.Add(key,tag);
-            bannerRows.Add(row.Skip(4).ToArray());
-        }
-        piece.flags[GAME_TAG.ENCHANTMENT_BANNER_TEXT]=tag;
+    // Combat sends MOD before ATT. Match the exact piece now, reconcile both
+    // sets of sources only once the full frame has arrived.
+    static void ReadModifiers(Piece piece,string[] row){
+        if(row!=null && row.Length>=5 && row[1]==piece.zone && row[2]==piece.row[1] &&
+           row[3]==(piece.instance??"0"))piece.modifiers=row;
     }
     static readonly Dictionary<string,string> buffNames=new Dictionary<string,string>{
         {"TAUNT","嘲讽"},{"DIVINE_SHIELD","圣盾"},{"WINDFURY","风怒"},{"REBORN","复生"},
@@ -637,37 +625,105 @@ public sealed partial class LocalLobby {
         {"MEGA_WINDFURY","超级风怒"},{"CLEAVE","顺劈"},{"IMMUNE","免疫"},{"IMMUNE_ATTACKING","攻击时免疫"},
         {"RESILIENT","坚韧"}
     };
-    string DescribeBanner(int tag,Func<string,string> lookup){
-        if(tag<FirstLocalBanner || tag-FirstLocalBanner>=bannerRows.Count)return null;
-        var lines=new List<string>();
-        foreach(string entry in bannerRows[tag-FirstLocalBanner]){
-            var part=entry.Split(',');
-            long a,b;
-            if(part.Length!=4 || !long.TryParse(part[2],out a) || !long.TryParse(part[3],out b))continue;
-            string kind=part[0],id=part[1],name;
-            if(kind=="KW" || kind=="TEMP_KW"){
-                if(!buffNames.TryGetValue(id,out name))name=id;
-                lines.Add((kind=="TEMP_KW"?"本回合 · ":"获得 · ")+name);
-                continue;
-            }
-            name=id==""?"":lookup(id);
-            if(String.IsNullOrEmpty(name))name=id;
+
+    // Only the presentation type is cached. Values come from the entity's
+    // current history frame, never from the last simulated combat snapshot.
+    sealed class BuffDetail {
+        public string kind,source,definition;
+        public int target;
+        public void Describe(string name,int a,int b,out string title,out string body){
+            string stats=a.ToString("+0;-0;0")+"/"+b.ToString("+0;-0;0");
+            title=String.IsNullOrEmpty(name)?"属性加成":name;
+            body=stats;
             switch(kind){
-                case "DR": lines.Add("亡语 · "+name+(a>1?" ×"+a:""));continue;
-                case "SET": lines.Insert(0,(name==""?"":name+" · ")+"设为 "+a+"/"+b);continue;
-                case "SHOP": name="酒馆加成";break;
-                case "TEMP": name="本回合";break;
-                case "GLOBAL": name="本局加成";break;
-                case "HELD": name="酒馆饰品";break;
-                case "MERGE": name="合成继承";break;
-                case "MAGNET": name="磁力 · "+name;break;
-                case "OTHER": name="其他调整";break;
-                case "ADD": if(name=="")name="属性加成";break;
-                default: continue;
+                case "GIFT": title=null;body=a==0 && b==0?"":"累计 "+stats;break;
+                case "ADD": if(!String.IsNullOrEmpty(name))body="由"+name+"提供 "+stats+"。";break;
+                case "SET": title="属性重置";
+                    body=(String.IsNullOrEmpty(name)?"属性值变为":name+"将属性值变为")+" "+a+"/"+b+"。";break;
+                case "SHOP": title="酒馆加成";body="在酒馆中获得 "+stats+"。";break;
+                case "TEMP": title="临时加成";body="本回合获得 "+stats+"。";break;
+                case "GLOBAL": title="本局加成";body="本局获得 "+stats+"。";break;
+                case "HELD": title="酒馆饰品";body="饰品提供 "+stats+"。";break;
+                case "MERGE": title="合成继承";body="合成金色随从时保留了 "+stats+"。";break;
+                case "MAGNET": body="与"+name+"合体获得 "+stats+"。";break;
+                case "OTHER": title="其他属性调整";body="属性变化 "+stats+"。";break;
+                case "DR": title="亡语";body="获得"+name+"的亡语"+(a>1?" ×"+a:"")+"。";break;
+                case "KW": case "TEMP_KW":
+                    if(!buffNames.TryGetValue(source,out title))title=source;
+                    body=kind=="KW"?"获得"+title+"。":"本回合获得"+title+"。";break;
             }
-            lines.Add(name+" "+a.ToString("+0;-0;0")+"/"+b.ToString("+0;-0;0"));
         }
-        return String.Join("\n",lines.ToArray());
+    }
+    readonly Dictionary<int,BuffDetail> buffDetails=new Dictionary<int,BuffDetail>();
+    static bool VisibleEffect(string id){
+        return HasDefinition(id) && BaseNumber(id,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.ENCHANTMENT &&
+            BaseNumber(id,GAME_TAG.ENCHANTMENT_INVISIBLE)==0;
+    }
+    static string StatEffect(string source){
+        if(source=="")return null;
+        string id=source+"e";
+        if(!VisibleEffect(id) && source.EndsWith("_G",StringComparison.Ordinal))
+            id=source.Substring(0,source.Length-2)+"e";
+        if(!VisibleEffect(id))return null;
+        string format=NumberTemplate(id);
+        return format.Contains("{0}") && format.Contains("{1}")?id:null;
+    }
+    static bool CanShowGiftTotal(string def){
+        // Don't repurpose printed counters or the gift's own effect magnitude.
+        string format=NumberTemplate(def);
+        return BaseNumber(def,numberTags[2])==0 && BaseNumber(def,numberTags[3])==0 &&
+            !format.Contains("{2}") && !format.Contains("{3}") && !format.Contains("@3") && !format.Contains("@4");
+    }
+    void SyncModifiers(PegasusGame.PowerHistory h,Piece host,int owner,List<EnchantmentLink> old,List<EnchantmentLink> active){
+        var mods=host.modifiers;
+        for(int i=4;mods!=null && i<mods.Length;i++){
+            var p=mods[i].Split(',');
+            int a,b;
+            if(p.Length!=4 || !int.TryParse(p[2],out a) || !int.TryParse(p[3],out b))continue;
+            string kind=p[0],source=p[1];
+            bool keyword=kind=="KW" || kind=="TEMP_KW";
+            if(source!="" && (kind=="ADD" || kind=="MAGNET")){
+                var existing=active.FirstOrDefault(x=>x.key.StartsWith(source+"|",StringComparison.Ordinal));
+                if(existing!=null){
+                    if(!existing.dark)continue; // an actual gem or magnetic attachment already owns these stats
+                    if(existing.showTotal){
+                        existing.totalAttack=a;existing.totalHealth=b;
+                        continue;
+                    }
+                }
+            }
+            string def=kind=="ADD"?StatEffect(source):null;
+            bool generic=def==null;
+            if(generic){
+                // A real stat enchantment is required for the native icon and layout.
+                def=VisibleEffect("BG_ShopBuff_Ench")?"BG_ShopBuff_Ench":"BG_TB_006e";
+                if(!VisibleEffect(def))continue;
+            }
+            int dbid=keyword || source==""?0:ModifierDbid(source);
+            if(dbid<=0)dbid=ModifierDbid(host.row[2]);
+            if(dbid<=0)continue;
+            string key="MOD|"+kind+"|"+source+"|"+def+"|"+dbid;
+            var link=old.FirstOrDefault(x=>x.key==key);
+            if(link==null){
+                link=new EnchantmentLink{id=nextId++,key=key};
+                if(generic)buffDetails.Add(link.id,new BuffDetail{kind=kind,source=source,definition=def,target=host.id});
+                Full(h,link.id,def,(int)TAG_CARDTYPE.ENCHANTMENT,owner,0,
+                    Tag(GAME_TAG.ATTACHED,host.id),Tag(GAME_TAG.CREATOR_DBID,dbid),
+                    Tag(GAME_TAG.SPAWN_TIME_COUNT,1),Tag(numberTags[0],a),Tag(numberTags[1],b));
+            }else{
+                old.Remove(link);
+                Delta(h,link.id,GAME_TAG.CONTROLLER,link.owner,owner);
+                Delta(h,link.id,numberTags[0],link.first,a);
+                Delta(h,link.id,numberTags[1],link.second,b);
+            }
+            link.owner=owner;link.first=a;link.second=b;active.Add(link);
+        }
+        foreach(var gift in active.Where(x=>x.showTotal)){
+            Delta(h,gift.id,numberTags[2],gift.lastAttack,gift.totalAttack);
+            Delta(h,gift.id,numberTags[3],gift.lastHealth,gift.totalHealth);
+            gift.lastAttack=gift.totalAttack;gift.lastHealth=gift.totalHealth;
+            gift.totalAttack=gift.totalHealth=0;
+        }
     }
 
     // Optional ATT tail supplied by GIFT_LAYOUTS. The adapter only checks
@@ -690,7 +746,8 @@ public sealed partial class LocalLobby {
     }
     sealed class EnchantmentLink {
         public int id,owner,first,second;
-        public bool dark;
+        public bool dark,showTotal;
+        public int totalAttack,totalHealth,lastAttack,lastHealth;
         public string key;
     }
     readonly Dictionary<string,int> effectCreators=new Dictionary<string,int>();
@@ -753,7 +810,8 @@ public sealed partial class LocalLobby {
                 Delta(h,link.id,numberTags[0],link.first,first);
                 Delta(h,link.id,numberTags[1],link.second,second);
             }else{
-                link=new EnchantmentLink{id=nextId++,key=key,dark=dark};
+                link=new EnchantmentLink{id=nextId++,key=key,dark=dark,showTotal=dark && CanShowGiftTotal(def)};
+                if(link.showTotal)buffDetails.Add(link.id,new BuffDetail{kind="GIFT",source=source,definition=def,target=host.id});
                 if(magnetic && command!=null && command.magnetHost==host.id && command.piece.instance==row[10])
                     effectCreators[key]=command.source;
                 if(gift!=0 && Rows("J").Any(x=>x[1]==row[2] && x[2]==source))effectCreators[key]=gift;
@@ -782,6 +840,7 @@ public sealed partial class LocalLobby {
             }
             link.owner=owner;link.first=first;link.second=second;active.Add(link);
         }
+        SyncModifiers(h,host,owner,old,active);
         RemoveEffects(h,host.id,true);
         Delta(h,host.id,GAME_TAG.HAS_DARK_GIFT,hadGift?1:0,active.Any(x=>x.dark)?1:0);
         if(active.Count!=0)attachments[host.id]=active;
@@ -847,7 +906,7 @@ public sealed partial class LocalLobby {
         if(piece.Unit){
             if(zone!="X"){
                 piece.effects.AddRange(Rows("ATT").Where(x=>x[1]==zone && x[2]==row[1] && x[3]==piece.instance));
-                AddBanner(piece,Rows("MOD").FirstOrDefault(x=>x.Length>=5 && x[1]==zone && x[2]==row[1] && x[3]==(piece.instance??"0")));
+                ReadModifiers(piece,Rows("MOD").FirstOrDefault(x=>x.Length>=5 && x[1]==zone && x[2]==row[1] && x[3]==(piece.instance??"0")));
             }
             if(state!=null && state.Length>=8){
                 // The client uses the source's second tribe and the target's

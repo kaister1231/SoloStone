@@ -41,12 +41,26 @@ public sealed partial class LocalLobby {
         if(row==null)throw new InvalidDataException("Missing gift candidate DBID "+id);
         return int.Parse(row[1]);
     }
+    // GameUtils is unavailable in the packet runner. Source IDs come from
+    // the local QA catalog, including spells and golden cards missing in M.
+    static readonly Dictionary<string,int> sourceIds=new Dictionary<string,int>{
+        {"BG36_106_G",131711},{"BG36_111",131720},{"BG36_301t",132140}
+    };
+    static int ModifierDbid(string id){
+        int dbid;return sourceIds.TryGetValue(id,out dbid)?dbid:0;
+    }
     static int BaseNumber(string id,GAME_TAG tag){int n;return HasDefinition(id) && facts[id].TryGetValue(tag,out n)?n:0;}
     static bool HasDefinition(string id){return facts.ContainsKey(id);}
     static bool HasPrintedTag(string id,GAME_TAG tag){return HasDefinition(id) && facts[id].ContainsKey(tag);}
     static bool SingleSlot(string id){return HasDefinition(id) && builders[id]==7;}
     static string NumberTemplate(string id){return HasDefinition(id)?shapes[id]:"";}
     public static void LoadDefinitions(string path){
+        var index=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"source-ids.tsv");
+        if(File.Exists(index)){
+            foreach(string line in File.ReadLines(index)){
+                var pair=line.Split('\t');sourceIds[pair[0]]=int.Parse(pair[1]);
+            }
+        }
         foreach(var line in File.ReadAllLines(Path.Combine(path,"numeric.tsv"))){
             var r=line.Split('\t');
             var tags=new Dictionary<GAME_TAG,int>();
@@ -437,31 +451,71 @@ public sealed partial class LocalLobby {
             "Initial recruit with selected power and shop");
         t.Do("end");
     }
-    static void CheckBuffBanners(){
-        var t=new LocalLobby();
-        const GAME_TAG tag=GAME_TAG.ENCHANTMENT_BANNER_TEXT;
-        var card="B|0|BG31_327||3|8 / 10||-1|0".Split('|');
+    static void CheckBuffPanels(){
+        if(facts.Count==0)return;
+        var t=new LocalLobby();t.nextId=100;
+        const string gift="BG36_MidGameEffect_000t64t";
+        var card="B|0|BG36_106_G||4|159 / 159||-1|0".Split('|');
         t.Rows("K").Add("K|B|0||41||0|0".Split('|'));
-        var row="MOD|B|0|41|ADD,BG20_GEM,4,6|TEMP,,1,0|KW,TAUNT,1,0".Split('|');
-        t.Rows("MOD").Add(row);
-        var before=t.ReadPiece("B",card);
-        int key=before.flags[tag];
-        Func<string,string> name=id=>id=="BG20_GEM"?"鲜血宝石":id;
-        Require(t.DescribeBanner(key,name)=="鲜血宝石 +4/+6\n本回合 +1/0\n获得 · 嘲讽","Native buff names and totals");
-        Require(t.ReadPiece("B",card).flags[tag]==key && t.DescribeBanner(1,name)==null,"Native keys and unchanged snapshots");
-        t.Rows("MOD")[0]="MOD|B|0|41|ADD,BG20_GEM,4,6".Split('|');
-        var after=t.ReadPiece("B",card);
-        Require(after.flags[tag]!=key && !t.DescribeBanner(after.flags[tag],name).Contains("本回合") &&
-            t.DescribeBanner(key,name).Contains("本回合"),"Stable delayed banner and temporary expiry");
+        t.Rows("ATT").Add(("ATT|B|0|41|0|"+gift+"|133457|0|0|0|41|0|0|G|"+gift+"e||||").Split('|'));
+        t.Rows("MOD").Add(("MOD|B|0|41|ADD,BG36_106_G,48,48|ADD,BG36_111,9,9|ADD,BG36_301t,2,2|ADD,"+gift+",44,44|MERGE,,48,48").Split('|'));
+        var item=t.ReadPiece("B",card);item.id=81;
+        var h=new PegasusGame.PowerHistory();
+        Full(h,item.id,card[2],4,1,1);
+        t.SyncEffects(h,item,1);
+        t.Send(19,h);
+        var links=t.attachments[81];
+        Require(links.Count==5 && !item.flags.ContainsKey(GAME_TAG.ENCHANTMENT_BANNER_TEXT),"Five native panels, no custom banner");
+        int[] creators={133457,131711,131720,132140,131711};
+        int[] amounts={44,48,9,2,48};
+        string[] defs={gift+"e","BG36_106e","BG36_111e","BG36_301te"};
+        for(int n=0;n<links.Count;n++){
+            int id=links[n].id,slot=n==0?2:0;
+            Require((n>=defs.Length || t.names[id]==defs[n]) && t.Value(id,GAME_TAG.ATTACHED)==81 &&
+                t.Value(id,GAME_TAG.CREATOR_DBID)==creators[n] && t.Value(id,numberTags[slot])==amounts[n] &&
+                t.Value(id,numberTags[slot+1])==amounts[n],"Buff source portrait, definition and amount "+n);
+        }
+        string title,body;
+        t.buffDetails[links[0].id].Describe(null,44,44,out title,out body);
+        Require(title==null && body=="累计 +44/+44" && t.Value(links[0].id,GAME_TAG.IS_NIGHTMARE_BONUS)==1 &&
+            !t.buffDetails.ContainsKey(links[1].id),"Gift keeps its own title and rules, named enchantments use client definitions");
+        t.buffDetails[links[4].id].Describe(null,48,48,out title,out body);
+        Require(title=="合成继承" && body.Contains("+48/+48"),"Inherited contribution gets a named native panel");
+        var bodies=new HashSet<string>();
+        foreach(string kind in new[]{"SHOP","TEMP","MERGE","GLOBAL","HELD","OTHER","ADD"}){
+            var detail=new BuffDetail{kind=kind,source=""};
+            detail.Describe(null,4,4,out title,out body);
+            Require(!String.IsNullOrEmpty(title) && body.Contains("+4/+4") && bodies.Add(body),
+                "Distinct native stack keys for equal stat totals "+kind);
+        }
+        int changed=links[2].id,originalGift=links[0].id;
+        h=new PegasusGame.PowerHistory();
+        t.SyncEffects(h,item,1);
+        Require(h.List.Count==0,"No duplicate hover links");
+        item.modifiers[5]="ADD,BG36_111,15,20";
+        t.SyncEffects(h,item,1);
+        Require(h.List.Count==2 && h.List.All(x=>x.HasTagChange && x.TagChange.Entity==changed) &&
+            h.List.Select(x=>x.TagChange.Value).SequenceEqual(new[]{15,20}),"Refresh only changed contribution");
+        h=new PegasusGame.PowerHistory();
+        item.modifiers=null;
+        t.SyncEffects(h,item,1);
+        Require(t.attachments[81].Single().id==originalGift && h.List.Count(x=>x.HasTagChange &&
+            x.TagChange.Entity==originalGift && x.TagChange.Value==0)==2,"Gift total expires independently");
         t.Rows("K")[0][4]="42";
-        var swapped=t.ReadPiece("B",card);
-        Require(!swapped.flags.ContainsKey(tag),"Replacement inherited a previous banner");
-        var combat=t.ReadPiece("X",card,"K|X|0||41||0|0".Split('|'));
-        t.AddBanner(combat,"MOD|X|0|41|SET,,5,6|MERGE,,2,1".Split('|'));
-        Require(t.DescribeBanner(combat.flags[tag],name)=="设为 5/6\n合成继承 +2/+1","Combat snapshot and stat reset");
+        var swapped=t.ReadPiece("B",card);swapped.id=81;
+        t.SyncEffects(h,swapped,1);
+        Require(swapped.modifiers==null && !t.attachments.ContainsKey(81),"Replacement inherited a previous hover list");
+        var combat=t.ReadPiece("X",card,"K|X|0||41||0|0".Split('|'));combat.id=82;
+        ReadModifiers(combat,"MOD|X|0|41|SET,,5,6|TEMP,,2,1|KW,TAUNT,1,0".Split('|'));
+        t.SyncEffects(h,combat,2);
+        Require(t.attachments[82].Count==3 && t.attachments[82].All(l=>l.owner==2),"Combat modifiers belong to combat actor");
+        Require(t.attachments[82].All(l=>t.buffDetails[l.id].target==82),"Panel belongs to current host");
+        t.buffDetails[t.attachments[82][2].id].Describe(null,1,0,out title,out body);
+        Require(title=="嘲讽" && body.Contains(title),"Keyword label");
+        Console.WriteLine("Native hover: five effects on 159/159, portrait sources, gift total, stacking, updates and replacement OK");
     }
     static void CheckDemoHints(){
-        CheckBuffBanners();
+        CheckBuffPanels();
         var t=new LocalLobby();
         t.Rows("GLOW").Add("GLOW|H|0".Split('|'));
         t.Rows("GLOW").Add("GLOW|B|0".Split('|'));
@@ -477,6 +531,10 @@ public sealed partial class LocalLobby {
         var data=new PegasusGame.PowerHistory();
         t.SyncEffects(data,item,1);
         var gem=data.List.Single(e=>e.HasFullEntity && e.FullEntity.Name=="BG20_GEMe").FullEntity;
+        item.modifiers="MOD|B|0|41|ADD,BG20_GEM,6,8".Split('|');
+        var repeat=new PegasusGame.PowerHistory();
+        t.SyncEffects(repeat,item,1);
+        Require(repeat.List.Count==0 && t.attachments[81].Count==1,"Gem total displayed exactly once");
         Require(gem.Tags.Any(z=>z.Name==(int)GAME_TAG.ATTACHED && z.Value==81) &&
                 gem.Tags.Any(z=>z.Name==(int)numberTags[0] && z.Value==6) &&
                 gem.Tags.Any(z=>z.Name==(int)numberTags[1] && z.Value==8),"Blood gem enchantment totals");
@@ -1411,7 +1469,10 @@ public sealed partial class LocalLobby {
                 Require(mag.latest.Where(e=>e.HasTagChange && e.TagChange.Entity==source.id && e.TagChange.Tag==(int)GAME_TAG.ZONE)
                     .Select(e=>e.TagChange.Value).SequenceEqual(new[]{1,6}),"Magnetic landing and merge");
                 if(HasDefinition("BG_DEEP_015e")){
-                    int link=mag.attachments[target.id].Single().id;
+                    var links=mag.attachments[target.id];
+                    Require(!links.Any(x=>x.key.StartsWith("MOD|MAGNET|",StringComparison.Ordinal)),
+                        "Magnet attachment has no second stat panel");
+                    int link=links.Single(x=>mag.Value(x.id,GAME_TAG.MAGNETIC)==1).id;
                     Require(mag.Value(link,GAME_TAG.CREATOR)==source.id && mag.Value(link,GAME_TAG.ATTACHED)==target.id &&
                         mag.Value(link,GAME_TAG.MAGNETIC)==1 && mag.Value(link,numberTags[0])==source.Attack &&
                         mag.Value(link,numberTags[1])==source.Health,"One magnetic enchantment");

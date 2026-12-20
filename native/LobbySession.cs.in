@@ -189,7 +189,6 @@ public sealed partial class LocalLobby {
         WatchGift(h,typeof(TooltipPanelManager),"SetupKeywordPanelIfNecessary","GiftKeyword");
         WatchGift(h,typeof(EnchantmentBanner),"UpdateEnchantments","GiftBanner");
         WatchGift(h,typeof(BigCardEnchantmentPanel),"Show","GiftPanel");
-        WatchGift(h,typeof(BigCardEnchantmentPanel),"OnEnchantmentCardDefLoaded","GiftLoaded");
         WatchGift(h,typeof(BigCardEnchantmentPanel),"SetEnchantmentAsset","GiftAsset");
         AppDomain.CurrentDomain.UnhandledException+=Unhandled;
         AppDomain.CurrentDomain.ProcessExit+=ProcessExit;
@@ -302,16 +301,25 @@ public sealed partial class LocalLobby {
                 " bone="+(actor!=null && actor.FindBone("EnchantmentTooltip")!=null)+" active="+banner.IsBannerVisible());
         }catch(Exception ex){host.GiftLog("view unavailable "+ex.GetType().Name);}
     }
-    static void GiftLoaded(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"definition callback");}
+    static void GiftLoaded(BigCardEnchantmentPanel __instance){
+        string title,body;
+        if(__instance!=null && ReadBuffDetail(__instance.GetEnchantment(),out title,out body) && title!=null)
+            __instance.m_HeaderText.Text=title;
+        GiftPanelState(__instance,"definition callback");
+    }
     static void GiftPanel(BigCardEnchantmentPanel __instance){GiftPanelState(__instance,"show");}
     static void GiftAsset(BigCardEnchantmentPanel __instance,bool __result){
         GiftPanelState(__instance,"asset="+__result);
     }
     static void GiftPanelState(BigCardEnchantmentPanel panel,string stage){
-        if(host==null || !host.sessionOpen || host.giftReads.Count>=96)return;
+        if(host==null || !host.sessionOpen)return;
         try{
             var e=panel.GetEnchantment();
-            if(e!=null && e.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)!=0)
+            if(e!=null && host.observeInput && e.GetTag(GAME_TAG.ATTACHED)>0)
+                host.Trace("Hover panel "+stage+" effect="+e.GetEntityId()+"/"+e.GetCardId()+
+                    " host="+e.GetTag(GAME_TAG.ATTACHED)+" creatorDbid="+e.GetTag(GAME_TAG.CREATOR_DBID)+
+                    " active="+panel.gameObject.activeInHierarchy);
+            if(e!=null && host.giftReads.Count<96 && e.GetTag(GAME_TAG.IS_NIGHTMARE_BONUS)!=0)
                 host.GiftLog("panel "+stage+" host="+e.GetTag(GAME_TAG.ATTACHED)+" effect="+e.GetEntityId()+"/"+e.GetCardId()+
                     " active="+panel.gameObject.activeInHierarchy);
         }catch(Exception ex){host.GiftLog("panel unavailable "+ex.GetType().Name);}
@@ -409,22 +417,38 @@ public sealed partial class LocalLobby {
             manager.IsBattlegroundsTutorial();
     }
     static bool AllowDraftIntroduction(){return AllowIntroduction() || !host.drafting;}
-    // Resolve only our offline banner keys. Native placement, existing effects
-    // (gifts, gems, magnetic attachments) and the hover lifecycle stay intact.
-    static bool LocalBuffText(Entity __instance,ref string __result){
-        if(!Table || __instance==null)return true;
-        int tag=__instance.GetTag(GAME_TAG.ENCHANTMENT_BANNER_TEXT);
-        if(tag<FirstLocalBanner)return true;
-        string text=host.DescribeBanner(tag,delegate(string id){
-            var def=DefLoader.Get().GetEntityDef(id);
-            return def==null?id:Plain(def.GetName());
-        });
-        if(text==null)return true;
-        __result=text;
-        return false;
+    static int ModifierDbid(string id){
+        return HasDefinition(id)?GameUtils.TranslateCardIdToDbId(id):0;
+    }
+    static bool ReadBuffDetail(Entity e,out string title,out string body){
+        title=body=null;
+        BuffDetail detail;
+        if(host==null || !host.sessionOpen || e==null ||
+           !host.buffDetails.TryGetValue(e.GetEntityId(),out detail) || !Table ||
+           e.GetCardId()!=detail.definition || e.GetTag(GAME_TAG.ATTACHED)!=detail.target)return false;
+        string name=null;
+        bool gift=detail.kind=="GIFT";
+        if(!gift && detail.source!="" && detail.kind!="KW" && detail.kind!="TEMP_KW"){
+            var source=DefLoader.Get().GetEntityDef(detail.source);
+            if(source!=null)name=Plain(source.GetName());
+        }
+        int slot=gift?2:0;
+        detail.Describe(name,e.GetTag(numberTags[slot]),e.GetTag(numberTags[slot+1]),out title,out body);
+        return true;
+    }
+    // The client groups rows by (definition, card text) BEFORE building the
+    // panels. Resolve fallback text here so equal amounts from distinct kinds
+    // don't collapse. Real stat enchantments never enter this lookup.
+    static void LocalBuffBody(Entity __instance,ref string __result){
+        string title,body;
+        if(ReadBuffDetail(__instance,out title,out body) && body!="")
+            __result=title==null?__result+"\n"+body:body;
     }
     static void InstallTable(Harmony h){
-        Hook(h,typeof(Entity),"GetCustomEnchantmentBannerText","LocalBuffText");
+        h.Patch(AccessTools.DeclaredMethod(typeof(Entity),"GetCardTextInHand",Type.EmptyTypes),
+            postfix:new HarmonyMethod(Need(typeof(LocalLobby),"LocalBuffBody")));
+        h.Patch(Need(typeof(BigCardEnchantmentPanel),"OnEnchantmentCardDefLoaded"),
+            postfix:new HarmonyMethod(Need(typeof(LocalLobby),"GiftLoaded")));
         Hook(h,typeof(MulliganManager),"ShowRerollButtonFTUENotificationIfNeeded","AllowDraftIntroduction");
         Hook(h,AccessTools.TypeByName("BattlegroundsGuideButton"),"StartGuideTutorial","AllowIntroduction");
         Hook(h,typeof(BattlegroundsShopChoice),"StartTimewarpedTavernTutorial","AllowIntroduction");

@@ -124,7 +124,7 @@ public sealed partial class LocalLobby {
             if(r[0]=="A"){frame.strikes.Add(r);continue;}
             if(r[0]=="MOD"){
                 Fighter unit;
-                if(r.Length>=5 && frame.units.TryGetValue(r[3],out unit))AddBanner(unit.piece,r);
+                if(r.Length>=5 && frame.units.TryGetValue(r[3],out unit))ReadModifiers(unit.piece,r);
                 continue;
             }
             if(r[0]=="ATT"){frame.units[r[3]].piece.effects.Add(r);continue;}

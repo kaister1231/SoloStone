@@ -84,6 +84,13 @@ if ($Admission) {
 }
 & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 "/out:$exe" "/r:$managed\Assembly-CSharp.dll" "/r:$managed\blizzard.bgsclient.dll" $src
 if ($LASTEXITCODE -ne 0) {throw "Table checks did not compile"}
+# Use the explicitly supplied test catalog for portrait IDs outside the shop
+# pool. Only the isolated QA runner reads this file, never the plugin.
+if ($Definitions -and $env:SOLOSTONE_TAVERN_TEST_CATALOG) {
+    $index = Join-Path $OutputDirectory 'source-ids.tsv'
+    $catalog = Get-Content -LiteralPath $env:SOLOSTONE_TAVERN_TEST_CATALOG -Raw -Encoding UTF8 | ConvertFrom-Json
+    $catalog.cards | ForEach-Object { $_.id + [char]9 + $_.dbf } | Set-Content -LiteralPath $index -Encoding UTF8
+}
 & $exe @inputs
 if ($ProbeGames) {Complete-TableProbe $LASTEXITCODE; return}
 if ($LASTEXITCODE -ne 0) {throw "Table checks failed"}
