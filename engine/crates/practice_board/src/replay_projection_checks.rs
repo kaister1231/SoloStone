@@ -67,7 +67,7 @@ fn decode(rows: &str) -> Option<Vec<Frame<'_>>> {
             }
             ["A", a, b] => frame.attacks.push((a.parse().ok()?, b.parse().ok()?)),
             [
-                "ATT" | "DEITY_IN" | "AWAKEN" | "RALLY" | "SIGIL" | "GAIN",
+                "ATT" | "MOD" | "DEITY_IN" | "AWAKEN" | "RALLY" | "SIGIL" | "GAIN",
                 ..,
             ] => {}
             _ => return None,

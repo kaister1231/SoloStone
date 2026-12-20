@@ -482,7 +482,7 @@ public sealed partial class LocalLobby {
         // Opponent heroes are assigned only once the opening choices finish.
         if(M(1)!=0)Standings(h,true);
         if(finisher>0 && ourHero<HeroFirst)SetTag(h,ourHero,GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher);
-        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();giftOfferSource=0;temporary.Clear();
+        replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;bannerIds.Clear();bannerRows.Clear();attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();giftOfferSource=0;temporary.Clear();
         if(ourHero>=HeroFirst)EndDraft(h);
         OpenRecruit(h);
     }
@@ -612,6 +612,64 @@ public sealed partial class LocalLobby {
         return slot!=0?slot:fallback;
     }
     static bool IsBattlecry(string id){return HasPrintedTag(id,GAME_TAG.BATTLECRY);}
+    // Store immutable, per-match snapshots. In combat the simulator can be many
+    // frames ahead of the actor currently under the pointer. Let the native tag
+    // history select the version, including removals, rather than reading ahead.
+    const int FirstLocalBanner=1000000000;
+    readonly Dictionary<string,int> bannerIds=new Dictionary<string,int>();
+    readonly List<string[]> bannerRows=new List<string[]>();
+
+    void AddBanner(Piece piece,string[] row){
+        if(row==null || row.Length<5 || row[1]!=piece.zone || row[2]!=piece.row[1] ||
+           row[3]!=(piece.instance??"0") || BaseNumber(piece.row[2],GAME_TAG.ENCHANTMENT_BANNER_TEXT)!=0)return;
+        string key=String.Join("|",row,4,row.Length-4);
+        int tag;
+        if(!bannerIds.TryGetValue(key,out tag)){
+            tag=FirstLocalBanner+bannerRows.Count;
+            bannerIds.Add(key,tag);
+            bannerRows.Add(row.Skip(4).ToArray());
+        }
+        piece.flags[GAME_TAG.ENCHANTMENT_BANNER_TEXT]=tag;
+    }
+    static readonly Dictionary<string,string> buffNames=new Dictionary<string,string>{
+        {"TAUNT","嘲讽"},{"DIVINE_SHIELD","圣盾"},{"WINDFURY","风怒"},{"REBORN","复生"},
+        {"VENOMOUS","烈毒"},{"POISONOUS","剧毒"},{"STEALTH","潜行"},{"MAGNETIC","磁力"},
+        {"MEGA_WINDFURY","超级风怒"},{"CLEAVE","顺劈"},{"IMMUNE","免疫"},{"IMMUNE_ATTACKING","攻击时免疫"},
+        {"RESILIENT","坚韧"}
+    };
+    string DescribeBanner(int tag,Func<string,string> lookup){
+        if(tag<FirstLocalBanner || tag-FirstLocalBanner>=bannerRows.Count)return null;
+        var lines=new List<string>();
+        foreach(string entry in bannerRows[tag-FirstLocalBanner]){
+            var part=entry.Split(',');
+            long a,b;
+            if(part.Length!=4 || !long.TryParse(part[2],out a) || !long.TryParse(part[3],out b))continue;
+            string kind=part[0],id=part[1],name;
+            if(kind=="KW" || kind=="TEMP_KW"){
+                if(!buffNames.TryGetValue(id,out name))name=id;
+                lines.Add((kind=="TEMP_KW"?"本回合 · ":"获得 · ")+name);
+                continue;
+            }
+            name=id==""?"":lookup(id);
+            if(String.IsNullOrEmpty(name))name=id;
+            switch(kind){
+                case "DR": lines.Add("亡语 · "+name+(a>1?" ×"+a:""));continue;
+                case "SET": lines.Insert(0,(name==""?"":name+" · ")+"设为 "+a+"/"+b);continue;
+                case "SHOP": name="酒馆加成";break;
+                case "TEMP": name="本回合";break;
+                case "GLOBAL": name="本局加成";break;
+                case "HELD": name="酒馆饰品";break;
+                case "MERGE": name="合成继承";break;
+                case "MAGNET": name="磁力 · "+name;break;
+                case "OTHER": name="其他调整";break;
+                case "ADD": if(name=="")name="属性加成";break;
+                default: continue;
+            }
+            lines.Add(name+" "+a.ToString("+0;-0;0")+"/"+b.ToString("+0;-0;0"));
+        }
+        return String.Join("\n",lines.ToArray());
+    }
+
     // Optional ATT tail supplied by GIFT_LAYOUTS. The adapter only checks
     // the local definition type and applies the specified script slots.
     const int GiftKind=13,GiftDefinition=14,EffectSlots=15,SourceSlots=17;
@@ -787,7 +845,10 @@ public sealed partial class LocalLobby {
             }
         }
         if(piece.Unit){
-            if(zone!="X")piece.effects.AddRange(Rows("ATT").Where(x=>x[1]==zone && x[2]==row[1] && x[3]==piece.instance));
+            if(zone!="X"){
+                piece.effects.AddRange(Rows("ATT").Where(x=>x[1]==zone && x[2]==row[1] && x[3]==piece.instance));
+                AddBanner(piece,Rows("MOD").FirstOrDefault(x=>x.Length>=5 && x[1]==zone && x[2]==row[1] && x[3]==(piece.instance??"0")));
+            }
             if(state!=null && state.Length>=8){
                 // The client uses the source's second tribe and the target's
                 // actual tribes to predict the magnetic beam before any drop.

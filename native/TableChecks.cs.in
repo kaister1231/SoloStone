@@ -437,7 +437,31 @@ public sealed partial class LocalLobby {
             "Initial recruit with selected power and shop");
         t.Do("end");
     }
+    static void CheckBuffBanners(){
+        var t=new LocalLobby();
+        const GAME_TAG tag=GAME_TAG.ENCHANTMENT_BANNER_TEXT;
+        var card="B|0|BG31_327||3|8 / 10||-1|0".Split('|');
+        t.Rows("K").Add("K|B|0||41||0|0".Split('|'));
+        var row="MOD|B|0|41|ADD,BG20_GEM,4,6|TEMP,,1,0|KW,TAUNT,1,0".Split('|');
+        t.Rows("MOD").Add(row);
+        var before=t.ReadPiece("B",card);
+        int key=before.flags[tag];
+        Func<string,string> name=id=>id=="BG20_GEM"?"鲜血宝石":id;
+        Require(t.DescribeBanner(key,name)=="鲜血宝石 +4/+6\n本回合 +1/0\n获得 · 嘲讽","Native buff names and totals");
+        Require(t.ReadPiece("B",card).flags[tag]==key && t.DescribeBanner(1,name)==null,"Native keys and unchanged snapshots");
+        t.Rows("MOD")[0]="MOD|B|0|41|ADD,BG20_GEM,4,6".Split('|');
+        var after=t.ReadPiece("B",card);
+        Require(after.flags[tag]!=key && !t.DescribeBanner(after.flags[tag],name).Contains("本回合") &&
+            t.DescribeBanner(key,name).Contains("本回合"),"Stable delayed banner and temporary expiry");
+        t.Rows("K")[0][4]="42";
+        var swapped=t.ReadPiece("B",card);
+        Require(!swapped.flags.ContainsKey(tag),"Replacement inherited a previous banner");
+        var combat=t.ReadPiece("X",card,"K|X|0||41||0|0".Split('|'));
+        t.AddBanner(combat,"MOD|X|0|41|SET,,5,6|MERGE,,2,1".Split('|'));
+        Require(t.DescribeBanner(combat.flags[tag],name)=="设为 5/6\n合成继承 +2/+1","Combat snapshot and stat reset");
+    }
     static void CheckDemoHints(){
+        CheckBuffBanners();
         var t=new LocalLobby();
         t.Rows("GLOW").Add("GLOW|H|0".Split('|'));
         t.Rows("GLOW").Add("GLOW|B|0".Split('|'));

@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -14,6 +15,8 @@ internal sealed class PlayerForm : Form
     private readonly Button inspect = new Button();
     private readonly Button chooseRoot = new Button();
     private readonly Button chooseFile = new Button();
+    private readonly Button importSeed = new Button();
+    private readonly ComboBox seeds = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly Button play = new Button();
     private readonly Button recover = new Button();
     private readonly Button notices = new Button();
@@ -37,12 +40,12 @@ internal sealed class PlayerForm : Form
         BackColor = Color.FromArgb(247, 249, 248);
         ForeColor = Color.FromArgb(29,57,58);
         MinimumSize = new Size(520, 510);
-        ClientSize = new Size(696, 504);
+        ClientSize = new Size(696, 600);
 
         var page = new TableLayoutPanel
         {
             Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(24,18,24,18),
-            ColumnCount = 1, RowCount = 10
+            ColumnCount = 1, RowCount = 12
         };
         page.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         for (int i = 0; i < page.RowCount; i++)
@@ -92,16 +95,25 @@ internal sealed class PlayerForm : Form
 
         page.Controls.Add(Copy(T(
             "程序使用你选择的本地文件，无下载或生成步骤。启动时会临时添加或替换离线插件。退出游戏和 SoloStone 后会还原，异常退出后可手动恢复。",
-            "The app uses your local file without a download or generation step. It temporarily adds or replaces the offline plugin for the session. Close both the game and SoloStone to restore it. Use recovery after an interrupted session.")), 0, 7);
+            "The app uses your local file without a download or generation step. It temporarily adds or replaces the offline plugin for the session. Close both the game and SoloStone to restore it. Use recovery after an interrupted session.")), 0, 9);
+        Configure(importSeed, T("导入战棋种子", "Import BG seeds"), ImportSeeds);
+        seeds.AccessibleName = T("开局时间和种子", "Match time and seed");
+        seeds.Items.Add(T("随机种子（默认）", "Random seed (default)"));
+        seeds.SelectedIndex = 0;
+        var seedRow = Buttons(importSeed);
+        seedRow.Controls.Add(seeds);
+        page.Controls.Add(seedRow, 0, 7);
+        page.Controls.Add(Copy(T("可选。仅首局使用所选种子，离线卡池、商店顺序和对手可能与原局不同。",
+            "Optional. First game only. The offline pool, shop order and opponents can differ.")), 0, 8);
         Configure(play, T("打开离线版", "Open offline practice"), StartPlay);
         play.FlatAppearance.BorderColor = Color.FromArgb(11,101,91);
         Configure(recover, T("恢复插件", "Recover plugin"), Restore);
         Configure(notices, T("许可与声明", "Licenses and notices"), ShowNotices);
-        page.Controls.Add(Buttons(play, recover, notices), 0, 8);
+        page.Controls.Add(Buttons(play, recover, notices), 0, 10);
         FormatLabel(status);
         status.ForeColor = Color.FromArgb(11,101,91);
         status.AccessibleName = T("操作状态", "Operation status");
-        page.Controls.Add(status, 0, 9);
+        page.Controls.Add(status, 0, 11);
 
         page.SizeChanged += delegate
         {
@@ -156,6 +168,7 @@ internal sealed class PlayerForm : Form
 
     private void UpdateControls()
     {
+        importSeed.Enabled = seeds.Enabled = !busy;
         inspect.Enabled = chooseRoot.Enabled = chooseFile.Enabled = notices.Enabled = !busy;
         play.Enabled = !busy && hostReady && catalogReady && !pending;
         play.BackColor = play.Enabled ? Color.FromArgb(11,101,91) : Color.FromArgb(230,237,236);
@@ -284,14 +297,110 @@ internal sealed class PlayerForm : Form
         });
     }
 
+    internal sealed class LogSeed
+    {
+        internal readonly uint Value;
+        private readonly string time;
+        internal LogSeed(string time, uint value) { this.time = time; Value = value; }
+        public override string ToString() { return time + "   ·   " + Value.ToString(CultureInfo.InvariantCulture); }
+    }
+
+    // The second PowerTaskList rendering duplicates GameState. Keep only the
+    // initial GameEntity tag and never carry a mode or seed across CREATE_GAME.
+    internal static List<LogSeed> ReadSeeds(TextReader reader)
+    {
+        var matches = new List<LogSeed>();
+        string time = null, line;
+        uint? seed = null;
+        bool gameEntity = false;
+        const string power = " GameState.DebugPrintPower() - ";
+        const string game = " GameState.DebugPrintGame() - ";
+        const string field = "tag=GAME_SEED value=";
+        while ((line = reader.ReadLine()) != null)
+        {
+            int p = line.IndexOf(power, StringComparison.Ordinal);
+            if (p >= 0)
+            {
+                string data = line.Substring(p + power.Length).Trim();
+                if (data == "CREATE_GAME")
+                {
+                    time = p >= 10 ? line.Substring(2, 8) : "";
+                    TimeSpan clock;
+                    if (!TimeSpan.TryParseExact(time, @"hh\:mm\:ss", CultureInfo.InvariantCulture, out clock)) time = "--:--:--";
+                    seed = null;
+                    gameEntity = false;
+                }
+                else if (time != null && data.StartsWith("GameEntity EntityID=", StringComparison.Ordinal))
+                    gameEntity = true;
+                else if (gameEntity && data.StartsWith(field, StringComparison.Ordinal))
+                {
+                    uint value;
+                    if (seed.HasValue || !uint.TryParse(data.Substring(field.Length), NumberStyles.None,
+                        CultureInfo.InvariantCulture, out value)) time = null;
+                    else seed = value;
+                }
+                else if (!data.StartsWith("tag=", StringComparison.Ordinal)) gameEntity = false;
+            }
+            else if (time != null && (p = line.IndexOf(game, StringComparison.Ordinal)) >= 0)
+            {
+                string data = line.Substring(p + game.Length).Trim();
+                if (!data.StartsWith("GameType=", StringComparison.Ordinal)) continue;
+                if (data == "GameType=GT_BATTLEGROUNDS" && seed.HasValue)
+                    matches.Add(new LogSeed(time, seed.Value));
+                time = null;
+                gameEntity = false;
+            }
+        }
+        matches.Reverse();
+        return matches;
+    }
+
+    internal static List<LogSeed> LoadSeeds(string path)
+    {
+        using (var file = File.Open(Player.LocalPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var reader = new StreamReader(file))
+            return ReadSeeds(reader);
+    }
+
+    private async void ImportSeeds(object sender, EventArgs args)
+    {
+        string path;
+        using (var picker = new OpenFileDialog {
+            Title = T("选择炉石 Logs 下的 Power.log 或 Power_old.log", "Choose a Power log from Hearthstone's Logs folder"),
+            Filter = "Power.log / Power_old.log|Power*.log|*.log|*.log", RestoreDirectory = true })
+        {
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            path = picker.FileName;
+        }
+        seeds.SelectedIndex = 0;
+        await Run(T("正在本机读取战棋种子…", "Reading Battlegrounds seeds locally…"), async delegate
+        {
+            var entries = await Task.Run(delegate { return LoadSeeds(path); });
+            seeds.BeginUpdate();
+            try
+            {
+                while (seeds.Items.Count > 1) seeds.Items.RemoveAt(seeds.Items.Count - 1);
+                seeds.Items.AddRange(entries.ToArray());
+                seeds.SelectedIndex = entries.Count > 0 ? 1 : 0;
+            }
+            finally { seeds.EndUpdate(); }
+            status.Text = entries.Count == 0
+                ? T("没有找到带 GAME_SEED 的单人战棋记录，仍使用随机种子。", "No solo Battlegrounds GAME_SEED found. Using a random seed.")
+                : T("已选最近一局，可在列表切换。", "Latest match selected. Choose another in the list.");
+        });
+    }
+
     private async void StartPlay(object sender, EventArgs args)
     {
         if (!play.Enabled) return;
         string path = catalog.Text;
+        var selected = seeds.SelectedItem as LogSeed;
         await Run(T("正在准备离线对局…", "Preparing the offline session…"), async delegate
         {
             var progress = new Progress<string>(delegate(string line) { status.Text = line; });
-            await Task.Run(delegate { Player.Play(path, ((IProgress<string>)progress).Report); });
+            await Task.Run(delegate { Player.Play(path, ((IProgress<string>)progress).Report,
+                selected == null ? (uint?)null : selected.Value); });
+            seeds.SelectedIndex = 0;
             status.Text = T("离线对局已结束。", "Offline session finished.");
         });
     }

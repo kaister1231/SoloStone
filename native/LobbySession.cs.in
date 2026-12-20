@@ -409,7 +409,22 @@ public sealed partial class LocalLobby {
             manager.IsBattlegroundsTutorial();
     }
     static bool AllowDraftIntroduction(){return AllowIntroduction() || !host.drafting;}
+    // Resolve only our offline banner keys. Native placement, existing effects
+    // (gifts, gems, magnetic attachments) and the hover lifecycle stay intact.
+    static bool LocalBuffText(Entity __instance,ref string __result){
+        if(!Table || __instance==null)return true;
+        int tag=__instance.GetTag(GAME_TAG.ENCHANTMENT_BANNER_TEXT);
+        if(tag<FirstLocalBanner)return true;
+        string text=host.DescribeBanner(tag,delegate(string id){
+            var def=DefLoader.Get().GetEntityDef(id);
+            return def==null?id:Plain(def.GetName());
+        });
+        if(text==null)return true;
+        __result=text;
+        return false;
+    }
     static void InstallTable(Harmony h){
+        Hook(h,typeof(Entity),"GetCustomEnchantmentBannerText","LocalBuffText");
         Hook(h,typeof(MulliganManager),"ShowRerollButtonFTUENotificationIfNeeded","AllowDraftIntroduction");
         Hook(h,AccessTools.TypeByName("BattlegroundsGuideButton"),"StartGuideTutorial","AllowIntroduction");
         Hook(h,typeof(BattlegroundsShopChoice),"StartTimewarpedTavernTutorial","AllowIntroduction");

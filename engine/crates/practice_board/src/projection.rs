@@ -7,6 +7,9 @@ use super::exports::{Records, SHOP_DROP};
 #[cfg(test)]
 use {taverngym::RulesConfig, tavern_session::PRESET};
 
+#[path = "hover.rs"]
+mod hover;
+
 #[cfg(test)]
 #[path = "effect_checks.rs"]
 mod effect_checks;
@@ -220,6 +223,7 @@ fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8,counts:Option<Gift
     let upgrade=d.golden.map_or(0,|id|db().get(id).dbf);
     let normal=d.normal.map_or(0,|id|db().get(id).dbf);
     writeln!(s,"K|{zone}|{i}|{state}|{}|{races}|{upgrade}|{normal}",m.eid).ok()?;
+    hover::write_changes(s,zone,i,m)?;
     // Gems live on the instance as cumulative deltas, outside m.attached.
     if m.gems>0 && let Some(gem)=db().find("BG20_GEM") {
         writeln!(s,"ATT|{zone}|{i}|{}|{}|BG20_GEM|{}|{}|0|0|{}|0|0|GEM||{}|{}",

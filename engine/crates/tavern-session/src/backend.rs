@@ -99,10 +99,13 @@ impl Rules for Position {
             taverngym::COMBAT_NS.set(0);
             taverngym::FRAME_NS.set(0);
         }
-        if record {
+        // StatMod attribution is gated by record_log even during recruitment.
+        // Keep this local to the native transaction, never enable it for policy sims.
+        let capture = record || mode == Mode::Lobby;
+        if capture {
             self.game.cfg.record_log = true;
         }
-        record.then_some(logging)
+        capture.then_some(logging)
     }
 
     fn settle(&mut self, logging: &Self::Capture, advanced: bool, step: &mut Step) {
@@ -116,6 +119,10 @@ impl Rules for Position {
         step.frames_ns = taverngym::FRAME_NS.get();
         if let Some(previous) = logging {
             g.cfg.record_log = *previous;
+            if !previous {
+                // The UI reads per-instance modifiers, not the textual event log.
+                g.log.clear();
+            }
         }
     }
 
@@ -124,7 +131,6 @@ impl Rules for Position {
             for r in &mut self.game.last_combats {
                 r.frames.clear();
             }
-            self.game.log.clear();
         }
     }
 }
