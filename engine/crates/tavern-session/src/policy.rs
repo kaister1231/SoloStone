@@ -6,8 +6,32 @@ use taverngym::{
 
 include!("intervene.rs");
 
-// Use the frozen strategy on every seat, including the legacy policy command.
 pub(crate) fn ai(g: &mut Game, p: usize) -> Action {
+    let base = legacy(g, p);
+    // Keep seat zero (including the policy command) on the original policy.
+    // With a body in play, invest the second turn in a better next shop.
+    // Don't preempt card plays, choices or a hero-specific action.
+    if p == 0 || g.turn != 2 || !matches!(base, Action::Buy(_) | Action::Refresh | Action::EndTurn)
+    {
+        return base;
+    }
+    let pl = &g.players[p];
+    if pl.tier == 1
+        && pl.pending.is_empty()
+        && !pl.board.is_empty()
+        && pl.actions_this_turn < 40
+        && g.legal_mask(p)[Action::Upgrade.encode()]
+    {
+        return Action::Upgrade;
+    }
+    base
+}
+
+#[cfg(test)]
+#[path = "bot_checks.rs"]
+mod bot_checks;
+
+fn legacy(g: &mut Game, p: usize) -> Action {
     let base = bot::choose_action(g, p);
     intervene(g, p, base, 47)
 }
