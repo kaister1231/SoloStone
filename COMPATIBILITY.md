@@ -6,9 +6,13 @@ Match the build label on your installer to the heading below. Each catalog link 
 
 ## M26
 
+Demo 2 installs into its own `%LOCALAPPDATA%\TavernPractice\M26.2` folder. Close both launchers and recover any pending plugin swap with the original version first. The [previous installer](https://github.com/kaister1231/SoloStone/releases/tag/m26-demo.1) and its M26 folder remain usable. Only run one version at a time.
+
+第 2 版使用独立目录 `%LOCALAPPDATA%\TavernPractice\M26.2`。如有待还原的插件，先用原启动器恢复。关闭旧版后直接安装新版。旧版目录保留，请勿同时运行两版。
+
 | Component · 组件 | Required build or file · 兼容版本或文件 |
 | --- | --- |
-| Practice installer · 练习工具 | `TavernPractice-M26-Setup-x64.exe` · [Pre-release / 公开测试](https://github.com/kaister1231/SoloStone/releases/tag/m26-demo.1) |
+| Practice installer · 练习工具 | `TavernPractice-M26.2-Setup-x64.exe` · [Pre-release / 公开测试](https://github.com/kaister1231/SoloStone/releases/tag/m26-demo.2) |
 | Windows | Windows 10 or 11 x64 · .NET Framework 4.8+ |
 | Hearthstone · 炉石传说 | 37.2.0 (258741) |
 | Offline host · 离线宿主 | [SoloStone 0.7.0](https://github.com/KeyStarr/SoloStone/releases/tag/v0.7.0) · `SoloStone-Setup-0.7.0.exe` |

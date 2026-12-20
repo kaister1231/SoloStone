@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT / 'compat'))
 from check import ARCHIVE, digest, require
 
 
-def build(payload, session, expected, target):
+def build(payload, session, expected, target, release_commit=None):
     raw = (payload / 'Source.zip').read_bytes()
     require(digest(raw) == ARCHIVE, 'M26 source mismatch')
     require(hashlib.sha256(session.read_bytes()).hexdigest() == expected, 'session build mismatch')
@@ -25,6 +25,18 @@ def build(payload, session, expected, target):
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
             for name in ('build.py', 'Player.cs', 'Slot.cs', 'Portable.cs.in', 'SlotTests.cs'):
                 (src / name).write_bytes(archive.read('packaging/' + name))
+        if release_commit:
+            # Use the same reviewed sources as the previous installer. Keep recovery
+            # state shared, but never repair over the previous version's files.
+            head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip()
+            require(head == release_commit, 'reviewed release commit required')
+            with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                for name in ('Setup.cs', 'Readme.md', 'Views.cs'):
+                    original = archive.read('packaging/' + name).decode('utf-8-sig')
+                    if name == 'Setup.cs':
+                        require(original.count('Path.Combine(product, "M26")') == 1, 'unexpected install path')
+                    original = original.replace('fd63b6c75b8441cc31894faeab9db8b47494424f', head)
+                    (src / name).write_text(original.replace('M26', 'M26.2'), encoding='utf-8-sig')
         shutil.copyfile(Path(__file__).with_name('PlayerForm.cs'), src/'PlayerForm.cs')
         # Use the adapter's existing, one-shot lobby seed input. Pass no log path.
         player = src/'Player.cs'
@@ -40,6 +52,12 @@ def build(payload, session, expected, target):
         text = script.read_text(encoding='utf-8-sig')
         old = 'C104472A09A7BFB5D5C75B9680B67E126B559029A516A0024D18A0929A0D9F1C'
         require(text.count(old) == 1, 'unexpected session pin')
+        if release_commit:
+            previous = 'fd63b6c75b8441cc31894faeab9db8b47494424f'
+            require(text.count(previous) == text.count('TavernPractice-M26-Setup-x64.exe') == 1,
+                    'unexpected release layout')
+            text = text.replace(previous, release_commit).replace('TavernPractice-M26-Setup-x64.exe',
+                                                                  'TavernPractice-M26.2-Setup-x64.exe')
         script.write_text(text.replace(old, expected.upper()), encoding='utf-8-sig')
         tests = src/'SlotTests.cs'
         text = tests.read_text(encoding='utf-8-sig')
@@ -78,11 +96,12 @@ def build(payload, session, expected, target):
 '''
         tests.write_text(text.replace(marker, cases + marker), encoding='utf-8-sig')
         subprocess.run([sys.executable, '-I', script, '--source', ROOT, '--session', session,
-                        '--output', target, '--check-only'], check=True)
+                        '--output', target, *([] if release_commit else ['--check-only'])], check=True)
         checks = target/'checks'
         subprocess.run([checks/'SlotTests.exe'], cwd=checks, timeout=120, check=True,
                        env=dict(os.environ, TAVERN_TEST_HOME=str(checks)))
-        shutil.copyfile(payload/'Notices.txt', target/'payload/Notices.txt')
+        if not release_commit:
+            shutil.copyfile(payload/'Notices.txt', target/'payload/Notices.txt')
 
 
 if __name__ == '__main__':
@@ -91,5 +110,6 @@ if __name__ == '__main__':
     parser.add_argument('session', type=Path)
     parser.add_argument('sha256', help='digest printed by engine/host/build_host.py')
     parser.add_argument('output', type=Path)
+    parser.add_argument('--release-commit', help='full reviewed Git SHA for the M26.2 installer')
     args = parser.parse_args()
-    build(args.payload.resolve(), args.session.resolve(), args.sha256, args.output.resolve())
+    build(args.payload.resolve(), args.session.resolve(), args.sha256, args.output.resolve(), args.release_commit)

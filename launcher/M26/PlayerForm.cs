@@ -33,7 +33,7 @@ internal sealed class PlayerForm : Form
 
     public PlayerForm()
     {
-        Text = T("酒馆离线练习 · M26", "Tavern Offline Practice · M26");
+        Text = T("酒馆离线练习 · M26.2", "Tavern Offline Practice · M26.2");
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
