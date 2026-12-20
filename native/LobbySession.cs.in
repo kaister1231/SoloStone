@@ -801,15 +801,12 @@ public sealed partial class LocalLobby {
                     throw new InvalidDataException("Incomplete opening state");
             }
             if(!String.IsNullOrEmpty(replay)){
-                previewCapacity=M(2);
                 foreach(var token in replay.Split(',')){
                     int action;
                     if(!int.TryParse(token,out action) || (!(recorded && M(1)==0 && (action>=-13 && action<=-10)) &&
                         !IsShopMove(action) && (action<0 || !actions.ContainsValue(action))))
                         throw new InvalidDataException("Illegal preview move");
-                    int previousTurn=M(1);
                     ReadStep(action);
-                    previewCapacity=previousTurn==M(1)?Math.Max(previewCapacity,M(2)):M(2);
                 }
                 if(Done || (Pending && !Warp))throw new InvalidDataException("Preview requires a recruit decision");
             }
@@ -990,7 +987,7 @@ public sealed partial class LocalLobby {
                 sigil.GetTag(GAME_TAG.TAG_SCRIPT_DATA_NUM_3)+" preview="+sigil.GetTag(GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_ATK)+"/"+
                 sigil.GetTag(GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_HEALTH)));
         }
-        int gold=player==null?-1:player.GetTag(GAME_TAG.RESOURCES)-player.GetTag(GAME_TAG.RESOURCES_USED);
+        int gold=player==null?-1:player.GetTag(GAME_TAG.RESOURCES)+player.GetTag(GAME_TAG.TEMP_RESOURCES)-player.GetTag(GAME_TAG.RESOURCES_USED);
         bool identity=hero!=null && hero.GetCardId()==Appearance(Rows("I")[0][2]);
         if(!front.IsResponsePacketBlocked())foreach(var trinket in trinkets.Values){
             var e=front.GetEntity(trinket.id);
@@ -1057,7 +1054,11 @@ public sealed partial class LocalLobby {
             if(mana!=null)foreach(var obj in new[]{mana.friendlyManaCounter,mana.friendlyGoldSackManaCounter}){
                 if(obj==null)continue;
                 var counter=obj.GetComponentInChildren<ManaCounter>(true);
-                if(counter!=null){counter.SetPlayer(player);counter.UpdateText(gold,totalGold);}
+                if(counter!=null){
+                    counter.SetPlayer(player);
+                    if(obj==mana.friendlyGoldSackManaCounter)counter.UpdateText();
+                    else counter.UpdateText(gold,totalGold);
+                }
             }
         }
         var input=InputManager.Get();

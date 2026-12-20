@@ -322,7 +322,7 @@ public sealed partial class LocalLobby {
                     e.TagChange.Value==(int)TAG_BOARD_VISUAL_STATE.SHOP),"Only settle after combat without reopening shop");
             return;
         }
-        Require(Value(2,GAME_TAG.RESOURCES)-Value(2,GAME_TAG.RESOURCES_USED)==(Warp?int.Parse(Rows("ALT")[0][1]):M(2)),"Gold");
+        Require(Value(2,GAME_TAG.RESOURCES)+Value(2,GAME_TAG.TEMP_RESOURCES)-Value(2,GAME_TAG.RESOURCES_USED)==(Warp?int.Parse(Rows("ALT")[0][1]):M(2)),"Gold");
         if(Warp){
             Require(!cards.Any(c=>c.zone=="S") && !names.Keys.Any(i=>i>DropBase && Value(i,GAME_TAG.ZONE)==1),"Leaked regular store or drop zone");
         }
@@ -1082,7 +1082,44 @@ public sealed partial class LocalLobby {
             reward.id!=id && reward.row[2]=="BG36_110" && t.Rows("K").Any(x=>x[1]=="H" && x[5]=="ABERRATION") &&
             t.Value(power,GAME_TAG.HEROPOWER_ACTIVATIONS_THIS_TURN)==1,"Hatch discards and grants once");
     }
+    static void CheckGold(){
+        var t=new LocalLobby{seed=132,matchRules=FreeCards};
+        t.ReadStep(-4);t.ReadStep(30);t.StartTable();
+        t.Apply(new Command{key="grant",grant=t.ChoiceDbid("BGS_004")});
+        t.Do("play");t.Do("sell");t.Verify();
+        Require(t.M(2)==4 && t.Value(2,GAME_TAG.RESOURCES)==3 && t.Value(2,GAME_TAG.TEMP_RESOURCES)==1 &&
+            t.Value(2,GAME_TAG.MAXRESOURCES)==10 && t.Value(2,GAME_TAG.BACON_PLAYER_EXTRA_GOLD_NEXT_TURN)==1,
+            "Full purse sale and next-turn credit");
+        t.Do("roll");t.Verify();
+        Require(t.Value(2,GAME_TAG.TEMP_RESOURCES)==0 && t.Value(2,GAME_TAG.RESOURCES_USED)==0,"Spend overflow first");
+        t.Do("end");t.Verify();
+        Require(t.M(2)==5 && t.Value(2,GAME_TAG.RESOURCES)==4 && t.Value(2,GAME_TAG.TEMP_RESOURCES)==1 &&
+            t.Value(2,GAME_TAG.BACON_PLAYER_EXTRA_GOLD_NEXT_TURN)==0,"Credit paid once");
+        t.Do("end");t.Verify();
+        Require(t.M(2)==5 && t.Value(2,GAME_TAG.RESOURCES)==5 && t.Value(2,GAME_TAG.TEMP_RESOURCES)==0,"Credit expired");
+
+        t=new LocalLobby{seed=722,matchRules=FreeCards};
+        t.ReadStep(-4);t.ReadStep(30);t.StartTable();
+        t.Apply(new Command{key="grant",grant=t.ChoiceDbid("BG29_611")});
+        t.Do("play");
+        t.Apply(new Command{key="grant",grant=t.ChoiceDbid("BG26_147")});
+        var magnet=t.commands.Single(c=>c.key=="play" && c.piece.row[2]=="BG26_147");
+        t.SubmitOption(t.revision,magnet.option,0,-1,1);
+        Require(t.Rows("B").Count==1 && t.Rows("H").Count==0 && t.M(2)==3,"Magnet attached without instant credit");
+        for(int turn=2;turn<=3;turn++){
+            t.Do("end");t.Verify();
+            Require(t.M(2)==turn+3 && t.Value(2,GAME_TAG.RESOURCES)==turn+2 &&
+                t.Value(2,GAME_TAG.TEMP_RESOURCES)==1,"Magnet income on turn "+turn);
+        }
+        t.Do("end");t.Do("end");t.Do("end");t.Verify();
+        Require(t.Warp && t.Value(2,GAME_TAG.TEMP_RESOURCES)==0,"Regular income cannot buy Timewarp cards");
+        t.Pick(t.WarpExit);t.Verify();
+        Require(!t.Warp && t.M(2)==9 && t.Value(2,GAME_TAG.RESOURCES)==8 &&
+            t.Value(2,GAME_TAG.TEMP_RESOURCES)==1,"Timewarp returns the regular purse including magnetic income");
+        Console.WriteLine("Full purse, delayed sale credit and recurring magnetic gold OK");
+    }
     public static void Check(){
+        CheckGold();
         CheckHandPower();
         CheckDraftFailure();
         CheckLinks();

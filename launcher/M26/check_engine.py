@@ -9,7 +9,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SESSION = "3A6F68F5B1BE30B22C8FFCF2E8262567422193CCE88B267E0AB45C99CFD28B1C"
+SESSION = "3F8434E1FBA9FD05284C8D07FC1C12E2C1769A8D9DD84C30409176CE296122C4"
 CATALOG = "7A02D10794CF80C56FA77B1DD235D49B892C8D3E31C2CF56887F696E2CF922A6"
 
 
@@ -22,7 +22,7 @@ def check(engine, catalog):
         session = clean / "TavernSession.exe"
         shutil.copyfile(engine, session)
         if hashlib.sha256(session.read_bytes()).hexdigest().upper() != SESSION:
-            raise ValueError("Use the M26.2 session build")
+            raise ValueError("Use the session build pinned by this source revision")
         binding = (ROOT / "engine/host/ProcessBinding.cs.in").read_text(encoding="utf-8-sig")
         if binding.count("__HASH__") != 1:
             raise ValueError("Review the session binding")

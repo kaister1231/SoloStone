@@ -450,6 +450,16 @@ fn view(g:&Game)->Option<String> {
     let done=g.is_over() || !p.alive;
     let mut s=format!("M|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}\n",g.turn,p.gold,p.tier,p.health,p.armor,g.upgrade_price(0),
         g.refresh_price(0),g.cfg.dark_gift_cost,p.placement,g.players.iter().filter(|q|q.alive).count(),done as u8);
+    // M[2] is spendable gold. Keep the regular refill, permanent cap and
+    // next-turn credit distinct from both that balance and Timewarp currency.
+    if g.turn > 0 {
+        let cfg = &g.cfg;
+        let natural = (cfg.start_gold + cfg.gold_increment * (g.turn as i32 - 1))
+            .min(cfg.gold_refill_cap);
+        let refill = (natural + p.max_gold_bonus).min(99);
+        let cap = (cfg.gold_refill_cap + p.max_gold_bonus).min(99);
+        writeln!(s,"GOLD|{refill}|{cap}|{}",p.gold_next_turn).ok()?;
+    }
     use taverngym::types::Races;
     let pool=Game::draft_types().into_iter().fold(g.lobby_races, Races::union);
     // No explicit inactive list in this ruleset. Do not infer one from NAGA.

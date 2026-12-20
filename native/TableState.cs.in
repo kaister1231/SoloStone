@@ -554,9 +554,8 @@ public sealed partial class LocalLobby {
         // Global tags exist during selection. The objective only appears when
         // the first recruit turn starts, after any turn-zero discoveries.
         CreateSigil(h);
-        totalGold=Math.Max(M(2),previewCapacity);previewCapacity=0;
-        SetTag(h,2,GAME_TAG.RESOURCES,totalGold);
-        if(M(2)!=totalGold)SetTag(h,2,GAME_TAG.RESOURCES_USED,totalGold-M(2));
+        totalGold=nextGold=0;goldLimit=(matchRules & EndlessGold)!=0?99:10;
+        SyncGold(h,0);
         if(M(3)!=1)SetTag(h,2,GAME_TAG.PLAYER_TECH_LEVEL,M(3));
         Full(h,7,"TB_BaconShopTechUp0"+Math.Min(M(3)+1,MaxTier)+"_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,3),Tag(GAME_TAG.COST,M(6)));
         Full(h,8,"TB_BaconShop_8p_Reroll_Button",12,1,0,Tag(GAME_TAG.GAME_MODE_BUTTON_SLOT,2),Tag(GAME_TAG.COST,M(7)),
@@ -638,7 +637,25 @@ public sealed partial class LocalLobby {
     readonly Dictionary<int,Command> abilities=new Dictionary<int,Command>();
     int nextId,revision;
     bool applying;
-    int totalGold,previewCapacity;
+    int totalGold,goldLimit,nextGold;
+    // A full purse can overflow. Native availability is RESOURCES plus
+    // TEMP_RESOURCES minus RESOURCES_USED. Never count a sale as a refill.
+    void SyncGold(PegasusGame.PowerHistory h,int before){
+        var row=Rows("GOLD").SingleOrDefault();
+        bool endless=(matchRules & EndlessGold)!=0;
+        // Older session binaries expose only the spendable balance.
+        int capacity=endless?99:(row==null?Math.Min(M(1)+2,10):int.Parse(row[1]));
+        int limit=endless?99:(row==null?10:int.Parse(row[2]));
+        int credit=row==null || endless?0:int.Parse(row[3]);
+        int balance=M(2);
+        Delta(h,2,GAME_TAG.MAXRESOURCES,goldLimit,limit);
+        Delta(h,2,GAME_TAG.RESOURCES,totalGold,capacity);
+        Delta(h,2,GAME_TAG.TEMP_RESOURCES,Math.Max(before-totalGold,0),Math.Max(balance-capacity,0));
+        Delta(h,2,GAME_TAG.RESOURCES_USED,Math.Max(totalGold-before,0),Math.Max(capacity-balance,0));
+        Delta(h,2,GAME_TAG.BACON_PLAYER_EXTRA_GOLD_NEXT_TURN,Math.Max(nextGold,0),Math.Max(credit,0));
+        Delta(h,2,GAME_TAG.BACON_PLAYER_OVERDRAWN_GOLD_NEXT_TURN,Math.Max(-nextGold,0),Math.Max(-credit,0));
+        goldLimit=limit;totalGold=capacity;nextGold=credit;
+    }
     static void Delta(PegasusGame.PowerHistory h,int id,GAME_TAG key,int a,int b){
         if(a!=b)SetTag(h,id,key,b);
     }
@@ -1469,6 +1486,7 @@ public sealed partial class LocalLobby {
             SetTag(h,1,GAME_TAG.BACON_ALT_TAVERN_IN_PROGRESS,1);
             SetTag(h,1,GAME_TAG.BACON_TIMES_VISITED_ALT_TAVERN,visit);
             warpFunds=int.Parse(Rows("ALT")[0][1]);warpUsed=0;
+            SetTag(h,2,GAME_TAG.TEMP_RESOURCES,0);
             SetTag(h,2,GAME_TAG.RESOURCES,0);
             SetTag(h,2,GAME_TAG.RESOURCES_USED,0);
             SetTag(h,2,GAME_TAG.RESOURCES,warpFunds);
@@ -1491,8 +1509,8 @@ public sealed partial class LocalLobby {
             SetTag(h,2,GAME_TAG.BACON_ALT_TAVERN_COIN_USED,0);
             SetTag(h,2,GAME_TAG.BACON_ALT_TAVERN_COIN,0);
             SetTag(h,2,GAME_TAG.RESOURCES,0);SetTag(h,2,GAME_TAG.RESOURCES_USED,0);
-            SetTag(h,2,GAME_TAG.RESOURCES,totalGold);
-            if(totalGold!=M(2))SetTag(h,2,GAME_TAG.RESOURCES_USED,totalGold-M(2));
+            totalGold=0;
+            SyncGold(h,0);
             SetTag(h,warpSource,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
             warpSource=0;warpUsed=warpFunds=0;
             if(returnShelf.List.Count>0){
@@ -2237,10 +2255,7 @@ public sealed partial class LocalLobby {
                 SetTag(h,command.source,GAME_TAG.CARD_TARGET,command.piece.id);
                 BeginBlock(h,PegasusGame.HistoryBlock.Type.POWER,command.source,command.piece.id);
             }
-            int capacity=turn!=M(1)?M(2):Math.Max(totalGold,M(2));
-            Delta(h,2,GAME_TAG.RESOURCES,totalGold,capacity);
-            Delta(h,2,GAME_TAG.RESOURCES_USED,totalGold-gold,capacity-M(2));
-            totalGold=capacity;
+            if(!warpActive && !Warp)SyncGold(h,gold);
             Delta(h,2,GAME_TAG.PLAYER_TECH_LEVEL,tier,M(3));
             Delta(h,ourHero,GAME_TAG.PLAYER_TECH_LEVEL,tier,M(3));
             if(!ends)HeroVitals(h,hp,armor);

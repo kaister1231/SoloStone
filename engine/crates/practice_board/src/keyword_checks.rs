@@ -273,3 +273,45 @@ fn magnetic_attachment_and_pool_copy_have_separate_lifetimes() {
     assert_eq!(g.pool.counts[i], 3);
     assert!(!view(&g).unwrap().contains("ATT|B|0|101|"));
 }
+
+#[test]
+fn gold_from_magnets_and_sale_is_not_a_refill_bonus() {
+    let mut game = hint_checks::recruit();
+    let id = |name: &str| db().iter().find(|d| d.id == name).unwrap().cid;
+    game.set_hero_power(0, 0, id("TB_BaconShop_HP_008"));
+    let mut host = unit(101, 2, 3, &[]);
+    host.races = Races::MECH;
+    game.players[0].board.push(host);
+    let mut extra = 0;
+    for (name, amount) in [("BG26_147", 1), ("BG26_147", 1), ("BG26_147_G", 2)] {
+        game.with_recruit(0, |c| {
+            let magnet = c.new_minion(0, id(name));
+            c.add_to_hand(0, Item::Minion(magnet)).unwrap();
+        });
+        let before = game.players[0].gold;
+        game.magnetize(0, 0, 0).unwrap();
+        assert_eq!(game.players[0].gold, before);
+        extra += amount;
+        game.start_turn();
+        let p = &game.players[0];
+        let refill = 2 + game.turn as i32;
+        assert!(view(&game).unwrap().lines().any(|l| l == format!("GOLD|{refill}|10|0")));
+        assert_eq!(p.gold, refill + extra);
+        assert_eq!(p.max_gold_bonus, 0);
+    }
+    game.sell(0, 0).unwrap();
+    let p = &game.players[0];
+    assert_eq!((p.gold, p.gold_next_turn, p.max_gold_bonus), (11, 1, 0));
+    assert!(view(&game).unwrap().contains("\nGOLD|6|10|1\n"));
+    game.start_turn();
+    assert!(view(&game).unwrap().contains("\nGOLD|7|10|0\n"));
+    assert_eq!((game.players[0].gold, game.players[0].gold_next_turn), (8, 0));
+    game.start_turn();
+    assert_eq!(game.players[0].gold, 8);
+    game.with_recruit(0, |c| c.add_max_gold(0, 2));
+    assert!(view(&game).unwrap().contains("\nGOLD|10|12|0\n"));
+    game.turn = 9;
+    game.start_turn();
+    assert_eq!(game.players[0].gold, 12);
+    assert!(view(&game).unwrap().contains("\nGOLD|12|12|0\n"));
+}
