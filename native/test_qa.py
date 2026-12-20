@@ -270,6 +270,14 @@ class LogTests(unittest.TestCase):
         self.assertEqual(a['abilities'][0]['result'],'费用不足')
         self.assertEqual({r['rule'] for r in a['alerts']},{'HISTORY','HP','GIFT_RANGE'})
         self.assertFalse(lint.adapter('Gift range=4-5 remaining=2 text=等级4 或 5的随从（还剩2次）')['alerts'])
+    def test_opening_choice_stall(self):
+        wait='Opening choice waiting rev=2 step=MAIN_NEXT busy=True manager=True local=True ready=True\n'
+        sent='Opening choice sent rev=2 step=MAIN_START_TRIGGERS turn=0\n'
+        self.assertFalse(lint.adapter(wait*6+sent+wait*6)['alerts'])
+        self.assertFalse(lint.adapter(wait*6+wait.replace('rev=2','rev=3')*6)['alerts'])
+        self.assertFalse(lint.adapter(wait*6+'Table closed destination=BACON\n'+wait*6)['alerts'])
+        alerts=lint.adapter(wait*30)['alerts']
+        self.assertEqual([(a['rule'],a['line']) for a in alerts],[('OPENING_CHOICE_STALL',12)])
     def test_displayed_cost_vs_pool(self):
         text='Activation definition A_G display=1 rule=-1\nActivation definition B display=2 rule=-1\nActivation audit checked=2'
         total,rows=compare(text,lambda _: -1,{'A':{'pools':['minion']},'A_G':{'normal':'A'},'B':{'pools':[]}})

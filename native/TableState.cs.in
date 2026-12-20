@@ -39,6 +39,19 @@ public sealed partial class LocalLobby {
             " dispatchUs="+Micros(dispatchTicks)+" packets="+packetCount+" entries="+historyEntries);
     }
     bool opening;
+    // Hero offers are immediate. A follow-up must not replace the native
+    // mulligan prompt while it still owns the board and input.
+    PegasusGame.EntityChoices openingChoice;
+    bool ReleaseOpeningChoice(bool mulliganBusy,bool managerActive,bool localTurn,TAG_STEP step,bool entitiesReady){
+        var offer=openingChoice;
+        if(offer==null || mulliganBusy || managerActive || !localTurn || !entitiesReady ||
+            step!=(M(1)==0?TAG_STEP.MAIN_START_TRIGGERS:TAG_STEP.MAIN_ACTION))return false;
+        if(!opening || drafting || offer!=choice || offer.Id!=revision)
+            throw new InvalidDataException("Stale opening choice");
+        openingChoice=null;
+        Dispatch(17,offer);
+        return true;
+    }
     static IEnumerable<int> RaceIds(string names){
         foreach(var name in names.Split(',')){
             TAG_RACE race;
@@ -63,6 +76,10 @@ public sealed partial class LocalLobby {
         Send((int)PegasusGame.GameRealTimeBattlefieldRaces.PacketID.ID,packet);
     }
     void Send(int id,IProtoBuf packet){
+        if(id==17 && opening && !drafting && ourHero>=HeroFirst){
+            openingChoice=(PegasusGame.EntityChoices)packet;
+            return;
+        }
         Dispatch(id,packet);
         // The gameplay listener requested initial state. Only CREATE_GAME
         // owns this response, never the hero commit or a later shop rebuild.
@@ -212,8 +229,24 @@ public sealed partial class LocalLobby {
         Delta(h,ourHero,GAME_TAG.ARMOR,armor,M(5));
         Delta(h,ourHero,GAME_TAG.DAMAGE,Wounds(hp),Wounds(M(4)));
     }
-    void Standings(PegasusGame.PowerHistory h,bool init){
-        if(init)seats.Clear();
+    // The native mulligan waits for GetPlayerHero() on every shared player.
+    // Bots are assigned only after the last turn-zero pick. Reserve their
+    // real entity IDs with the client's draft placeholder, then change in place.
+    bool openingPortraits;
+    void OpeningSeats(PegasusGame.PowerHistory h){
+        seats.Clear();
+        // PLAYER_LEADERBOARD_PLACE binds even the local hero to SharedPlayerInfo.
+        SeatValue(h,ourHero,GAME_TAG.PLAYER_LEADERBOARD_PLACE,1);
+        SetTag(h,ourHero,GAME_TAG.PLAYER_TECH_LEVEL,M(3));
+        for(int i=1;i<=7;i++){
+            Full(h,SeatBase+i,"TB_BaconShop_HERO_PH",3,2,0,Tag(GAME_TAG.PLAYER_ID,Participant(i+1)),
+                Tag(GAME_TAG.REVEALED,1),Tag(GAME_TAG.HEALTH,30),Tag(GAME_TAG.PLAYER_TECH_LEVEL,1),
+                Tag(GAME_TAG.SUPPRESS_ALL_SUMMON_VO,1),Tag(GAME_TAG.PLAYER_LEADERBOARD_PLACE,i+1));
+            Park(h);
+        }
+    }
+    void Standings(PegasusGame.PowerHistory h,bool init,bool replaceOpening=false){
+        if(init){seats.Clear();openingPortraits=replaceOpening;}
         var players=Rows("R").Where(a=>a.Length>=10 && a[5]!="").OrderBy(a=>int.Parse(a[4])==0?0:int.Parse(a[4]))
             .ThenByDescending(a=>int.Parse(a[2])).ThenBy(a=>int.Parse(a[1])).ToList();
         int place=0;
@@ -232,6 +265,10 @@ public sealed partial class LocalLobby {
                         Tag(GAME_TAG.PLAYER_LEADERBOARD_PLACE,place),Tag(GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(row[3])),
                         Tag(GAME_TAG.ARMOR,int.Parse(row[7])));
                     Park(h);
+                    if(replaceOpening){
+                        int last=h.List.Count-1;
+                        h.List[last]=new PegasusGame.PowerHistoryData{ChangeEntity=h.List[last].FullEntity};
+                    }
                     seats[id]=new Dictionary<GAME_TAG,int>{{GAME_TAG.PLAYER_LEADERBOARD_PLACE,place},
                         {GAME_TAG.HEALTH,HeroMax(int.Parse(row[6]))},{GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(row[3])},{GAME_TAG.ARMOR,int.Parse(row[7])}};
                 }
@@ -429,6 +466,7 @@ public sealed partial class LocalLobby {
         try{BuildTable();}finally{EndPack("opening");}
     }
     void BuildTable(){
+        openingChoice=null;openingPortraits=false;
         Trace("Native table requested");
         var h=new PegasusGame.PowerHistory();
         if(ourHero>=HeroFirst)CommitHero(h);
@@ -479,17 +517,23 @@ public sealed partial class LocalLobby {
         returnShelf.List.Clear();warpActive=false;warpSource=0;warpFunds=0;warpUsed=0;stock.Clear();warpBought=null;
         powers.Clear();trinkets.Clear();
         SyncPowers(h);
-        // Opponent heroes are assigned only once the opening choices finish.
         if(M(1)!=0)Standings(h,true);
+        else if(ourHero>=HeroFirst)OpeningSeats(h);
         if(finisher>0 && ourHero<HeroFirst)SetTag(h,ourHero,GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,finisher);
         replacement=null;cards.Clear();nextId=10;choice=null;waitingSpell=null;buffDetails.Clear();attachments.Clear();effectCreators.Clear();unknownEffects.Clear();giftPreviews.Clear();giftOfferSource=0;temporary.Clear();
-        if(ourHero>=HeroFirst)EndDraft(h);
+        if(ourHero>=HeroFirst){
+            EndDraft(h);
+            // Native input belongs to the dummy until the player turn starts.
+            // The engine stays on turn zero until every mandatory pick is in.
+            BeginFirstTurn(h);
+            h=new PegasusGame.PowerHistory();
+        }
         OpenRecruit(h);
     }
     void OpenRecruit(PegasusGame.PowerHistory h){
         if(ourHero>=HeroFirst){
             if(M(1)==0){
-                // No shop, gold, turn transition or recruit options until the last pick.
+                // Stay in friendly start triggers without shop, gold or recruit options.
                 commands.Clear();movable.Clear();abilities.Clear();blockedUses.Clear();
                 Project(h,null);
                 choiceSource=PowerId(0);
@@ -499,8 +543,6 @@ public sealed partial class LocalLobby {
                 Send(19,h);Send(17,choice);
                 return;
             }
-            BeginFirstTurn(h);
-            h=new PegasusGame.PowerHistory();
             SetTag(h,1,GAME_TAG.STEP,(int)TAG_STEP.MAIN_START);
             SetTag(h,1,GAME_TAG.NEXT_STEP,(int)TAG_STEP.MAIN_ACTION);
         }else{
@@ -1739,7 +1781,7 @@ public sealed partial class LocalLobby {
         Trace("Offer rev="+revision+" source="+offer.Source+" candidates="+String.Join(",",offer.Entities));
     }
     void Choose(int version,List<int> ids){
-        if(choice==null || version!=revision || ids==null)return;
+        if(openingChoice!=null || choice==null || version!=revision || ids==null)return;
         if(Warp && ids.Count==0 && WarpExit>=0){Pick(WarpExit);return;}
         if(ids.Count!=1)return;
         int index=choice.Entities.IndexOf(ids[0]);
@@ -1751,7 +1793,7 @@ public sealed partial class LocalLobby {
             Apply(new Command{key="gift",move=action,source=giftVisible?GiftButton:ourHero});
     }
     void Pick(int index){
-        if(!Pending || index>=Rows("C").Count)return;
+        if(openingChoice!=null || !Pending || index>=Rows("C").Count)return;
         int move=index<0?ActionId("cancel"):ActionId("pick",Rows("C")[index][1]);
         if(move>=0)Apply(new Command{key="pick",move=move,pick=index});
     }
@@ -2145,7 +2187,7 @@ public sealed partial class LocalLobby {
             if(openingHero!=null){
                 SyncPowers(h);
                 HeroVitals(h,hp,armor);
-                if(M(1)==1)Standings(h,true);
+                if(M(1)==1)Standings(h,true,true);
                 OpenRecruit(h);
                 return;
             }

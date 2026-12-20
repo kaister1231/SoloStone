@@ -119,6 +119,7 @@ public sealed partial class LocalLobby {
     int shopEnds;
     bool failDelivery;
     int rejectedMenu,rejectionCount;
+    int deliveredPrompts;
     void Deliver(int id,IProtoBuf packet){
         if(failDelivery)throw new IOException("Simulated local delivery failure");
         if(id==(int)PegasusGame.ShopChoiceEnded.PacketID.ID){
@@ -155,6 +156,7 @@ public sealed partial class LocalLobby {
             if(id==17 || id==14)Require(receivedRaces,"Race packet before choice/menu");
             if(id==17){
                 var ask=new PegasusGame.EntityChoices();ask.Deserialize(stream);
+                deliveredPrompts++;
                 if(!drafting && giftOfferSource!=0)VerifyGiftSource(ask);
                 if(drafting)Require(ask.CountMin==1 && ask.CountMax==1 &&
                     ask.Entities.SequenceEqual(Enumerable.Range(HeroFirst,4)),"Four real heroes, single selection");
@@ -334,7 +336,8 @@ public sealed partial class LocalLobby {
                 if(tier>0)Require(Value(choice.Entities[i],GAME_TAG.TECH_LEVEL)==tier,"Missing choice tier "+row[2]);
             }
         }
-        Require(Value(1,GAME_TAG.TURN)==M(1),"Turn");
+        int wireTurn=ourHero>=HeroFirst && !drafting && M(1)==0?1:M(1);
+        Require(Value(1,GAME_TAG.TURN)==wireTurn,"Turn");
         Require(Value(2,GAME_TAG.PLAYER_TECH_LEVEL)==M(3),"Tier");
         Require(Value(ourHero,GAME_TAG.ARMOR)==M(5),"Armor");
         Require(trinkets.Count==Rows("TRINKET").Count(r=>r[1]=="0") &&
@@ -404,19 +407,57 @@ public sealed partial class LocalLobby {
         t.ReadStep(-1);t.ReadStep(t.ActionId("pick",hero.ToString()));
         t.StartTable();t.Verify();return t;
     }
-    static void CheckOpening(ulong seed,int slot,int gold,params int[] tiers){
-        var t=new LocalLobby{seed=seed,drafting=true};
+    void CheckOpeningDelivery(TAG_STEP step){
+        int before=deliveredPrompts;
+        Require(openingChoice!=null && openingChoice==choice && Value(1,GAME_TAG.STEP)==(int)step &&
+            Value(2,GAME_TAG.CURRENT_PLAYER)==1 && Value(3,GAME_TAG.CURRENT_PLAYER)==0 &&
+            Value(1,GAME_TAG.TURN)==1,"Friendly opening phase");
+        var pending=choice;
+        Choose(revision,new List<int>{pending.Entities[0]});
+        Require(!ReleaseOpeningChoice(true,false,true,step,true) &&
+            !ReleaseOpeningChoice(false,true,true,step,true) &&
+            !ReleaseOpeningChoice(false,false,false,step,true) &&
+            !ReleaseOpeningChoice(false,false,true,TAG_STEP.BEGIN_MULLIGAN,true) &&
+            !ReleaseOpeningChoice(false,false,true,step,false) &&
+            deliveredPrompts==before && choice==pending,"No early submit or overlap with the hero picker");
+        Require(ReleaseOpeningChoice(false,false,true,step,true) &&
+            !ReleaseOpeningChoice(false,false,true,step,true) && deliveredPrompts==before+1,
+            "Exactly one prompt when the native board is ready");
+    }
+    static void CheckTurnOnePrompt(){
+        var t=new LocalLobby{seed=3716839814u,drafting=true,opening=true};
         t.ReadStep(-4);t.StartTable();
+        t.TakeHero(t.draftId,new List<int>{HeroFirst+2});
+        Require(t.M(1)==1 && t.deliveredPrompts==1 && t.Pending,"Kerrigan waits for hero picker");
+        t.CheckOpeningDelivery(TAG_STEP.MAIN_ACTION);
+        t.opening=false;
+        t.Choose(t.revision,new List<int>{t.choice.Entities[1]});
+        Require(!t.Pending && t.M(1)==1 && t.M(2)==3,"Kerrigan first shop");
+        t.Verify();
+    }
+    static void CheckOpening(ulong seed,int slot,int gold,params int[] tiers){
+        var t=new LocalLobby{seed=seed,drafting=true,opening=true};
+        t.ReadStep(-4);t.StartTable();
+        Require(t.deliveredPrompts==1 && t.openingChoice==null,"Hero offer must be immediate");
         t.TakeHero(t.draftId,new List<int>{HeroFirst+slot});
+        Require(t.deliveredPrompts==1,"Hero commit cannot dispatch a second prompt");
+        if(seed==3716839814u)Require(t.choice.Entities.Select(id=>t.names[id]).SequenceEqual(
+            new[]{"BG34_950","BG36_111","BG34_322"}),"Thorim reported opening offer");
         var hand=new List<string>();
         string power=t.names[PowerId(0)];
         foreach(int tier in tiers){
+            var heroes=Enumerable.Range(0,8).Select(i=>i==0?t.ourHero:SeatBase+i).ToArray();
+            Require(heroes.Select(id=>t.Value(id,GAME_TAG.PLAYER_ID)).SequenceEqual(Enumerable.Range(1,8).Select(Participant)) &&
+                heroes.Select(id=>t.Value(id,GAME_TAG.PLAYER_LEADERBOARD_PLACE)).OrderBy(x=>x).SequenceEqual(Enumerable.Range(1,8)) &&
+                heroes.Skip(1).All(id=>t.Value(id,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE),
+                "Mulligan needs a leaderboard binding for every player including the local hero");
+            t.CheckOpeningDelivery(TAG_STEP.MAIN_START_TRIGGERS);
             t.Verify();
             var offer=t.choice;
             int version=t.revision;
             Require(!t.drafting && t.M(1)==0 && t.Pending && offer!=null && offer.Source==PowerId(0) &&
                 offer.Entities.Count==3 && t.Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
-                t.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst+slot && t.Value(2,GAME_TAG.CURRENT_PLAYER)==0 &&
+                t.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst+slot && t.Value(2,GAME_TAG.RESOURCES)==0 &&
                 t.options==null && t.commands.Count==0 && !t.names.ContainsKey(7) && !t.cards.Any(c=>c.zone=="S"),
                 "Opening choice before first turn and shop");
             Require(offer.Entities.All(id=>t.Value(id,GAME_TAG.CARDTYPE)==(int)(tier==0?TAG_CARDTYPE.HERO_POWER:TAG_CARDTYPE.MINION)
@@ -444,6 +485,12 @@ public sealed partial class LocalLobby {
             Require(t.revision==version+1 && offer.Entities.All(id=>t.Value(id,GAME_TAG.ZONE)==5) &&
                 t.cards.Where(c=>c.zone=="H").Select(c=>c.row[2]).SequenceEqual(hand),"One receipt per opening choice");
         }
+        Require(t.openingPortraits==(tiers.Length>0) && t.Rows("R").Count==8 && t.Rows("R").Skip(1).All(r=>r[5]!="" &&
+            t.names[SeatBase+int.Parse(r[1])]==t.OpponentArt(r[5])),"Final roster replaces all seven reserved heroes");
+        Require(t.deliveredPrompts==1+tiers.Length && t.options==null && t.openingChoice==null && !t.Pending &&
+            t.Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_ACTION,"Recruit options wait for frontend");
+        t.opening=false;
+        t.Publish(new PegasusGame.PowerHistory());
         t.Verify();
         Require(t.M(1)==1 && t.M(2)==gold && !t.Pending && t.choice==null && t.Value(2,GAME_TAG.CURRENT_PLAYER)==1 &&
             t.Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_ACTION && t.commands.Any(c=>c.key=="end") &&
@@ -1060,6 +1107,9 @@ public sealed partial class LocalLobby {
         CheckOpening(61001,0,3,0);
         CheckOpening(61003,0,0,6,4,2);
         CheckOpening(61013,0,3,7);
+        CheckOpening(3716839814u,0,3,7);
+        CheckTurnOnePrompt();
+        Console.WriteLine("Opening delivery passed: Thorim 3716839814 and Kerrigan");
         CheckOpening(61000,0,3);
         CheckOpening(61038,2,3,0);
         CheckOpening(61075,3,3,0);

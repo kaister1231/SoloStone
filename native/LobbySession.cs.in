@@ -629,7 +629,10 @@ public sealed partial class LocalLobby {
                     host.pendingHero=new List<int>(__1);host.pendingOffer=__0;
                     host.commitFrame=Time.frameCount+1;
                 }
-            }else host.Choose(__0,__1);
+            }else{
+                if(host.opening)host.Logger.LogInfo("Opening choice submit rev="+__0+" n="+(__1==null?-1:__1.Count));
+                host.Choose(__0,__1);
+            }
         }}catch(Exception e){host.Fail(e);}
         return false;
     }
@@ -885,6 +888,26 @@ public sealed partial class LocalLobby {
             }
         }catch(Exception e){Logger.LogWarning("Leaderboard readback unavailable "+e.GetType().Name);}
     }
+    // CHANGE_ENTITY updates the cards, but the native leaderboard caches the
+    // portraits it built during mulligan. Rebind once after the roster arrives.
+    void RefreshOpeningPortraits(GameState front){
+        var manager=PlayerLeaderboardManager.Get();
+        if(manager==null || Pending || !front.IsActionStep())return;
+        for(int i=1;i<=7;i++){
+            var hero=front.GetEntity(SeatBase+i);
+            if(hero==null || hero.GetCardId()=="TB_BaconShop_HERO_PH" ||
+                manager.GetTileForPlayerId(Participant(i+1))==null)return;
+        }
+        openingPortraits=false;
+        for(int i=1;i<=7;i++){
+            var hero=front.GetEntity(SeatBase+i);
+            manager.ApplyEntityReplacement(Participant(i+1),hero);
+            int power=hero.GetTag(GAME_TAG.HERO_POWER_ENTITY);
+            if(power!=0)manager.UpdatePlayerTileHeroPower(hero,power);
+        }
+        manager.UpdateLayout(true);
+        Trace("Opening roster refreshed");
+    }
     void SyncRecent(GameState front){
         if(historySent==0 || Done || (shownHistory==historySent && checkPlacesAt==0) ||
             front.IsResponsePacketBlocked() || front.GetGameEntity().GetTag(GAME_TAG.BACON_IN_COMBAT_PHASE)!=0 ||
@@ -1093,7 +1116,7 @@ public sealed partial class LocalLobby {
             StopShopWatch();
             previous.Clear();sessionOpen=false;requested=mode==SceneMgr.Mode.BACON;
             RestoreTokens();tokenFailure=false;shownCoins=-1;nextWallet=0;
-            leaving=opening=drafting=sent=false;pendingHero=null;walletFrame=null;
+            leaving=opening=drafting=sent=false;pendingHero=null;openingChoice=null;walletFrame=null;
             practiceMatch=false;probe=false;stableAt=-1;
             matchRules=0;ResetGallery();
             Logger.LogInfo("Table closed destination="+mode);return;
@@ -1129,6 +1152,25 @@ public sealed partial class LocalLobby {
                 }
                 if(opening){
                     if(cards.Any(a=>front.GetEntity(a.id)==null))return;
+                    if(openingChoice!=null){
+                        var player=front.GetFriendlySidePlayer();
+                        var step=(TAG_STEP)front.GetGameEntity().GetTag(GAME_TAG.STEP);
+                        bool busy=front.IsMulliganBusy(),active=front.IsMulliganManagerActive();
+                        bool local=player!=null && front.IsLocalSidePlayerTurn();
+                        bool ready=local && player.GetTag(GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
+                            player.GetTag(GAME_TAG.HERO_ENTITY)==ourHero && front.GetEntity(openingChoice.Source)!=null &&
+                            openingChoice.Entities.All(id=>front.GetEntity(id)!=null);
+                        // IsResponsePacketBlocked also checks for an already received
+                        // response prompt. Waiting for it before dispatch would deadlock.
+                        if(ReleaseOpeningChoice(busy,active,local,step,ready)){
+                            Logger.LogInfo("Opening choice sent rev="+revision+" step="+step+" turn="+M(1));
+                        }else if(now>=observeAfter){
+                            observeAfter=now+2;
+                            Logger.LogInfo("Opening choice waiting rev="+revision+" step="+step+
+                                " busy="+busy+" manager="+active+" local="+local+" ready="+ready);
+                        }
+                        return;
+                    }
                     if(ourHero>=HeroFirst && (front.IsMulliganBusy() || front.IsMulliganManagerActive() || !front.IsActionStep())){
                         if(now>=observeAfter){
                             observeAfter=now+2;
@@ -1143,6 +1185,7 @@ public sealed partial class LocalLobby {
                     opening=false;
                     if(!Pending)Publish(new PegasusGame.PowerHistory());
                 }
+                if(openingPortraits && !fighting && !closing)RefreshOpeningPortraits(front);
                 UpdateEndButton();
                 if(Done){FinishMatch();ObservePlacement(now);return;}
                 if(!fighting && !closing){SyncRecent(front);InspectTable(now);if(!galleryOpen)InputFrame();}

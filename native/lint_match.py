@@ -333,7 +333,21 @@ def adapter(text):
     seen=Counter()
     observed={0:seen}
     gift_sample=None
+    opening_rev=None
+    waits=0
     for n,s in enumerate(text.splitlines(),1):
+        # BG-011. The adapter samples every two seconds only BEFORE delivery.
+        # Never count the time a player spends thinking about a visible choice.
+        if any(event in s for event in ('Mulligan submit ', 'Opening choice sent ', 'Table closed destination=')):
+            opening_rev=None
+            waits=0
+        waiting=re.search(r'Opening choice waiting rev=(\d+) step=(\w+)',s)
+        if waiting:
+            waits=waits+1 if opening_rev==waiting[1] else 1
+            opening_rev=waiting[1]
+            if waits==12:
+                rows.append(dict(line=n,turn=0,rule='OPENING_CHOICE_STALL',level='复查',target='开局选择',
+                                 detail=f'选将后连续 12 次等待，尚未下发选择。检查八人英雄绑定与选将退场，当前阶段 {waiting[2]}'))
         if 'Session ' in s or 'Native revision=' in s or 'Table closed destination=' in s:
             gift_sample=None
         if re.search(r'Session \d+ action=-(?:1|4) ',s):
