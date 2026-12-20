@@ -57,7 +57,12 @@ def run_cargo(command, env, *, qa=False, workspace=HERE, output=ROOT):
     args = ["cargo", command, "--workspace", scope, "--locked", "--offline",
             "--release", "--quiet", "--target-dir", target]
     if qa:
-        args.extend(["--features", "tavern-catalog/qa-fixture"])
+        features = "tavern-catalog/qa-fixture"
+        # Only the comparison DLL replays the frozen 0.6.26 decision stream.
+        # Library tests and the separately built playable session use current bots.
+        if command == "build":
+            features += ",tavern-session/classic-replay"
+        args.extend(["--features", features])
     else:
         args.append("--all-features")
     subprocess.run(args, cwd=workspace / "crates" if qa else workspace, check=True, env=env)

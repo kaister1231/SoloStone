@@ -18,8 +18,8 @@ pub use tavern_core::{
 };
 
 /// Historical rules adapter. The common core owns the transaction.
-pub struct Session<R> {
-    state: tavern_core::Session<Position, R>,
+pub struct Session<R, const CLASSIC: bool = false> {
+    state: tavern_core::Session<Position<CLASSIC>, R>,
 }
 
 impl<R> Session<R> {
@@ -29,6 +29,15 @@ impl<R> Session<R> {
         }
     }
 
+    /// Reproduce pre-difficulty game traces without changing another table's bots.
+    pub const fn classic(mode: Mode) -> Session<R, true> {
+        Session {
+            state: tavern_core::Session::new(mode),
+        }
+    }
+}
+
+impl<R, const CLASSIC: bool> Session<R, CLASSIC> {
     pub fn game(&self) -> Option<&Game> {
         self.state.current().map(|s| &s.game)
     }

@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Only the historical ABI comparison opts into pre-difficulty decisions.
+classic-replay = []
+
 [dependencies]
 tavern-core = { path = "../../core" }
 taverngym.workspace = true

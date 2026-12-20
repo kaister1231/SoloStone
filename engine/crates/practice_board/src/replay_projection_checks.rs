@@ -192,7 +192,8 @@ impl Observer<Game, Action> for Probe {
 
 #[test]
 fn seed_30_short_lived_summon_has_no_projected_unit() {
-    let mut session = Session::new(Mode::Lobby);
+    // The absolute trace offsets and entity IDs below use the original bots.
+    let mut session = Session::classic(Mode::Lobby);
     session.set_tracing(true);
     let mut cmd = Command::Start {
         seed: 30,

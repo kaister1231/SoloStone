@@ -8,7 +8,7 @@ use taverngym::{
     types::Races,
 };
 
-impl TargetQuery for Position {
+impl<const CLASSIC: bool> TargetQuery for Position<CLASSIC> {
     fn target_prompt(&self) -> Option<(&[u32], Vec<bool>)> {
         let Pending::Target { options, .. } = self.game.players[0].pending.last()? else {
             return None;
@@ -36,7 +36,7 @@ impl TargetQuery for Position {
     }
 }
 
-impl<R> Session<R> {
+impl<R, const CLASSIC: bool> Session<R, CLASSIC> {
     pub fn preview_targets(&self, action: usize) -> Option<Vec<(usize, u32)>> {
         self.state.preview_targets(action)
     }
