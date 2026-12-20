@@ -84,9 +84,9 @@ def prepare(root):
 def child_env(library, fixture):
     # No seeded match, scripted input, or system-wide environment overrides.
     env = {k: v for k, v in os.environ.items()
-           if not k.upper().startswith("SOLOSTONE_") and k.upper() != pair.REFERENCE_ROOT}
+           if not k.upper().startswith(("SOLOSTONE_", "TAVERN_LOBBY_")) and k.upper() != pair.REFERENCE_ROOT}
     env.update({candidate.CATALOG: str(fixture), BINDING: str(library),
-                "SOLOSTONE_LOBBY_PREVIEW_ONCE": "1"})
+                "TAVERN_LOBBY_PREVIEW_ONCE": "1"})
     return env
 
 

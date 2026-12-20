@@ -366,7 +366,11 @@ public sealed partial class LocalLobby {
     void OnApplicationQuit(){if(sessionOpen)TimingMark("quit",launchStamp);}
     void OnDestroy(){
         ReleaseLobbyBar(false);
-        if(host==this){ClearHome();caption=null;}
+        if(host==this){
+            enabledHere=false;
+            isOffline=null;profileBusy=null;
+            ClearHome();caption=null;
+        }
         StopShopWatch();
         ClearGrant();
         DropGrantTemplate();
@@ -376,7 +380,6 @@ public sealed partial class LocalLobby {
     }
     static bool Table {get{return host!=null && host.sessionOpen && Offline();}}
     static bool AllowPickerRoute(){return !Table;}
-    static bool ProfileBusy(){return LegacyHost.ProfileBusy();}
     // Only the isolated draft reads a simulated balance. No remote wallet
     // or reroll requests. The temporary display model is restored on exit.
     static bool DraftBalance(ref long __result){
@@ -461,7 +464,6 @@ public sealed partial class LocalLobby {
         grab=Need(typeof(InputManager),"GrabCard");
         positionHeld=Need(typeof(InputManager),"PositionHeldCard");
         // A practice table has no ladder match record, even during gameplay.
-        LegacyHost.BindRoute(h);
         foreach(string call in new[]{"RequestGameRoundHistory","RequestRealtimeBattlefieldRaces","RequestBattlegroundsMinionPool"})
             Hook(h,typeof(Network),call,"AllowPickerRoute");
         Hook(h,typeof(Network),"GetGameState","Initial");
@@ -776,13 +778,13 @@ public sealed partial class LocalLobby {
             resultAt=placementAt=-1;
             ulong testSeed;
             bool manualSeed=false;
-            if(!consumedSeed && ulong.TryParse(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_SEED"),out testSeed)){
+            if(!consumedSeed && ulong.TryParse(LobbySetting("SEED"),out testSeed)){
                 seed=testSeed;consumedSeed=true;manualSeed=!probe;
             }
             string replay=null;
             if(probe){
                 // One launch may consume one fixture. A return to the lobby always restores ordinary play.
-                replay=(Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_TEST_MOVES")??"").Split(';')[0];
+                replay=(LobbySetting("TEST_MOVES")??"").Split(';')[0];
             }
             if(practiceMatch && replay!=null && replay.Contains("@")){
                 var spec=replay.Split('@');seed=ulong.Parse(spec[0]);replay=spec[1];
@@ -834,7 +836,7 @@ public sealed partial class LocalLobby {
         if(!sessionOpen)return false;
         leaving=true;return true;
     }
-    bool probe=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_TEST")=="1";
+    bool probe=LobbySetting("TEST")=="1";
     float stableAt=-1;
     bool ProbeSession(){
         if(!probe)return false;
@@ -1267,7 +1269,7 @@ public sealed partial class LocalLobby {
     static MethodInfo grab,positionHeld;
     // Test builds observe the client's own response. Never set actor state,
     // hold a shop card or inject an option while observing the gesture.
-    readonly bool observeInput=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_TEST")=="1";
+    readonly bool observeInput=LobbySetting("TEST")=="1";
     string observedShop;
     int heldFrames;
     bool IsPurchase(int version,int index,int target){

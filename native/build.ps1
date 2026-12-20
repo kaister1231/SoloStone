@@ -45,7 +45,11 @@ $refs = @('blizzard.bgsclient','blizzard.bgssdk','Blizzard.T5.Core','Blizzard.T5
 foreach ($name in $names) {
     $source = Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8
     if ($name -eq 'LocalLobby') {
-        foreach ($part in 'LegacyHost','SessionChannel','LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules','GalleryControl') {
+        # Compile-only builds have no registration or legacy host implementation.
+        if ($LocalSession) {
+            $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\LegacyHost.cs.in" -Raw -Encoding UTF8)
+        }
+        foreach ($part in 'SessionChannel','LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules','GalleryControl') {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\$part.cs.in" -Raw -Encoding UTF8)
         }
     }
@@ -54,6 +58,14 @@ foreach ($name in $names) {
     [IO.File]::WriteAllText([IO.Path]::GetFullPath($src),$source,[Text.UTF8Encoding]::new($true))
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo $define /target:library "/out:$OutputDirectory\$name.dll" "/r:$core\BepInEx.dll" "/r:$core\0Harmony.dll" @refs $src
     if ($LASTEXITCODE -ne 0) {throw "Build failed for $name"}
+    if (!$LocalSession) {
+        # Reject host metadata names and UTF-16 reflection literals in reference builds.
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $OutputDirectory "$name.dll"))
+        $strings = [Text.Encoding]::ASCII.GetString($bytes).Replace([string][char]0, '')
+        if ($strings -match 'SoloStone|LegacyHost|NativeUIProbe|NativeHiddenEntries') {
+            throw "Unexpected host dependency in $name"
+        }
+    }
 }
 # Check only the explicit build outputs. No deployment or client data copying.
 if ($LocalSession) {

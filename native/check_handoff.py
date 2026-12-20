@@ -5,8 +5,8 @@ import re
 import sys
 from pathlib import Path
 
-TEST_VARS = ("SOLOSTONE_LOBBY_TEST","SOLOSTONE_LOBBY_TEST_MOVES",
-             "SOLOSTONE_LOBBY_SEED","SOLOSTONE_LOBBY_PREVIEW_ONCE")
+TEST_VARS = tuple(prefix + name for prefix in ("TAVERN_LOBBY_", "SOLOSTONE_LOBBY_")
+                  for name in ("TEST", "TEST_MOVES", "SEED", "PREVIEW_ONCE"))
 START = re.compile(r"Session (\d+) action=(-?\d+) turn=(\d+) choices=(\d+)")
 DRAFT = re.compile(r"Mulligan id=\d+ dealt=(\d+) selectable=(\d+)")
 OPEN = re.compile(r"Native revision=\d+ .*?gold=(\d+)")
@@ -80,7 +80,7 @@ def main():
     codes=[]
     if a.preflight:
         active=[k for k in TEST_VARS if os.environ.get(k) not in (None,"","0") or
-                (k in TEST_VARS[1:3] and os.environ.get(k)=="0")]
+                (k.endswith(("_SEED", "_TEST_MOVES")) and os.environ.get(k)=="0")]
         print("当前启动环境", "有测试设置 "+" ".join(active) if active else "未见测试变量")
         codes.append(int(bool(active)))
     if a.log:

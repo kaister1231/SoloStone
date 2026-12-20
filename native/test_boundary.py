@@ -30,6 +30,36 @@ class HostBoundary(unittest.TestCase):
                 self.sources["GalleryControl.cs.in"] = text
                 self.check()
 
+    def test_lobby_includes_no_adapter(self):
+        source = self.sources["LocalLobby.cs.in"]
+        for token in ("LegacyHost.Active", "SOLOSTONE_LOBBY_SEED", '[BepInPlugin("other")]'):
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                self.sources["LocalLobby.cs.in"] = source + token
+                self.check()
+
+    @unittest.skipUnless(os.name == "nt", "uses desktop C# compiler")
+    def test_missing_or_inactive_host_cannot_open_a_table(self):
+        source = self.sources["LocalLobby.cs.in"]
+        body = source[source.index("    static Func<bool> isOffline"):source.index("    static partial void ReadLegacySetting")]
+        self.run_cases("""using System;
+class Gate {
+    static bool enabledHere;
+    // lifecycle
+    static int Main(){
+        enabledHere=true;
+        if(Offline() || !ProfileBusy())return 1;
+        bool live=false;
+        isOffline=delegate{return live;};
+        profileBusy=delegate{return false;};
+        if(Offline())return 2;
+        live=true;
+        if(!Offline() || ProfileBusy())return 3;
+        enabledHere=false;
+        return Offline()?4:0;
+    }
+}
+""", body)
+
     def test_compile_does_not_require_the_host(self):
         self.build = self.build.replace("$LocalSession -and ", "")
         with self.assertRaises(ValueError):
@@ -38,7 +68,7 @@ class HostBoundary(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "uses desktop C# compiler")
     def test_lobby_bar(self):
         rules = self.sources["CustomRules.cs.in"]
-        body = rules[rules.index("    static void LobbyGear("):rules.index("    static bool KeepLocalGuide(")]
+        body = rules[rules.index("    static void LobbyGear("):rules.index("    static bool WalletAmount(")]
         session = self.sources["LobbySession.cs.in"]
         self.assertRegex(session, r"void LateUpdate\(\)\s*\{\s*UpdateLobbyBar\(\);")
         self.assertRegex(session, r"void OnDestroy\(\)\s*\{\s*ReleaseLobbyBar\(false\);")
@@ -47,7 +77,7 @@ class HostBoundary(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "uses desktop C# compiler")
     def test_local_home(self):
         source = self.sources["LocalLobby.cs.in"]
-        handlers = self.sources["LegacyHost.cs.in"]
+        handlers = source
         for hook in ('BindPointer(h,"OnButtonMouseOver","HomeOver")',
                      'BindPointer(h,"OnButtonMouseOut","HomeOut")',
                      'Hook(h,typeof(BoxScrollButton),"TriggerOver","ScrollOver")',

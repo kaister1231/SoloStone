@@ -28,3 +28,5 @@ jobs:
           CARGO_NET_OFFLINE: 'true'
           PYTHONUTF8: '1'
         run: python -B -X utf8 engine/candidate.py --regression
+      - name: Test offline host boundary and native fixtures
+        run: python -B -X utf8 -m unittest discover -s native -p 'test_*.py'

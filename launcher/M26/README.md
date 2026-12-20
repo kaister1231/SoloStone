@@ -1,6 +1,6 @@
 # M26 local build
 
-Keep the four payload files together and open TavernPractice.exe. The launcher checks the offline host and the
+Keep the payload files together and open TavernPractice.exe. The launcher checks the offline host and the
 external catalog before it can play a game. The seed picker is optional.
 
 ## Repeating the most recent local game
@@ -38,10 +38,31 @@ over by a triple. A stat reset replaces older bonuses. Current damage is exclude
 
 ## Local checks
 
-Build with check_local.py using a verified M26 source payload and the corresponding
-locally built session executable. The build runs synthetic log import and launcher recovery
-tests. Run TavernPractice.exe --check with the local catalog to verify the offline host and
-draft without starting the game. The packet tests in native/check_table.ps1 check the
+The M26.2 installer and slot sources were brought over from the published M26.2
+source archive (commit c0074b3). This branch no longer needs an old installer or
+a registered SoloStone copy to build the Windows payload. Supply the verified M26.2
+session executable and the two local reference directories. All output paths must be new.
+
+```powershell
+python -B launcher/M26/check_engine.py SESSION_EXE CATALOG
+python -B launcher/M26/build.py --managed MANAGED_DIR --loader CORE_DIR --session SESSION_EXE --output OUTPUT --check-only
+```
+
+The first command compiles Session.cs and the shared session transport using the
+.NET Framework compiler. It opens four hero offers and checks missing or altered inputs
+in a temporary directory without a Unity client, registration or plugin. The second uses
+managed client libraries, BepInEx and Harmony to compile the native adapter, launcher
+and slot tests. No reference library is shipped. Use --release-commit FULL_SHA
+instead of --check-only for a reviewed local installer. The original check_local.py
+command remains available for the installed M26 developer setup.
+
+The launcher uses the same catalog and session code in all three paths.
+Selecting a catalog or running TavernPractice.exe --check-engine CATALOG tests the
+session alone. Running TavernPractice.exe --check CATALOG also checks the registered
+offline installation and plugin. Actual native play still requires that host. The
+offline entry retains the profile, identity, plugin recovery and launch checks.
+
+ The packet tests in native/check_table.ps1 check the
 effect definitions, portrait source IDs, stacking, expiry, replacement and combat snapshots.
 For a full portrait lookup, set SOLOSTONE_TAVERN_TEST_CATALOG to the selected local catalog
 and use a fresh private test directory. In diagnostic mode, check the hover panel asset

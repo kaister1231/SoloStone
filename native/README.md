@@ -19,13 +19,19 @@ The source check lists registration guards, reflected host types and engine entr
 
 ## Host dependencies
 
-Both `LocalLobby` and `PracticeBoard` declare `solostone.plugin`. Reflection for the following two host types is confined to [LegacyHost.cs.in](LegacyHost.cs.in). The plugin retains its existing registration, installation and offline checks. The separate packet checks compile the shared channel without this host adapter.
+The ordinary reference build omits [LegacyHost.cs.in](LegacyHost.cs.in) entirely.
+The lobby has no plugin registration or startup path in this configuration. The
+installed-host build adds that file for registration, offline state, pending profile
+checks, the results route and guide/token visibility. Its launch guards remain mandatory.
+The historical PracticeBoard diagnostic is excluded from play builds.
+TAVERN_LOBBY_* settings take priority. Only the compatibility entry reads the old
+SOLOSTONE_LOBBY_* names. The packet checks compile without either host or client startup.
 
-| Caller via LegacyHost | Required interface |
+| Compatibility adapter responsibility | Required interface |
 | --- | --- |
-| LocalLobby | `NativeUIProbe.Active` |
-| LobbySession | `NativeUIProbe.Profile`, its `PendingRewardPresentation` and `Pending` properties, and `NativeUIProbe.RouteFinishedMatchToPicker` |
-| CustomRules | `NativeHiddenEntries.Hide` and `Applies` (guide handling also uses the first parameter's `Id` field) |
+| Offline state | `NativeUIProbe.Active` |
+| Pending state and return route | `NativeUIProbe.Profile`, its `PendingRewardPresentation` and `Pending` properties, and `NativeUIProbe.RouteFinishedMatchToPicker` |
+| Visibility | `NativeHiddenEntries.Hide` and `Applies` (guide handling also uses the first parameter's `Id` field) |
 
 The [home button](LocalLobby.cs.in) uses the client's Box and scroll hover events. In a settled offline hub it restores the local caption and its original layout after drawer refreshes and rebinds the release listener when the event list changes. Other buttons retain their original handlers and route guards. On Windows, `test_boundary.py` exercises the production callbacks with UI doubles. Check the actual caption position, hover and click after returning to the hub in a private session.
 

@@ -10,12 +10,7 @@ using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 
-// Standalone adapter for the installed SoloStone build. Its normal home route,
-// login, matchmaking, profile and entitlement checks remain unmodified.
-#if !TAVERN_COMPILE_CHECK
-[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.26")]
-[BepInDependency("solostone.plugin")]
-#endif
+// Native board and input. Only a separately compiled offline entry point can start it.
 public sealed partial class LocalLobby : BaseUnityPlugin {
     const string Id="practice.native.lobby";
     static LocalLobby host;
@@ -24,9 +19,16 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
     static BoxMenuButton bound;
     static bool clicked,hover,down;
     static FieldInfo localDisplayReady;
-    static bool Offline(){
-        return enabledHere && LegacyHost.Active;
+    static Func<bool> isOffline,profileBusy;
+    static bool Offline(){return enabledHere && isOffline!=null && isOffline();}
+    static bool ProfileBusy(){return profileBusy==null || profileBusy();}
+    static partial void ReadLegacySetting(string name,ref string value);
+    static string LobbySetting(string name){
+        var value=Environment.GetEnvironmentVariable("TAVERN_LOBBY_"+name);
+        if(value==null)ReadLegacySetting(name,ref value);
+        return value;
     }
+
     static MethodInfo Need(Type type,string name){
         var m=AccessTools.DeclaredMethod(type,name);
         if(m==null)throw new MissingMethodException(type.Name,name);
@@ -37,7 +39,26 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
         prefix.priority=Priority.First;
         h.Patch(Need(type,name),prefix:prefix);
     }
-    void Awake(){
+    static void BindPointer(Harmony h,string name,string handler){
+        var method=AccessTools.DeclaredMethod(typeof(Box),name,new[]{typeof(UIEvent)});
+        if(method==null)throw new MissingMethodException("Box",name);
+        h.Patch(method,prefix:new HarmonyMethod(Need(typeof(LocalLobby),handler)){priority=Priority.First});
+    }
+    static void BindHover(Harmony h){
+        BindPointer(h,"OnButtonMouseOver","HomeOver");
+        BindPointer(h,"OnButtonMouseOut","HomeOut");
+        Hook(h,typeof(BoxScrollButton),"TriggerOver","ScrollOver");
+        Hook(h,typeof(BoxScrollButton),"TriggerOut","ScrollOut");
+    }
+    static void BindButtons(Harmony h){
+        // Capture the authored caption before any drawer relayout.
+        Hook(h,typeof(Box),"Start","CaptureHome");
+        h.Patch(Need(typeof(Box),"UpdateUIEvents"),
+            prefix:new HarmonyMethod(Need(typeof(LocalLobby),"CaptureHome")){priority=Priority.First},
+            postfix:new HarmonyMethod(Need(typeof(LocalLobby),"HomeEventsReady")){priority=Priority.Last});
+    }
+    void StartOffline(Action<Harmony> bind,Func<bool> active,Func<bool> busy){
+        if(bind==null || active==null || busy==null)return;
         if(!EngineBinding.MatchesRoot(Paths.GameRootPath))return;
 #if TAVERN_LOCAL_PLAY
         // Load all checked symbols before enabling lobby input. No fallback
@@ -48,7 +69,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
         host=this;
         var h=new Harmony(Id);
         try{
-            LegacyHost.BindHome();
+            bind(h);
             localDisplayReady=AccessTools.DeclaredField(typeof(BasicScene),"m_gameSaveDataReceived");
             if(localDisplayReady==null || localDisplayReady.FieldType!=typeof(bool))
                 throw new MissingMemberException("Offline lobby bindings");
@@ -68,13 +89,15 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
                 "ShowSeasonPassShopFromLockedHeroFTUEIfNeeded"})
                 Hook(h,typeof(BaconDisplay),name,"NoRemoteAction");
             Hook(h,typeof(Box),"OnBattleGroundsButtonPressed","Press");
-            LegacyHost.BindHover(h);
+            BindHover(h);
             Hook(h,typeof(CollectionManager),"HasAnyNewBattlegroundsSkins","NoBadges");
             Hook(h,typeof(BaconDisplay),"OnDuosToggleModeButtonReady","NoRemoteAction");
             Hook(h,typeof(BaconDisplay),"HidePopups","HideHints");
-            LegacyHost.BindButtons(h);
+            BindButtons(h);
             InstallTable(h);
             InstallDiagnostics(h);
+            isOffline=active;
+            profileBusy=busy;
             enabledHere=true;
             Logger.LogInfo("Offline lobby bindings ready");
         }catch(Exception ex){
@@ -336,7 +359,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
         ReturnHome();return false;
     }
     // Optional one-shot smoke test scoped to the process launched for it.
-    bool previewOnce=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_PREVIEW_ONCE")=="1";
+    bool previewOnce=LobbySetting("PREVIEW_ONCE")=="1";
     float readySince=-1;
     IEnumerator CheckDraw(){
         yield return new WaitForSeconds(2f);

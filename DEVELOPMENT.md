@@ -4,7 +4,7 @@
 
 This is a local engineering workspace for the Battlegrounds practice engine. It preserves the 0.6.26 interface for comparison. The standard build is a core and an ABI shell. A full policy simulation requires a separate historical QA fixture. The native board still needs an external SoloStone host.
 
-This repository contains no ladder implementation, game client, card catalog, client extraction utility, installer or public game package. The optional M7 session temporarily swaps one plugin in an existing offline installation.
+This repository contains no ladder implementation, game client, card catalog, client extraction utility or prebuilt installer. The [Windows source build](launcher/M26/README.md#local-checks) accepts local reference DLL directories without an installed host. The optional M7 session temporarily swaps one plugin in an existing offline installation.
 
 ## Data and code provenance
 

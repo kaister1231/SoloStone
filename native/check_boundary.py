@@ -23,6 +23,9 @@ def host_inventory(sources, build, player):
         for retired in ("NativeHelpUI", "NativeCollectionStatus", "NativeHomeUI"):
             if retired in text:
                 raise ValueError(f"retired dependency {retired} in {name}")
+        if name not in (adapter, "PracticeBoard.cs.in"):
+            if re.search(r'LegacyHost\b|BepInPlugin\s*\(|BepInDependency\s*\(|SOLOSTONE_LOBBY_',text):
+                raise ValueError(f"legacy host dependency outside the adapter in {name}")
         lookups = re.findall(r'\bTypeByName\s*\(\s*"([^"]+)"\s*\)', text)
         if len(lookups) != len(re.findall(r"\bTypeByName\s*\(", text)):
             raise ValueError(f"review nonliteral type lookup in {name}")
@@ -35,7 +38,7 @@ def host_inventory(sources, build, player):
             r'\bBepInDependency\s*\(\s*"solostone\.plugin"', text)))
     if refs != HOST_TYPES:
         raise ValueError(f"review changed host references: {sorted(refs ^ HOST_TYPES)}")
-    if sorted(registrations) != ["LocalLobby.cs.in", "PracticeBoard.cs.in"]:
+    if sorted(registrations) != [adapter, "PracticeBoard.cs.in"]:
         raise ValueError("review plugin dependency declarations")
     if "LegacyHost." in sources["GalleryControl.cs.in"] or "'GalleryControl'" not in build:
         raise ValueError("gallery button must build without legacy UI helpers")
@@ -64,7 +67,7 @@ def source_check():
             or 'LocalDataPath("Profiles")' not in players
             or 'LocalDataPath("GiftReadback")' not in sources["LobbySession.cs.in"]):
         raise ValueError("review native profile and diagnostic boundaries")
-    for name in ("LocalLobby.cs.in", "PracticeBoard.cs.in"):
+    for name in ("LegacyHost.cs.in", "PracticeBoard.cs.in"):
         text = sources[name]
         gated = re.search(r"#if\s+!TAVERN_COMPILE_CHECK\s+\[BepInPlugin\([^\n]+\]\s+"
                           r'\[BepInDependency\("solostone\.plugin"\)\]\s+#endif', text)
@@ -76,8 +79,12 @@ def source_check():
                 r"EngineBinding\.Api\.lobby_(step|custom|grant|pool|targets|replay|end_steps)\b",
                 sources[name]):
             raise ValueError(f"review shared session transport in {name}")
-    if "'LegacyHost'" not in build or "'SessionChannel'" not in build:
-        raise ValueError("missing adapter or shared session transport in build")
+    if ("'SessionChannel'" not in build or build.count("LegacyHost.cs.in") != 1 or "'LegacyHost'" in build or
+            not re.search(r'if \(\$LocalSession\)\s*\{[^}]*LegacyHost\.cs\.in[^}]*\}', build)):
+        raise ValueError("only a validated local session can include the legacy adapter")
+    if ("StartOffline(LegacyHost.Bind,LegacyHost.Active,LegacyHost.ProfileBusy)" not in sources["LegacyHost.cs.in"]
+            or "EngineBinding.MatchesRoot(Paths.GameRootPath)" not in sources["LocalLobby.cs.in"]):
+        raise ValueError("offline startup and root checks must stay connected")
     packets = (HERE / "check_table.ps1").read_text(encoding="utf-8-sig")
     if "SessionChannel.cs.in" not in packets or "LegacyHost.cs.in" in packets:
         raise ValueError("packet tests must use the shared transport without the host")

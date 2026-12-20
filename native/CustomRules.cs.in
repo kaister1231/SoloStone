@@ -125,15 +125,6 @@ public sealed partial class LocalLobby {
             lobbyBarError=true;
         }
     }
-    static bool KeepLocalGuide(object __0,ref bool __result){
-        // Keep the local guide visible without enabling any store or account routes.
-        if(!Table || __0==null || LegacyHost.EntryId(__0)!="bar.bg-guide")return true;
-        __result=false;return false;
-    }
-    static bool KeepLocalToken(object __0){
-        var frame=__0 as CurrencyFrame;
-        return !Table || !host.drafting || frame==null || frame.CurrentCurrencyType!=CurrencyType.BG_TOKEN;
-    }
     static bool WalletAmount(CurrencyType __0,ref long __result){
         return __0!=CurrencyType.BG_TOKEN || DraftBalance(ref __result);
     }
@@ -151,7 +142,6 @@ public sealed partial class LocalLobby {
             throw new MissingMemberException("Offline menu layout");
         h.Patch(Need(typeof(GameMenu),"Hide"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"MenuClosed")));
         h.Patch(Need(typeof(GameMenu),"GetButtons"),postfix:new HarmonyMethod(Need(typeof(LocalLobby),"SettingsRows")){priority=Priority.Last});
-        LegacyHost.BindBar(h);
         Hook(h,typeof(CurrencyManager),"GetBalance","WalletAmount");
         Hook(h,typeof(CurrencyManager),"IsBalanceAvailable","WalletReady");
         Hook(h,typeof(BnetBar),"ShouldBGGuideBeActive","LocalGuideVisible");

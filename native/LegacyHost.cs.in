@@ -1,46 +1,54 @@
-// Only the existing offline adapter compiles this part. Keep registration,
-// the root check and the offline guard in the plugin entry point.
+// Only this optional adapter registers the lobby in a SoloStone offline installation.
+// The native board compiles without this file and cannot start itself.
+#if !TAVERN_COMPILE_CHECK
+[BepInPlugin("practice.native.lobby","Local Lobby Preview","0.6.26")]
+[BepInDependency("solostone.plugin")]
+#endif
 public sealed partial class LocalLobby {
+    void Awake(){
+        StartOffline(LegacyHost.Bind,LegacyHost.Active,LegacyHost.ProfileBusy);
+    }
+    static partial void ReadLegacySetting(string name,ref string value){
+        value=Environment.GetEnvironmentVariable("SOLOSTONE_LOBBY_"+name);
+    }
+    static bool KeepLocalGuide(object __0,ref bool __result){
+        // Keep the local guide visible without enabling any store or account routes.
+        if(!Table || __0==null || LegacyHost.EntryId(__0)!="bar.bg-guide")return true;
+        __result=false;return false;
+    }
+    static bool KeepLocalToken(object __0){
+        var frame=__0 as CurrencyFrame;
+        return !Table || !host.drafting || frame==null || frame.CurrentCurrencyType!=CurrencyType.BG_TOKEN;
+    }
     static class LegacyHost {
+        internal static void Bind(Harmony h){
+            BindHome();
+            BindRoute(h);
+            BindBar(h);
+        }
         static PropertyInfo active,profile,pendingReward,pendingMatch;
         static FieldInfo guideId;
 
-        internal static void BindHome(){
+        static void BindHome(){
             active=AccessTools.Property(AccessTools.TypeByName("NativeUIProbe"),"Active");
             if(active==null)throw new MissingMemberException("Offline lobby bindings");
         }
-        static void BindPointer(Harmony h,string name,string handler){
-            var method=AccessTools.DeclaredMethod(typeof(Box),name,new[]{typeof(UIEvent)});
-            if(method==null)throw new MissingMethodException("Box",name);
-            h.Patch(method,prefix:new HarmonyMethod(Need(typeof(LocalLobby),handler)){priority=Priority.First});
-        }
-        internal static void BindHover(Harmony h){
-            BindPointer(h,"OnButtonMouseOver","HomeOver");
-            BindPointer(h,"OnButtonMouseOut","HomeOut");
-            Hook(h,typeof(BoxScrollButton),"TriggerOver","ScrollOver");
-            Hook(h,typeof(BoxScrollButton),"TriggerOut","ScrollOut");
-        }
-        internal static void BindButtons(Harmony h){
-            // Capture the authored caption before any drawer relayout.
-            Hook(h,typeof(Box),"Start","CaptureHome");
-            h.Patch(Need(typeof(Box),"UpdateUIEvents"),
-                prefix:new HarmonyMethod(Need(typeof(LocalLobby),"CaptureHome")){priority=Priority.First},
-                postfix:new HarmonyMethod(Need(typeof(LocalLobby),"HomeEventsReady")){priority=Priority.Last});
-        }
-        internal static bool Active {get{return (bool)active.GetValue(null,null);}}
+        internal static bool Active(){return (bool)active.GetValue(null,null);}
 
-        internal static void BindRoute(Harmony h){
+        static void BindRoute(Harmony h){
             var ui=AccessTools.TypeByName("NativeUIProbe");
             profile=AccessTools.Property(ui,"Profile");
+            if(profile==null)throw new MissingMemberException("Offline profile");
             pendingReward=AccessTools.Property(profile.PropertyType,"PendingRewardPresentation");
             pendingMatch=AccessTools.Property(profile.PropertyType,"Pending");
+            if(pendingReward==null || pendingMatch==null)throw new MissingMemberException("Offline profile state");
             Hook(h,ui,"RouteFinishedMatchToPicker","AllowPickerRoute");
         }
         internal static bool ProfileBusy(){
             var save=profile.GetValue(null,null);
             return save==null || pendingReward.GetValue(save,null)!=null || pendingMatch.GetValue(save,null)!=null;
         }
-        internal static void BindBar(Harmony h){
+        static void BindBar(Harmony h){
             var hidden=AccessTools.TypeByName("NativeHiddenEntries");
             var applies=Need(hidden,"Applies");
             guideId=AccessTools.Field(applies.GetParameters()[0].ParameterType,"Id");

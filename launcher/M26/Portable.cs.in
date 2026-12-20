@@ -1,0 +1,34 @@
+// Bind the adapter to the selected, registered offline copy for this process only.
+    internal static bool MatchesRoot(string path) {
+        try{
+            var expected=Environment.GetEnvironmentVariable("TAVERN_SESSION_ROOT");
+            if(String.IsNullOrEmpty(expected)||String.IsNullOrEmpty(path)||
+                !Path.IsPathRooted(expected)||!Path.IsPathRooted(path))return false;
+            string root=Path.GetFullPath(path).TrimEnd('\\');
+            if(!String.Equals(Path.GetFullPath(expected).TrimEnd('\\'),root,StringComparison.OrdinalIgnoreCase))return false;
+            var app=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SoloStone","app");
+            string id=File.ReadAllText(Path.Combine(root,".solostone-client")).Trim();
+            if(id.Length!=32||id!=File.ReadAllText(Path.Combine(app,".solostone-app")).Trim())return false;
+            using(var sha=System.Security.Cryptography.SHA256.Create())
+            using(var file=File.OpenRead(Path.Combine(root,"BepInEx","plugins","SoloStone.Plugin.dll")))
+                return Hex(sha.ComputeHash(file))=="__HOST__";
+        }catch(Exception){return false;}
+    }
+    static string Hex(byte[] value){return BitConverter.ToString(value).Replace("-","");}
+
+    internal static string VerifiedId() {
+        string exe=Environment.GetEnvironmentVariable("TAVERN_SESSION_EXE");
+        string table=Environment.GetEnvironmentVariable("TAVERN_SESSION_INPUT");
+        if(String.IsNullOrEmpty(exe)||String.IsNullOrEmpty(table)||!Path.IsPathRooted(table)
+            || (File.GetAttributes(table)&FileAttributes.ReparsePoint)!=0)
+            throw new InvalidDataException("Local session input required");
+        using(var stream=new FileStream(table,FileMode.Open,FileAccess.Read,FileShare.Read)){
+            using(var hash=System.Security.Cryptography.SHA256.Create()){
+                if(Hex(hash.ComputeHash(stream))!="__UPSTREAM__")
+                    throw new InvalidDataException("Unverified table");
+            }
+            stream.Position=0;
+            Start(exe,stream,checked((int)stream.Length));
+        }
+        return "__HASH__".Substring(0,12);
+    }

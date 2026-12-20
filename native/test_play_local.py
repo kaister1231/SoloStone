@@ -49,8 +49,9 @@ class ControllerTests(unittest.TestCase):
             self.assertEqual(cwd, self.launcher.parent)
             self.assertEqual(env[local.BINDING], "local-lib")
             self.assertEqual(env[local.candidate.CATALOG], "local-fixture")
-            self.assertEqual(env["SOLOSTONE_LOBBY_PREVIEW_ONCE"], "1")
+            self.assertEqual(env["TAVERN_LOBBY_PREVIEW_ONCE"], "1")
             self.assertNotIn("SOLOSTONE_TAVERN_TEST_SEED", env)
+            self.assertNotIn("TAVERN_LOBBY_SEED", env)
             self.assertNotIn(local.pair.REFERENCE_ROOT, env)
             self.assertTrue(self.slot.pending)
             self.assertEqual(self.slot.plugin.read_bytes(), b"temporary")
@@ -58,7 +59,7 @@ class ControllerTests(unittest.TestCase):
 
         self.launch.side_effect = start
         self.busy.side_effect = [False, True, False]
-        with patch.dict(os.environ, {"SOLOSTONE_TAVERN_TEST_SEED": "9",
+        with patch.dict(os.environ, {"SOLOSTONE_TAVERN_TEST_SEED": "9", "TAVERN_LOBBY_SEED": "5",
                                      local.pair.REFERENCE_ROOT: "private", local.BINDING: "old"}), \
                 patch.object(local.time, "sleep") as pause:
             self.assertEqual(self.run_action("--play"), 7)

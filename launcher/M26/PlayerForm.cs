@@ -285,15 +285,15 @@ internal sealed class PlayerForm : Form
 
     private Task SelectCatalog(string path)
     {
-        return Run(T("正在验证卡表…", "Verifying catalog…"), async delegate
+        return Run(T("正在验证卡表和本地引擎…", "Verifying catalog and local engine…"), async delegate
         {
             catalogReady = false;
             catalog.Clear();
             path = ResolveCatalog(path);
             catalog.Text = path;
-            await Task.Run(delegate { Player.VerifyCatalog(path); });
+            await Task.Run(delegate { Player.CheckSession(path); });
             catalogReady = true;
-            status.Text = T("卡表验证通过。", "Catalog verified.");
+            status.Text = T("卡表和本地选将验证通过。", "Catalog and local hero offers verified.");
         });
     }
 
