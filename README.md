@@ -8,7 +8,7 @@ Offline Battlegrounds practice on Windows. Play against computer opponents on th
 
 You need your own Hearthstone installation, a registered SoloStone offline copy and an unmodified AutoTavern catalog. The practice installer supplies none of these. Use only software and data you have permission to use.
 
-Check the [compatibility list](COMPATIBILITY.md) for your installer. The Windows installer is currently in private testing. If you have the installer, choose **Install / Repair**, then **Open launcher**. GitHub's automatic source archives cannot launch a game.
+Check the [compatibility list](COMPATIBILITY.md) for your installer. Download the unsigned Windows test installer from [Releases](https://github.com/kaister1231/SoloStone/releases), verify its SHA-256, then choose **Install / Repair**, then **Open launcher**. GitHub's automatic source archives cannot launch a game.
 
 ## Choose the right card catalog
 
@@ -26,7 +26,7 @@ With Hearthstone and SoloStone closed, select **Open offline practice**, then **
 
 ## 中文指南
 
-这是 Windows 离线酒馆战棋练习工具。你可以在原生棋盘上和电脑对战，招募阶段不限时。安装包目前仅供内部测试。
+这是 Windows 离线酒馆战棋练习工具。你可以在原生棋盘上和电脑对战，招募阶段不限时。请从 [Releases](https://github.com/kaister1231/SoloStone/releases) 下载未签名的 Windows 测试安装包，运行前核对 SHA-256。
 
 1. 对照[兼容清单](COMPATIBILITY.md)准备自己的炉石客户端和已登记的 SoloStone 离线副本。请只使用你有权使用的软件和数据。在安装包中点「安装 / 修复」，再点「打开启动器」。
 2. 卡表在 **MCG-NJU/AutoTavern** 仓库的 `crates/taverngym/data/cards.json`。从[兼容清单](COMPATIBILITY.md)打开与你的安装包匹配的 **cards.json**，点击 **Raw** 旁的 **Download raw file**。原文件可保存在本地任意普通文件夹，无需自己创建那几层目录。

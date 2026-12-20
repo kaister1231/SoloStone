@@ -8,7 +8,7 @@ Match the build label on your installer to the heading below. Each catalog link 
 
 | Component · 组件 | Required build or file · 兼容版本或文件 |
 | --- | --- |
-| Practice installer · 练习工具 | `TavernPractice-M26-Setup-x64.exe` · private test / 内部测试 |
+| Practice installer · 练习工具 | `TavernPractice-M26-Setup-x64.exe` · [Pre-release / 公开测试](https://github.com/kaister1231/SoloStone/releases/tag/m26-demo.1) |
 | Windows | Windows 10 or 11 x64 · .NET Framework 4.8+ |
 | Hearthstone · 炉石传说 | 37.2.0 (258741) |
 | Offline host · 离线宿主 | [SoloStone 0.7.0](https://github.com/KeyStarr/SoloStone/releases/tag/v0.7.0) · `SoloStone-Setup-0.7.0.exe` |
