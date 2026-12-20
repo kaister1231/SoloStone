@@ -129,6 +129,17 @@ class OracleTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Sessions()(42, list(reversed(calls)), expected)
 
+    def test_repository_alias_preserves_private_output_boundary(self):
+        child = self.folder / "nested"
+        child.mkdir()
+        with patch.object(oracle.stage, "REPO", child / ".."):
+            with self.assertRaises(oracle.OracleError):
+                oracle.write_private(self.folder / "tracked", self.data)
+            self.assertFalse((self.folder / "tracked").exists())
+            allowed = self.folder / "private" / "report"
+            oracle.write_private(allowed, self.data)
+            self.assertEqual(allowed.read_bytes(), self.data)
+
     def test_no_overwrite_or_alternate_baseline(self):
         with self.assertRaises(FileExistsError):
             oracle.write_private(self.control, b"x")

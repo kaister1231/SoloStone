@@ -155,7 +155,8 @@ class FrozenDriver(Driver):
 
 def write_private(path, data):
     path = path.resolve()
-    if path.is_relative_to(stage.REPO) and not path.is_relative_to(stage.REPO / "private"):
+    repo = stage.REPO.resolve(strict=True)
+    if path.is_relative_to(repo) and not path.is_relative_to(repo / "private"):
         raise OracleError("Use the private tree or a path outside this checkout")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("xb") as out:
