@@ -112,5 +112,6 @@ pub fn start() -> Result<(), &'static str> {
         }
     }
     taverngym::cards::try_db().ok_or("catalog unavailable")?;
+    taverngym::WHEEL_OBSERVER.set(Some(crate::projection::wheel_step));
     serve(input, io::stdout().lock()).map_err(|_| "session stream closed")
 }

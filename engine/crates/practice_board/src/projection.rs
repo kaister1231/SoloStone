@@ -422,6 +422,12 @@ fn end_snapshot(g:&Game,eid:u32,board:Option<&[Minion]>) {
     }
     END_NS.set(END_NS.get()+started.elapsed().as_nanos() as u64);
 }
+// The session host reports one outcome per spin, even for doubled effects.
+pub(super) fn wheel_step(source: u32, card: &str, outcome: usize) {
+    FEEDS.with(|list| {
+        writeln!(list.borrow_mut(), "WHEEL|{source}|{card}|{outcome}").ok();
+    });
+}
 fn sigil_step(source:u32,card:&str,atk:i32,hp:i32){
     FEEDS.with(|list|{writeln!(list.borrow_mut(),"SIGIL|{source}|{card}|{atk}|{hp}").ok();});
 }

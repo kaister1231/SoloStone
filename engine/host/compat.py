@@ -26,3 +26,27 @@ def install(provider, crate, original):
             correct_active_consume(&mut raw.cards, "__NORMAL__");
         }"""
     path.write_bytes((code.replace(anchor, body.replace("__NORMAL__", match[0])) + "\n" + patch).encode())
+    observe_wheels(provider / crate / "src")
+
+
+def observe_wheels(src):
+    """Publish the committed wheel roll in the session build, never in the reference path."""
+    anchor = 'let __switch = __read.body().next().expect("wheel outcome"); match __bucket {'
+    emit = """if c.owner[side] == Some(0) {
+        if let Some(report) = crate::WHEEL_OBSERVER.get() {
+            report(me.eid, &crate::cards::db().get(me.card).id, __bucket as usize);
+        }
+    } """
+    for module in ("buddies_b", "quests", "trinkets_p2", "tw_murlocs_mechs"):
+        path = src / "content" / (module + ".rs")
+        code = path.read_text("utf8")
+        if code.count(anchor) != 1:
+            raise ValueError(f"Review the wheel outcome boundary in {module}")
+        path.write_bytes(code.replace(anchor, emit + anchor).encode())
+    with (src / "lib.rs").open("ab") as stream:
+        stream.write(b"""
+thread_local! {
+    pub static WHEEL_OBSERVER: std::cell::Cell<Option<fn(u32, &str, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+""")

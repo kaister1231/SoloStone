@@ -1114,6 +1114,26 @@ public sealed partial class LocalLobby {
         Require(game.Json().Split('\n').Length>2200,"No debug trace cap on feedback");
         Console.WriteLine("Match export draft, grant, rejection, read, new game and long log OK");
     }
+    static void CheckWheel(){
+        var t=new LocalLobby();
+        var before=new List<Piece>{new Piece{zone="B",instance="77",id=90}};
+        var delta=new PegasusGame.PowerHistory();
+        int[] expected={4,1,2,3,5,6};
+        for(int i=0;i<expected.Length;i++)
+            t.Rows("WHEEL").Add(new[]{"WHEEL",i==0?"0":"77","spin",i.ToString()});
+        t.Rows("WHEEL").Add(new[]{"WHEEL","77","spin","6"});
+        t.WheelHistory(delta,before);
+        var events=delta.List;
+        Require(events.Count==expected.Length*6,"One wheel block per valid roll");
+        for(int i=0;i<expected.Length;i++){
+            int j=i*6,source=i==0?t.ourHero:90;
+            Require(events[j].HasPowerStart && events[j].PowerStart.Source==source &&
+                events[j+1].TagChange.Tag==(int)GAME_TAG.FX_DATANUM_1 && events[j+1].TagChange.Value==expected[i] &&
+                events[j+2].SubSpellStart.SourceEntityId==source && events[j+2].SubSpellStart.SpellPrefabGuid==yoggWheel &&
+                events[j+3].HasSubSpellEnd && events[j+4].TagChange.Value==0 && events[j+5].HasPowerEnd,
+                "Wheel source, native slot and reset");
+        }
+    }
     static void CheckGold(){
         var t=new LocalLobby{seed=132,matchRules=FreeCards};
         t.ReadStep(-4);t.ReadStep(30);t.StartTable();
@@ -1153,6 +1173,7 @@ public sealed partial class LocalLobby {
     public static void Check(){
         CheckMatchRecord();
         CheckGold();
+        CheckWheel();
         CheckHandPower();
         CheckDraftFailure();
         CheckLinks();

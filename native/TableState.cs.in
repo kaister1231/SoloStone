@@ -2050,6 +2050,30 @@ public sealed partial class LocalLobby {
                 " animated="+changed.Length+" plusTwo="+group.Count(r=>int.Parse(r[5])-int.Parse(r[3])==2 && int.Parse(r[6])-int.Parse(r[4])==2));
         }
     }
+    // Native WheelChoice reads FX_DATANUM_1 from its source. Its six slots
+    // are Hand, Curse, Goggles, Mystery Box, Hunger, Rod, in that order.
+    const string yoggWheel="DMFFX_YoggSaronGodOfFate_Battlecry_YoggWheel_Super_Faster:4ab6e5506c80a8f4cbd5aba345d5fb6e";
+    static readonly int[] wheelSlots={4,1,2,3,5,6};
+    void WheelHistory(PegasusGame.PowerHistory delta,List<Piece> before){
+        var spins=Rows("WHEEL");
+        if(spins.Count==0)return;
+        var fx=new PegasusGame.PowerHistory();
+        foreach(var spin in spins){
+            int bucket;
+            if(spin.Length!=4 || !int.TryParse(spin[3],out bucket) || bucket<0 || bucket>=wheelSlots.Length)continue;
+            // Use an existing friendly actor. A trinket or quest has no minion
+            // instance, and a later effect can have removed the spinner.
+            var body=spin[1]=="0"?null:before.FirstOrDefault(p=>p.zone=="B" && p.instance==spin[1]);
+            int source=body==null?ourHero:body.id;
+            BeginBlock(fx,PegasusGame.HistoryBlock.Type.TRIGGER,source,0);
+            SetTag(fx,source,GAME_TAG.FX_DATANUM_1,wheelSlots[bucket]);
+            Pulse(fx,yoggWheel,source);
+            SetTag(fx,source,GAME_TAG.FX_DATANUM_1,0);
+            EndBlock(fx);
+            Trace("Wheel card="+spin[2]+" source="+source+" slot="+wheelSlots[bucket]);
+        }
+        delta.List.InsertRange(0,fx.List);
+    }
     void FeedHistory(PegasusGame.PowerHistory delta,List<Piece> before){
         var feeds=Rows("FEED");
         if(feeds.Count==0 && Rows("TRIGGER_SHOP").Count==0)return;
@@ -2331,6 +2355,7 @@ public sealed partial class LocalLobby {
             GrowthHistory(delta,command,oldBonuses);
             TripleHistory(delta,command,before);
             FeedHistory(delta,before);
+            WheelHistory(delta,before);
             if(command.grant>0){
                 BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
                 StartEffect(h,toHand,ourHero);
