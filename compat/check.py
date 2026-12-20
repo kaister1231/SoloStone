@@ -5,7 +5,6 @@ from pathlib import Path
 from urllib.request import urlopen
 
 FEED = 'https://us.version.battle.net/v2/products/hsb/versions'
-HOST = 'https://github.com/KeyStarr/SoloStone/releases/latest'
 ARCHIVE = '0C477119E2261F4E2DCC45FBE6D755CD97504BD95987CE182511A601A6F94BB8'
 BASE = '37.2.0'
 BUILD = '258741'
@@ -17,10 +16,8 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def classify(version, host):
+def classify(version):
     require(re.fullmatch(NUMBER + r'(?:\.' + NUMBER + r'){2}', version), 'invalid version')
-    if host != '0.7.0':
-        return 'host-review'
     a, b = [tuple(map(int, s.split('.'))) for s in (version, BASE)]
     if a == b:
         return 'baseline'
@@ -48,8 +45,8 @@ def parse(data):
     return found
 
 
-def assess(version, data_build, program_build, host):
-    state = classify(version, host)
+def assess(version, data_build, program_build):
+    state = classify(version)
     if state not in ('baseline', 'patch'):
         return state
     if program_build is None:
@@ -72,13 +69,9 @@ def log_versions(line):
 def watch():
     with urlopen(FEED, timeout=20) as response:
         regions = parse(response.read(65536).decode('utf-8-sig'))
-    with urlopen(HOST, timeout=20) as response:
-        tag = response.url.split('/')[-1]
-    require(re.fullmatch(r'v?[0-9]+(?:\.[0-9]+){2,3}', tag), 'unknown release format')
-    print('SoloStone', tag)
     changed = False
     for region, (version, data, program) in sorted(regions.items()):
-        state = assess(version, data, program, tag.lstrip('v'))
+        state = assess(version, data, program)
         print(region, version, 'data', data, 'program', program or 'unspecified', state)
         changed |= state not in ('baseline', 'tested-data', 'data-only')
     return 2 if changed else 0
@@ -92,7 +85,8 @@ def inspect(pins):
     home = Path(os.environ['LOCALAPPDATA']) / 'SoloStone'
     cfg = json.loads((home / 'install.json').read_text(encoding='utf-8-sig'))
     version = cfg['clientVersion']
-    state = classify(version, cfg['releaseVersion'])
+    require(cfg['releaseVersion'] == '0.7.0', 'legacy M26 host mismatch')
+    state = classify(version)
     require(state in ('baseline', 'patch'), state)
     client = Path(cfg['clientPath'])
     require(Path(cfg['root']).resolve() == home.resolve() and client.is_absolute()
@@ -148,12 +142,46 @@ def probe(payload, work, patch):
                           gameplay='untested', promotion=False), indent=2))
 
 
+def compile_adapter(archive, managed, core):
+    """Read only pinned source and library references. No installed host required."""
+    data = archive.read_bytes()
+    require(digest(data) == ARCHIVE, 'unexpected M26 source archive')
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        source = z.read('packaging/generated/Lobby.cs')
+        script = z.read('native/build.ps1').decode('utf-8-sig')
+    names = re.findall("'([^']+)'", script.split('$refs = @(', 1)[1].split(') |', 1)[0])
+    pins = {
+        core/'BepInEx.dll': '8255B28902886085C578B9E427D3073C97002DB85176D2090CDEDA90EF14CE70',
+        core/'0Harmony.dll': '1A21CC03424FC82C3DD1346905D16494536B9595AE4162228D99FB7C285C1031',
+    }
+    require('Assembly-CSharp' in names and all('solostone' not in name.lower() for name in names),
+            'unexpected reference set')
+    for path, expected in pins.items():
+        require(digest(path.read_bytes()) == expected, 'changed library ' + path.name)
+    refs = list(pins) + [managed/(name + '.dll') for name in names]
+    require(all(p.is_file() for p in refs), 'incomplete reference set')
+    csc = Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root/'Lobby.cs').write_bytes(source)
+        subprocess.run([csc, '/nologo', '/platform:x64', '/target:library', '/langversion:5',
+                        '/codepage:65001', '/define:TAVERN_LOCAL_PLAY', '/out:LocalLobby.dll',
+                        *('/r:' + str(p.resolve()) for p in refs), 'Lobby.cs'], cwd=root, check=True)
+    print('PASS: archived M26 adapter compiled against', len(refs), 'DLLs. Runtime untested.')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--payload', type=Path, help='local M26 payload, disables network checks')
     parser.add_argument('--patch', type=Path, help='new local candidate diff, never applied')
     parser.add_argument('--session-log', type=Path, help='read only the runtime version pair')
+    parser.add_argument('--adapter', nargs=3, type=Path, metavar=('SOURCE_ZIP','MANAGED','CORE'),
+                        help='compile only, no host registration or network')
     args = parser.parse_args()
+    if args.adapter:
+        require(not (args.payload or args.patch or args.session_log), 'use --adapter alone')
+        compile_adapter(*args.adapter)
+        sys.exit(0)
     if args.session_log:
         with args.session_log.open(encoding='utf-8-sig', errors='replace') as stream:
             pair = log_versions(next((s for s in stream if 'BattleNet version:' in s), ''))

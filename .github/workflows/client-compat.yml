@@ -16,14 +16,14 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s compat
-      - name: Check US and EU builds and SoloStone
+      - name: Check US and EU builds
         shell: bash
         run: |
           code=0
           python3 compat/check.py > versions.txt || code=$?
           cat versions.txt | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$code" = 2 ]; then
-            echo "::warning::Program or host identity requires review. Run the isolated Windows probe before promotion."
+            echo "::warning::Program identity requires review. Run the isolated Windows probe before promotion."
             exit 2
           fi
           exit "$code"
