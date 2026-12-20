@@ -1609,6 +1609,11 @@ public sealed partial class LocalLobby {
         Require(placements[0]==7 && book.Record("game",placements) && !book.Record("game",placements),"Once per match");
         string path=Path.Combine(Path.GetTempPath(),"lobby-player-"+Guid.NewGuid().ToString("N"));
         try{
+            WriteLastSeed(path,0);
+            Require(File.ReadAllText(path)=="0","First match seed");
+            WriteLastSeed(path,uint.MaxValue);
+            Require(File.ReadAllText(path)=="4294967295","Previous match seed replaced atomically");
+            File.Delete(path);
             book.Write(path);var saved=PlayerBook.Read(path);
             Require(saved.list[0].name=="离线测试" && saved.list[0].last==7 && saved.list[0].board==17 &&
                 saved.list[1].skins["test"]==15 && saved.list.All(p=>p.games==1) && !saved.Record("game",placements),"Persistent player identity");

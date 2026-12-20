@@ -16,6 +16,7 @@ internal sealed class PlayerForm : Form
     private readonly Button chooseRoot = new Button();
     private readonly Button chooseFile = new Button();
     private readonly Button importSeed = new Button();
+    private List<LogSeed> importedSeeds = new List<LogSeed>();
     private readonly ComboBox seeds = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
     private readonly Button play = new Button();
     private readonly Button recover = new Button();
@@ -98,13 +99,12 @@ internal sealed class PlayerForm : Form
             "The app uses your local file without a download or generation step. It temporarily adds or replaces the offline plugin for the session. Close both the game and SoloStone to restore it. Use recovery after an interrupted session.")), 0, 9);
         Configure(importSeed, T("导入战棋种子", "Import BG seeds"), ImportSeeds);
         seeds.AccessibleName = T("开局时间和种子", "Match time and seed");
-        seeds.Items.Add(T("随机种子（默认）", "Random seed (default)"));
-        seeds.SelectedIndex = 0;
+        RefreshSeeds(false);
         var seedRow = Buttons(importSeed);
         seedRow.Controls.Add(seeds);
         page.Controls.Add(seedRow, 0, 7);
-        page.Controls.Add(Copy(T("可选。仅首局使用所选种子，离线卡池、商店顺序和对手可能与原局不同。",
-            "Optional. First game only. The offline pool, shop order and opponents can differ.")), 0, 8);
+        page.Controls.Add(Copy(T("选完英雄后在本机保存上局种子。选中后仅首局使用，从选英雄开始。",
+            "Saved locally after picking a hero. Selected seeds restart at hero selection, first game only.")), 0, 8);
         Configure(play, T("打开离线版", "Open offline practice"), StartPlay);
         play.FlatAppearance.BorderColor = Color.FromArgb(11,101,91);
         Configure(recover, T("恢复插件", "Recover plugin"), Restore);
@@ -362,6 +362,37 @@ internal sealed class PlayerForm : Form
             return ReadSeeds(reader);
     }
 
+    internal static uint? LastSeed()
+    {
+        try
+        {
+            string path = Player.LocalPath(Path.Combine(Player.Local, "TavernStandalone", "Seeds", "last.txt"));
+            var file = new FileInfo(path);
+            uint seed;
+            if (file.Exists && file.Length > 0 && file.Length <= 10 &&
+                uint.TryParse(File.ReadAllText(path), NumberStyles.None, CultureInfo.InvariantCulture, out seed))
+                return seed;
+        }
+        catch (Exception) { /* A missing or unreadable local record must not block startup. */ }
+        return null;
+    }
+
+    private void RefreshSeeds(bool selectImported)
+    {
+        uint? last = LastSeed();
+        seeds.BeginUpdate();
+        try
+        {
+            seeds.Items.Clear();
+            seeds.Items.Add(T("随机种子（默认）", "Random seed (default)"));
+            if (last.HasValue) seeds.Items.Add(new LogSeed(T("上局种子", "Last local game"), last.Value));
+            int firstImported = seeds.Items.Count;
+            seeds.Items.AddRange(importedSeeds.ToArray());
+            seeds.SelectedIndex = selectImported && importedSeeds.Count > 0 ? firstImported : 0;
+        }
+        finally { seeds.EndUpdate(); }
+    }
+
     private async void ImportSeeds(object sender, EventArgs args)
     {
         string path;
@@ -376,14 +407,8 @@ internal sealed class PlayerForm : Form
         await Run(T("正在本机读取战棋种子…", "Reading Battlegrounds seeds locally…"), async delegate
         {
             var entries = await Task.Run(delegate { return LoadSeeds(path); });
-            seeds.BeginUpdate();
-            try
-            {
-                while (seeds.Items.Count > 1) seeds.Items.RemoveAt(seeds.Items.Count - 1);
-                seeds.Items.AddRange(entries.ToArray());
-                seeds.SelectedIndex = entries.Count > 0 ? 1 : 0;
-            }
-            finally { seeds.EndUpdate(); }
+            importedSeeds = entries;
+            RefreshSeeds(true);
             status.Text = entries.Count == 0
                 ? T("没有找到带 GAME_SEED 的单人战棋记录，仍使用随机种子。", "No solo Battlegrounds GAME_SEED found. Using a random seed.")
                 : T("已选最近一局，可在列表切换。", "Latest match selected. Choose another in the list.");
@@ -400,7 +425,7 @@ internal sealed class PlayerForm : Form
             var progress = new Progress<string>(delegate(string line) { status.Text = line; });
             await Task.Run(delegate { Player.Play(path, ((IProgress<string>)progress).Report,
                 selected == null ? (uint?)null : selected.Value); });
-            seeds.SelectedIndex = 0;
+            RefreshSeeds(false);
             status.Text = T("离线对局已结束。", "Offline session finished.");
         });
     }

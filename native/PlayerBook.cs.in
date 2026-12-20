@@ -1,6 +1,16 @@
 // Local players own preferences and results. Cards, health, abilities and
 // RNG belong to the match instance and never get deserialized into another one.
 public sealed partial class LocalLobby {
+    // This is the initial seed only. Never restore a board, choices or RNG
+    // state into a new game. A failed save must leave the old record usable.
+    static void WriteLastSeed(string path,uint value){
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllText(tmp,value.ToString(System.Globalization.CultureInfo.InvariantCulture),System.Text.Encoding.ASCII);
+            if(File.Exists(path))File.Replace(tmp,path,null);
+            else File.Move(tmp,path);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
     sealed class Profile {
         public string name;
         public int coins=100;

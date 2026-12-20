@@ -3,6 +3,15 @@
 Keep the four payload files together and open TavernPractice.exe. The launcher checks the offline host and the
 external catalog before it can play a game. The seed picker is optional.
 
+## Repeating the most recent local game
+
+Pick **Last local game** in the seed list to start again at hero selection. The default
+is still random. After a successful hero pick the offline plugin replaces the previous
+seed in %LOCALAPPDATA%/TavernStandalone/Seeds/last.txt. This local file holds only the
+number. Use the same rules and make the same choices to try to repeat a run. Older
+builds did not save random seeds. Opening the launcher or cancelling a draft does not
+replace the saved number.
+
 ## Starting with a recorded seed
 
 1. Choose **Import BG seeds** and open a local Power.log or Power_old.log under the game's

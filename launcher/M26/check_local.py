@@ -57,6 +57,17 @@ def build(payload, session, expected, target):
             start + tag + "14\n" + tag + "15\n" + bg + start + tag + "16\n" + bg +
             start + power + "Player EntityID=2\n" + tag + "17\n" + bg + start + tag + "18\n"));
         Check(games.Count==2 && games[0].Value==16 && games[1].Value==12 && games[0].ToString().StartsWith("12:30:05"),"Power log seed selection");
+        Check(!PlayerForm.LastSeed().HasValue,"No saved local match yet");
+        var seedRecord = Path.Combine(home, "TavernStandalone", "Seeds", "last.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(seedRecord));
+        foreach(string invalid in new[]{"","-1"," 1","1\n2","4294967296","12345678901"}){
+            File.WriteAllText(seedRecord,invalid,System.Text.Encoding.ASCII);
+            Check(!PlayerForm.LastSeed().HasValue,"Invalid seed record");
+        }
+        File.WriteAllText(seedRecord,"0",System.Text.Encoding.ASCII);
+        Check(PlayerForm.LastSeed()==0,"Local seed zero");
+        File.WriteAllText(seedRecord,"4294967295",System.Text.Encoding.ASCII);
+        Check(PlayerForm.LastSeed()==uint.MaxValue,"Local seed upper bound");
         var local = Path.Combine(home,"cards.json");
         Check(PlayerForm.ResolveCatalog(" \"" + local + "\" ") == local,"Quoted paste");
         Check(PlayerForm.ResolveCatalog(home) == Path.Combine(home,"crates","taverngym","data","cards.json"),"Project drop");

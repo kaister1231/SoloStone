@@ -741,6 +741,16 @@ public sealed partial class LocalLobby {
         var field=AccessTools.Field(typeof(GameMgr),name);
         previous.Add(field,field.GetValue(mgr));field.SetValue(mgr,value);
     }
+    // A successful hero pick is the first committed match. Do not overwrite
+    // this on launcher probes, a cancelled draft, or a failed game start.
+    void RememberLastSeed(){
+        if(observeInput || seed>uint.MaxValue)return;
+        try{
+            WriteLastSeed(Path.Combine(LocalDataPath("Seeds"),"last.txt"),(uint)seed);
+        }catch(Exception e){
+            Warn("Unable to save local match seed: "+e.GetType().Name);
+        }
+    }
     bool consumedSeed;
     void LaunchSession(){
         var scene=SceneMgr.Get();
@@ -1114,7 +1124,7 @@ public sealed partial class LocalLobby {
                     pickStamp=Stamp();
                     TakeHero(pendingOffer,ids);
                     if(drafting)Boundary("draft");
-                    if(!drafting){HideWallet();observeAfter=now+.5f;}
+                    if(!drafting){HideWallet();observeAfter=now+.5f;RememberLastSeed();}
                     return;
                 }
                 if(opening){
