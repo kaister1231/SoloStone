@@ -111,6 +111,43 @@ public sealed partial class LocalLobby {
     }
     bool Done {get{return meta!=null && meta[11]=="1";}}
     bool Pending {get{return Rows("T").Count!=0;}}
+    MatchRecord matchRecord;
+    partial void CacheMatch();
+
+    // Capture only accepted session inputs. The A rows still refer to the offered
+    // actions here. A grant is a distinct call, even if its move field is zero.
+    MatchRecord.Decision DecisionBefore(int move,int grant){
+        if(matchRecord==null || grant<=0 && (move==-4 || move==-1 || move==-2))return null;
+        string kind=grant>0?"grant":move>=-13 && move<=-10?"reroll_hero":move<0?"shop_move":"step";
+        if(grant<=0 && move>=0){
+            foreach(var pair in actions){
+                if(pair.Value==move){kind=pair.Key.Split(':')[0];break;}
+            }
+        }
+        return new MatchRecord.Decision{turn=M(1),gold=M(2),tier=M(3),kind=kind,
+            move=grant>0?0:move,grant=grant};
+    }
+    void RecordStep(int move,MatchRecord.Decision decision){
+        if(decision==null){
+            if(move==-4 || move==-1)
+                matchRecord=seed<=uint.MaxValue ? MatchRecord.Begin((uint)seed,matchRules,move) : null;
+            return;
+        }
+        matchRecord.actions.Add(decision);
+        matchRecord.turn=M(1);
+        if(matchRecord.hero.Length==0 && matchRecord.turn>0 && Rows("I").Count!=0)
+            matchRecord.hero=Rows("I")[0][2];
+        if(Done){
+            matchRecord.status="completed";
+            matchRecord.placement=M(9);
+        }
+        if(Done || decision.turn!=matchRecord.turn)CacheMatch();
+    }
+    void CloseRecord(){
+        if(matchRecord==null || matchRecord.status!="in_progress")return;
+        matchRecord.status="left";
+        CacheMatch();
+    }
     bool ReadStep(int move,int grant=0){
         long started=Stamp();
         long entered,returned;
@@ -118,6 +155,7 @@ public sealed partial class LocalLobby {
         string text=SessionChannel.Step(seed,move,matchRules,grant,out entered,out returned,out size);
         if(grant>0 && size==-1)return false;
         if(text==null)throw new InvalidOperationException("Engine rejected step "+move);
+        var decision=DecisionBefore(move,grant);
         groups.Clear();actions.Clear();
         foreach(var line in text.Split('\n')){
             if(line.Length==0)continue;
@@ -126,6 +164,7 @@ public sealed partial class LocalLobby {
             else if(row[0]!="D" || move==-1)Rows(row[0]).Add(row);
         }
         meta=Rows("M")[0];
+        RecordStep(move,decision);
         TrackRounds(move);
         // Same-thread read, outside the deterministic snapshot and before another move.
         if(move<=0 || (move>=30 && move<=33) || Micros(returned-entered)>=10000)

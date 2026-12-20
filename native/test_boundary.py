@@ -60,6 +60,62 @@ class Gate {
 }
 """, body)
 
+    @unittest.skipUnless(os.name == "nt", "uses desktop C# compiler")
+    def test_export_row(self):
+        rules = self.sources["CustomRules.cs.in"]
+        body = rules[rules.index("    GameMenu exportOwner;"):rules.index("    static void LobbyGear(")]
+        self.run_cases("""using System;
+using System.Collections.Generic;
+class UIBButton {
+    public Action<object> click;
+    public string text;
+    public void SetText(string s){text=s;}
+}
+class GameMenu {
+    public UIBButton CreateMenuButton(string id,string text,Action<object> click){
+        return new UIBButton{click=click,text=text};
+    }
+}
+class Test {
+    static Test host;
+    static bool offline=true;
+    bool sent,sessionOpen,leaving,ruleMenu;
+    int chosenRules=0,turn=1,count;
+    Test matchRecord;
+    GameMenu ownerMenu;
+    UIBButton rulesEntry;
+    List<UIBButton> ruleButtons=new List<UIBButton>{new UIBButton()};
+    void ToDesktop(){if(++count==1)throw new Exception();}
+    void Warn(string message){}
+    static bool Offline(){return offline;}
+    bool CanOpenRules(){return offline && !sessionOpen;}
+    void BindRules(GameMenu menu){ownerMenu=menu;rulesEntry=new UIBButton();}
+    // lifecycle
+    static int Main(){
+        host=new Test{sessionOpen=true,sent=true};
+        var menu=new GameMenu();
+        var rows=new List<UIBButton>();
+        SettingsRows(menu,rows);
+        if(rows.Count!=0)return 1;
+        host.matchRecord=host;
+        SettingsRows(menu,rows);SettingsRows(menu,rows);
+        if(rows.Count!=1 || rows[0].text!="导出本局记录")return 2;
+        rows[0].click(null);
+        if(!rows[0].text.Contains("重试"))return 3;
+        rows[0].click(null);
+        if(host.count!=2 || rows[0].text!="已导出到桌面")return 4;
+        offline=false;rows[0].click(null);rows.Clear();SettingsRows(menu,rows);
+        if(host.count!=2 || rows.Count!=0)return 5;
+        offline=true;host.leaving=true;SettingsRows(menu,rows);
+        if(rows.Count!=0)return 6;
+        host.sessionOpen=false;host.leaving=false;SettingsRows(new GameMenu(),rows);
+        if(rows.Count!=2 || rows[1].text!="导出上局记录")return 7;
+        host.ruleMenu=true;SettingsRows(host.ownerMenu,rows);
+        return rows.Count==1 && rows[0]==host.ruleButtons[0]?0:8;
+    }
+}
+""", body)
+
     def test_compile_does_not_require_the_host(self):
         self.build = self.build.replace("$LocalSession -and ", "")
         with self.assertRaises(ValueError):

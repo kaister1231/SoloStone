@@ -15,6 +15,7 @@ internal sealed class PlayerForm : Form
     private readonly Button inspect = new Button();
     private readonly Button chooseRoot = new Button();
     private readonly Button chooseFile = new Button();
+    private readonly Button exportLast = new Button();
     private readonly Button importSeed = new Button();
     private List<LogSeed> importedSeeds = new List<LogSeed>();
     private readonly ComboBox seeds = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 260 };
@@ -100,8 +101,10 @@ internal sealed class PlayerForm : Form
         Configure(importSeed, T("导入战棋种子", "Import BG seeds"), ImportSeeds);
         seeds.AccessibleName = T("开局时间和种子", "Match time and seed");
         RefreshSeeds(false);
+        Configure(exportLast, T("导出上局记录", "Export last match"), ExportLast);
         var seedRow = Buttons(importSeed);
         seedRow.Controls.Add(seeds);
+        seedRow.Controls.Add(exportLast);
         page.Controls.Add(seedRow, 0, 7);
         page.Controls.Add(Copy(T("选完英雄后在本机保存上局种子。选中后仅首局使用，从选英雄开始。",
             "Saved locally after picking a hero. Selected seeds restart at hero selection, first game only.")), 0, 8);
@@ -168,7 +171,7 @@ internal sealed class PlayerForm : Form
 
     private void UpdateControls()
     {
-        importSeed.Enabled = seeds.Enabled = !busy;
+        exportLast.Enabled = importSeed.Enabled = seeds.Enabled = !busy;
         inspect.Enabled = chooseRoot.Enabled = chooseFile.Enabled = notices.Enabled = !busy;
         play.Enabled = !busy && hostReady && catalogReady && !pending;
         play.BackColor = play.Enabled ? Color.FromArgb(11,101,91) : Color.FromArgb(230,237,236);
@@ -360,6 +363,44 @@ internal sealed class PlayerForm : Form
         using (var file = File.Open(Player.LocalPath(path), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (var reader = new StreamReader(file))
             return ReadSeeds(reader);
+    }
+
+    internal static MatchRecord LastMatch()
+    {
+        string path = Player.LocalPath(Path.Combine(Player.Local, "TavernStandalone", "Seeds", MatchRecord.FileName));
+        if (!File.Exists(path)) return null;
+        const int limit = 16 * 1024 * 1024;
+        string json;
+        using (var file = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        using (var reader = new StreamReader(file))
+        {
+            if (file.Length > limit) throw new InvalidDataException();
+            json = reader.ReadToEnd();
+        }
+        var serializer = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = limit, RecursionLimit = 8 };
+        var record = serializer.Deserialize<MatchRecord>(json);
+        // Do not forward arbitrary files or extra fields from local storage.
+        if (record == null || record.Json() != json) throw new InvalidDataException();
+        return record;
+    }
+
+    private void ExportLast(object sender, EventArgs e)
+    {
+        try
+        {
+            var record = LastMatch();
+            if (record == null)
+            {
+                status.Text = T("暂无操作记录。请使用此版本选定英雄后再试。", "No record yet. Choose a hero in this build first.");
+                return;
+            }
+            string name = record.ToDesktop();
+            status.Text = T("已保存到桌面，未上传。", "Saved to desktop locally. ") + name;
+        }
+        catch (Exception)
+        {
+            status.Text = T("导出失败，请检查上局记录和桌面写入权限。", "Export failed. Check the record and desktop write access.");
+        }
     }
 
     internal static uint? LastSeed()

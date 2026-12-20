@@ -65,13 +65,38 @@ public sealed partial class LocalLobby {
         return !scene.IsTransitionNowOrPending() && (scene.GetMode()==SceneMgr.Mode.HUB ||
             (requested && scene.GetMode()==SceneMgr.Mode.BACON && began<0));
     }
+    GameMenu exportOwner;
+    UIBButton exportEntry;
+    void AddExport(GameMenu target,List<UIBButton> buttons){
+        if(exportEntry==null || exportOwner!=target){
+            exportOwner=target;
+            exportEntry=target.CreateMenuButton("PracticeExportMatch","导出本局记录",_=>{
+                if(!Offline() || matchRecord==null || exportOwner!=target)return;
+                try{
+                    matchRecord.ToDesktop();
+                    exportEntry.SetText("已导出到桌面");
+                }catch(Exception e){
+                    Warn("Match export failed: "+e.GetType().Name);
+                    exportEntry.SetText("导出失败，点击重试");
+                }
+            });
+        }
+        exportEntry.SetText(sessionOpen?"导出本局记录":"导出上局记录");
+        if(!buttons.Contains(exportEntry))buttons.Insert(0,exportEntry);
+    }
     static void SettingsRows(GameMenu __instance,List<UIBButton> __result){
-        if(host==null || !host.CanOpenRules() || __result==null)return;
+        if(host==null || __result==null)return;
+        if(host.sessionOpen){
+            if(host.sent && !host.leaving && host.matchRecord!=null && Offline())host.AddExport(__instance,__result);
+            return;
+        }
+        if(!host.CanOpenRules())return;
         if(host.rulesEntry==null || host.ownerMenu!=__instance)host.BindRules(__instance);
         if(host.ruleMenu){
             __result.Clear();__result.AddRange(host.ruleButtons);
         }else{
             host.rulesEntry.SetText(host.chosenRules==0?"战棋自定义":"战棋自定义（开）");
+            if(host.matchRecord!=null && host.matchRecord.turn>0)host.AddExport(__instance,__result);
             if(!__result.Contains(host.rulesEntry))__result.Insert(0,host.rulesEntry);
         }
     }

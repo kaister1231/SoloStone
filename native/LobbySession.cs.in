@@ -367,6 +367,7 @@ public sealed partial class LocalLobby {
     void OnDestroy(){
         ReleaseLobbyBar(false);
         if(host==this){
+            if(sessionOpen)CloseRecord();
             enabledHere=false;
             isOffline=null;profileBusy=null;
             ClearHome();caption=null;
@@ -748,6 +749,15 @@ public sealed partial class LocalLobby {
     }
     // A successful hero pick is the first committed match. Do not overwrite
     // this on launcher probes, a cancelled draft, or a failed game start.
+    partial void CacheMatch(){
+        // Do not replace the last playable game for a cancelled hero draft.
+        if(observeInput || matchRecord.turn==0)return;
+        try{
+            matchRecord.Write(Path.Combine(LocalDataPath("Seeds"),MatchRecord.FileName),true);
+        }catch(Exception e){
+            Warn("Unable to save local match record: "+e.GetType().Name);
+        }
+    }
     void RememberLastSeed(){
         if(observeInput || seed>uint.MaxValue)return;
         try{
@@ -1114,6 +1124,7 @@ public sealed partial class LocalLobby {
             foreach(var pair in previous)pair.Key.SetValue(GameMgr.Get(),pair.Value);
             if(countdownText!=null)countdownText.SetActive(true);
             countdownText=null;
+            CloseRecord();
             TimingMark("closed",launchStamp);
             if(unityErrors.Total>0)Trace("Session Unity exceptions total="+unityErrors.Total+" dropped="+unityErrors.Dropped);
             StopShopWatch();

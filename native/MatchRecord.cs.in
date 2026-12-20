@@ -1,0 +1,74 @@
+// Shared by the native writer and the launcher's last-match export.
+// Keep an explicit allowlist. Never export a raw protocol reply, exception or log.
+internal sealed class MatchRecord {
+    public sealed class Decision {
+        public int turn, gold, tier, move, grant;
+        public string kind;
+    }
+    internal const string FileName="last-match.json";
+    public string format,engine,catalog,status,hero;
+    public uint seed,rules;
+    public int start,turn,placement;
+    public System.Collections.Generic.List<Decision> actions;
+
+    internal static MatchRecord Begin(uint seed,uint rules,int start){
+        return new MatchRecord {
+            format="tavern-match-v1",seed=seed,rules=rules,start=start,hero="",status="in_progress",
+            engine="qa",catalog="qa",
+            actions=new System.Collections.Generic.List<Decision>()
+        };
+    }
+
+    static void Check(bool value){
+        if(!value)throw new InvalidDataException("Invalid match record");
+    }
+    // The only text fields are version identifiers, protocol keys and card IDs.
+    static string Token(string value){
+        Check(value!=null && value.Length<=96);
+        foreach(char c in value)
+            Check(c>='a' && c<='z' || c>='A' && c<='Z' || c>='0' && c<='9' || c=='_' || c=='-');
+        return value;
+    }
+    internal string Json(){
+        Check(format=="tavern-match-v1" && (start==-4 || start==-1) && rules<=15 && turn>=0);
+        Check(status=="in_progress" || status=="left" || status=="completed");
+        Check(status=="completed" ? placement>=1 && placement<=8 : placement==0);
+        Check(actions!=null && (turn==0 || actions.Count>0));
+        var inv=System.Globalization.CultureInfo.InvariantCulture;
+        var b=new System.Text.StringBuilder();
+        b.AppendFormat(inv,"{{\"format\":\"{0}\",\"engine\":\"{1}\",\"catalog\":\"{2}\",\"seed\":{3},\"rules\":{4},\"start\":{5},",
+            format,Token(engine),Token(catalog),seed,rules,start);
+        b.AppendFormat(inv,"\"hero\":\"{0}\",\"status\":\"{1}\",\"turn\":{2},\"placement\":{3},\"actions\":[",
+            Token(hero),status,turn,placement);
+        int previous=0;
+        for(int i=0;i<actions.Count;i++){
+            var a=actions[i];
+            Check(a!=null && a.turn>=previous && a.turn<=turn && a.grant>=0 &&
+                (a.grant==0 ? a.kind!="grant" : a.move==0 && a.kind=="grant" && (rules&4)!=0));
+            previous=a.turn;
+            if(i!=0)b.Append(',');
+            b.AppendFormat(inv,"\n{{\"turn\":{0},\"gold\":{1},\"tier\":{2},\"kind\":\"{3}\",\"{4}\":{5}}}",
+                a.turn,a.gold,a.tier,Token(a.kind),a.grant>0?"grant":"move",a.grant>0?a.grant:a.move);
+        }
+        return b.Append("\n]}\n").ToString();
+    }
+
+    internal void Write(string path,bool replace){
+        string tmp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+        try{
+            File.WriteAllText(tmp,Json(),new System.Text.UTF8Encoding(false));
+            if(replace && File.Exists(path))File.Replace(tmp,path,null);
+            else File.Move(tmp,path);
+        }finally{if(File.Exists(tmp))File.Delete(tmp);}
+    }
+    internal string Export(string directory){
+        if(String.IsNullOrEmpty(directory))throw new DirectoryNotFoundException();
+        string name=String.Format(System.Globalization.CultureInfo.InvariantCulture,
+            "Tavern-{0}-{1:yyyyMMdd-HHmmss}-{2}.json",seed,DateTime.Now,Guid.NewGuid().ToString("N").Substring(0,6));
+        Write(Path.Combine(directory,name),false);
+        return name;
+    }
+    internal string ToDesktop(){
+        return Export(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+    }
+}

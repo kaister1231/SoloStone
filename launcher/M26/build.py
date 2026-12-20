@@ -51,6 +51,10 @@ def build(args):
     pos=component.index('    internal delegate int Record')
     binding=(component[:pos]+text(here/'Portable.cs.in')+'\n'+component[pos:]).replace(
         '__HOST__',pins['Fork']).replace('__HASH__',pins['Engine']).replace('__UPSTREAM__',pins['Catalog'])
+    record=text(native/'MatchRecord.cs.in')
+    require(record.count('engine="qa",catalog="qa"')==1,'Unexpected match record')
+    binding+='\n'+record.replace('engine="qa",catalog="qa"',
+        'engine="'+pins['Engine']+'",catalog="'+pins['Catalog']+'"')
     parts='LocalLobby LegacyHost SessionChannel LobbySession UnityDiagnostics TableState Combat PlayerBook Players CustomRules GalleryControl'.split()
     body='\n'.join([text(native/(part+'.cs.in')) for part in parts]+[binding])
     marker='void OnDestroy(){\n        ReleaseLobbyBar(false);'

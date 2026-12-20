@@ -129,6 +129,23 @@ internal static class SlotTests
         Check(PlayerForm.LastSeed()==0,"Local seed zero");
         File.WriteAllText(seedRecord,"4294967295",System.Text.Encoding.ASCII);
         Check(PlayerForm.LastSeed()==uint.MaxValue,"Local seed upper bound");
+        Check(PlayerForm.LastMatch()==null,"No fabricated actions for a seed-only game");
+        var matchPath = Path.Combine(Path.GetDirectoryName(seedRecord), MatchRecord.FileName);
+        var sampleMatch = MatchRecord.Begin(uint.MaxValue, 4, -4);
+        sampleMatch.actions.Add(new MatchRecord.Decision { kind="pick", move=30, tier=1 });
+        sampleMatch.turn=1;
+        sampleMatch.actions.Add(new MatchRecord.Decision { kind="grant", grant=123, gold=3, turn=1, tier=1 });
+        sampleMatch.Write(matchPath,true);
+        sampleMatch.status="left";
+        sampleMatch.Write(matchPath,true);
+        var loaded=PlayerForm.LastMatch();
+        Check(loaded.Json()==sampleMatch.Json() && loaded.engine==Pins.Engine && loaded.catalog==Pins.Catalog,"Match cache and version pins");
+        string firstName=loaded.Export(home), secondName=loaded.Export(home);
+        Check(firstName!=secondName && File.ReadAllText(Path.Combine(home,firstName))==sampleMatch.Json(),"Two independent local exports");
+        File.WriteAllText(matchPath,sampleMatch.Json().Insert(1,"\"path\":\"private\","));
+        bool rejected=false;
+        try{PlayerForm.LastMatch();}catch(InvalidDataException){rejected=true;}
+        Check(rejected,"Do not export modified caches with unrelated data");
         var local = Path.Combine(home,"cards.json");
         Check(PlayerForm.ResolveCatalog(" \"" + local + "\" ") == local,"Quoted paste");
         Check(PlayerForm.ResolveCatalog(home) == Path.Combine(home,"crates","taverngym","data","cards.json"),"Project drop");

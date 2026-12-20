@@ -1082,6 +1082,30 @@ public sealed partial class LocalLobby {
             reward.id!=id && reward.row[2]=="BG36_110" && t.Rows("K").Any(x=>x[1]=="H" && x[5]=="ABERRATION") &&
             t.Value(power,GAME_TAG.HEROPOWER_ACTIVATIONS_THIS_TURN)==1,"Hatch discards and grants once");
     }
+    static void CheckMatchRecord(){
+        var t=new LocalLobby{seed=722,matchRules=FreeCards};
+        t.ReadStep(-4);t.ReadStep(-10);t.ReadStep(-2);t.ReadStep(30);
+        var game=t.matchRecord;
+        Require(game.seed==722 && game.rules==FreeCards && game.start==-4 && game.turn==1 &&
+            game.hero==t.Rows("I")[0][2] && game.actions.Count==2 &&
+            game.actions[0].kind=="reroll_hero" && game.actions[1].kind=="pick","Draft record excludes reads");
+        Require(!t.ReadStep(0,Int32.MaxValue) && game.actions.Count==2,"Rejected grant is not an action");
+        int grant=t.ChoiceDbid("BG29_611");
+        t.ReadStep(0,grant);
+        t.ReadStep(t.ActionId("play","0"));
+        t.ReadStep(0);
+        Require(game.actions.Count==5 && game.actions[2].grant==grant && game.actions[3].kind=="play" &&
+            game.actions[4].kind=="end" && game.actions[4].turn==1 && game.turn==2 &&
+            game.status=="in_progress" && game.placement==0,"Turn and distinct grant, play, end");
+        t.CloseRecord();
+        Require(game.status=="left" && game.Json().Contains("\"grant\":"+grant),"Unfinished export");
+        t.ReadStep(-4);
+        Require(t.matchRecord!=game && t.matchRecord.actions.Count==0 && t.matchRecord.status=="in_progress",
+            "Do not mix matches on a repeated seed");
+        for(int i=0;i<2200;i++)game.actions.Add(game.actions.Last());
+        Require(game.Json().Split('\n').Length>2200,"No debug trace cap on feedback");
+        Console.WriteLine("Match export draft, grant, rejection, read, new game and long log OK");
+    }
     static void CheckGold(){
         var t=new LocalLobby{seed=132,matchRules=FreeCards};
         t.ReadStep(-4);t.ReadStep(30);t.StartTable();
@@ -1119,6 +1143,7 @@ public sealed partial class LocalLobby {
         Console.WriteLine("Full purse, delayed sale credit and recurring magnetic gold OK");
     }
     public static void Check(){
+        CheckMatchRecord();
         CheckGold();
         CheckHandPower();
         CheckDraftFailure();
@@ -1870,6 +1895,9 @@ public sealed partial class LocalLobby {
                 test.Verify();steps++;
             }
             Require(test.Done && test.M(9)>0 && test.M(9)<=8,"No placement");
+            test.CloseRecord();
+            Require(test.matchRecord.status=="completed" && test.matchRecord.placement==test.M(9) &&
+                test.matchRecord.turn==test.M(1) && test.matchRecord.Json().Length>0,"Completed match export");
         }
         Console.WriteLine("10 runs to placement, checked "+steps+" moves");
         Console.WriteLine("Target, cancel, discover and invalid choice checks OK");

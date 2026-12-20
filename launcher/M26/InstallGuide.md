@@ -27,6 +27,14 @@ https://github.com/MCG-NJU/AutoTavern/blob/1c2086a997afde46d68c6c5992cab194ddcfc
 4. 关闭游戏和 SoloStone 后等待还原完成，再关闭启动器。如遇异常退出，先关游戏和 SoloStone，重新打开本程序后点击「恢复插件」。如果文件已被外部修改，请保留现状与 State 目录中的恢复记录。
 5. 卸载前先结束会话并关闭启动器。卸载只移除匹配的程序文件。程序不会清除档案、其他文件或单独安装的宿主。
 
+## 导出对局反馈
+
+对局中点齿轮里的「导出本局记录」。回到大厅后可点「导出上局记录」，退出游戏后也可以在启动器里点同名按钮。每次在桌面新建一个 Tavern-*.json，不会覆盖之前的导出。反馈时请写明遇到问题的回合和现象，自行检查并决定是否附上文件。是否允许用于人机训练请另外说明。
+
+文件包含离线种子、规则开关、引擎与卡表版本标识、英雄编号、操作顺序、每步操作前的回合、金币和酒馆等级，以及对局状态和结算名次。只记录引擎接受的操作，不含账号、昵称、路径、聊天或原始日志。程序不会自动上传。
+
+本地只保留最近一局缓存，位置为 %LOCALAPPDATA%\TavernStandalone\Seeds\last-match.json。选好英雄、切换回合、结算及正常退出时更新。异常退出可能缺少本回合的最后几步。旧版只保存种子的对局无法补出操作记录。
+
 # Tavern Offline Practice M26.2 · Windows x64 test candidate
 
 Unofficial local practice tool. No endorsement by Blizzard or the AutoTavern authors. Use only software and data you have permission to use. See Notices.txt. Public release review is pending.
@@ -44,6 +52,12 @@ Requirements include Windows 10 or 11 x64, .NET Framework 4.8 or later, a separa
 Select Install / Repair, then Open launcher. Choose your local cards.json or the AutoTavern folder containing crates. Close any running Hearthstone and SoloStone instances. Select Open offline practice and then Play in SoloStone. The adapter is added temporarily to the verified offline copy. No previous adapter is required. Unknown plugins with a conflicting filename are left untouched.
 
 Close both the game and SoloStone before exiting the launcher. After an interruption, use Recover plugin before uninstalling. Keep the setup file for later launches and removal. The per-user install folder is %LOCALAPPDATA%\TavernPractice\M26.2. Uninstall preserves personal data, changed files and unrelated files.
+
+## Match feedback
+
+Use the gear menu during a game or in the lobby, or choose Export last match in the launcher after closing the game. Each click saves a separate Tavern-*.json on your desktop. Review it before sharing and include the turn and symptom. Indicate separately if you consent to use for bot training.
+
+The export contains the seed, rules, build identifiers, hero ID, accepted actions with turn, gold and tier, and match outcome. The app sends nothing automatically. One local checkpoint is kept beside the last seed in %LOCALAPPDATA%\TavernStandalone\Seeds\last-match.json. A crash may lose recent steps. Games from earlier seed-only versions lack actions.
 
 ## Development snapshot
 

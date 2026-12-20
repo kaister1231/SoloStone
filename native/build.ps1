@@ -49,7 +49,7 @@ foreach ($name in $names) {
         if ($LocalSession) {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\LegacyHost.cs.in" -Raw -Encoding UTF8)
         }
-        foreach ($part in 'SessionChannel','LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules','GalleryControl') {
+        foreach ($part in 'SessionChannel','LobbySession','UnityDiagnostics','TableState','MatchRecord','Combat','PlayerBook','Players','CustomRules','GalleryControl') {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\$part.cs.in" -Raw -Encoding UTF8)
         }
     }
