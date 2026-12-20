@@ -43,9 +43,30 @@ def parse(data):
         parts = fields['VersionsName'].split('.')
         require(len(parts) in (4, 5) and all(re.fullmatch(NUMBER, p) for p in parts)
                 and parts[3] == fields['BuildId'], 'invalid build')
-        found[region] = ('.'.join(parts[:3]), parts[3])
+        found[region] = ('.'.join(parts[:3]), parts[3], parts[4] if len(parts) == 5 else None)
     require(len(found) == 2, 'missing US/EU build')
     return found
+
+
+def assess(version, data_build, program_build, host):
+    state = classify(version, host)
+    if state not in ('baseline', 'patch'):
+        return state
+    if program_build is None:
+        return 'baseline' if state == 'baseline' and data_build == BUILD else 'unknown-program'
+    if program_build != BUILD:
+        return 'program-review'
+    if (version, data_build) == ('37.2.2', '260747'):
+        return 'tested-data'
+    if state == 'baseline' and data_build == BUILD:
+        return 'baseline'
+    return 'data-only'
+
+
+def log_versions(line):
+    match = re.search(r'BattleNet version: Product = ([0-9.]+), Data = ([0-9]+)\b', line)
+    require(match, 'missing session versions')
+    return match.groups()
 
 
 def watch():
@@ -56,12 +77,10 @@ def watch():
     require(re.fullmatch(r'v?[0-9]+(?:\.[0-9]+){2,3}', tag), 'unknown release format')
     print('SoloStone', tag)
     changed = False
-    for region, (version, build) in sorted(regions.items()):
-        state = classify(version, tag.lstrip('v'))
-        if state == 'baseline' and build != BUILD:
-            state = 'rebuild-review'
-        print(region, version, build, state)
-        changed |= state != 'baseline'
+    for region, (version, data, program) in sorted(regions.items()):
+        state = assess(version, data, program, tag.lstrip('v'))
+        print(region, version, 'data', data, 'program', program or 'unspecified', state)
+        changed |= state not in ('baseline', 'tested-data', 'data-only')
     return 2 if changed else 0
 
 
@@ -133,7 +152,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--payload', type=Path, help='local M26 payload, disables network checks')
     parser.add_argument('--patch', type=Path, help='new local candidate diff, never applied')
+    parser.add_argument('--session-log', type=Path, help='read only the runtime version pair')
     args = parser.parse_args()
+    if args.session_log:
+        with args.session_log.open(encoding='utf-8-sig', errors='replace') as stream:
+            pair = log_versions(next((s for s in stream if 'BattleNet version:' in s), ''))
+        print('Session product', pair[0], 'data code', pair[1])
+        if not args.payload and not args.patch:
+            sys.exit(0)
     if args.payload is None:
         require(not args.patch, 'patch requires local payload')
         sys.exit(watch())

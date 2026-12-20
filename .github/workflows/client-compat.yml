@@ -23,7 +23,7 @@ jobs:
           python3 compat/check.py > versions.txt || code=$?
           cat versions.txt | tee -a "$GITHUB_STEP_SUMMARY"
           if [ "$code" = 2 ]; then
-            echo "::warning::Upstream changed. Run the isolated Windows probe before promotion."
+            echo "::warning::Program or host identity requires review. Run the isolated Windows probe before promotion."
             exit 2
           fi
           exit "$code"
