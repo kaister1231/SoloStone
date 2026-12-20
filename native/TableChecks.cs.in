@@ -437,6 +437,35 @@ public sealed partial class LocalLobby {
             "Initial recruit with selected power and shop");
         t.Do("end");
     }
+    static void CheckDemoHints(){
+        var t=new LocalLobby();
+        t.Rows("GLOW").Add("GLOW|H|0".Split('|'));
+        t.Rows("GLOW").Add("GLOW|B|0".Split('|'));
+        var hand="H|0|BG30_123||3|3 / 3|".Split('|');
+        var unit="B|0|BG31_327||3|3 / 3|".Split('|');
+        Require(t.ReadPiece("H",hand).flags.ContainsKey(GAME_TAG.FORCE_GREEN_GLOW_ACTIVE) &&
+            t.ReadPiece("B",unit).flags.ContainsKey(GAME_TAG.FORCE_GREEN_GLOW_ACTIVE),"Combined hint pair");
+        t.Rows("GLOW").Clear();
+        Require(!t.ReadPiece("H",hand).flags.ContainsKey(GAME_TAG.FORCE_GREEN_GLOW_ACTIVE),"Combined hint expired");
+        if(!HasDefinition("BG20_GEMe"))return;
+        var item=t.ReadPiece("B",unit);item.id=81;
+        item.effects.Add("ATT|B|0|41|0|BG20_GEM|1|2|0|0|41|0|0|GEM||6|8".Split('|'));
+        var data=new PegasusGame.PowerHistory();
+        t.SyncEffects(data,item,1);
+        var gem=data.List.Single(e=>e.HasFullEntity && e.FullEntity.Name=="BG20_GEMe").FullEntity;
+        Require(gem.Tags.Any(z=>z.Name==(int)GAME_TAG.ATTACHED && z.Value==81) &&
+                gem.Tags.Any(z=>z.Name==(int)numberTags[0] && z.Value==6) &&
+                gem.Tags.Any(z=>z.Name==(int)numberTags[1] && z.Value==8),"Blood gem enchantment totals");
+        foreach(string variant in new[]{"","_G"}){
+            int n=variant==""?1:2;
+            string prefix="BG30_123"+variant+"t";
+            foreach(string suffix in new[]{"","2"}){
+                var option=t.ReadPiece("C",("C|0|"+prefix+suffix+"||0||").Split('|'));
+                Require(option.flags[numberTags[0]]==(suffix==""?n:4*n) &&
+                    (suffix!="" || option.flags[numberTags[1]]==n),"Choice printed values");
+            }
+        }
+    }
     static void CheckRecurringChoice(){
         var t=Begin(0);
         var buy=t.commands.First(x=>x.key=="buy");
@@ -497,7 +526,23 @@ public sealed partial class LocalLobby {
             allies.Replace("|1|1|2|2|K","|1|5|4|4|K").Replace("|2|4|2|2|K","|2|7|4|4|K")+
             (experiment?body.Replace("||4","|REBORN|4"):body);
         if(experiment)replay+="F\n"+body.Replace("U|4|","U|6|").Replace("||4","||6").Replace("|7|4|4|","|7|1|4|");
-        Require(t.FightHistory(packet,new List<Piece>(),1,t.M(4),t.M(5),replay),"Awakening frame");
+        var lineup=new[]{"R|0|30|1|0|SELF|30|0||2".Split('|'),
+            "R|1|48|1|0|TB_BaconShop_HERO_18|30|18|TB_BaconShop_HP_001|1".Split('|')};
+        Require(t.FightHistory(packet,new List<Piece>(),1,t.M(4),t.M(5),replay,lineup),"Awakening frame");
+        var rival=packet.List.First(e=>e.HasFullEntity && e.FullEntity.Name=="TB_BaconShop_HERO_18").FullEntity;
+        var powerId=packet.List.First(e=>e.HasFullEntity && e.FullEntity.Name=="TB_BaconShop_HP_001").FullEntity.Entity;
+        Require(rival.Tags.Any(z=>z.Name==(int)GAME_TAG.HEALTH && z.Value==30) &&
+                rival.Tags.Any(z=>z.Name==(int)GAME_TAG.ARMOR && z.Value==18) &&
+                packet.List.Any(e=>e.HasTagChange && e.TagChange.Entity==rival.Entity &&
+                e.TagChange.Tag==(int)GAME_TAG.HERO_POWER_ENTITY && e.TagChange.Value==powerId),"Separate opponent armor and skill");
+        foreach(int amount in new[]{5,18,21}){
+            var hit=new PegasusGame.PowerHistory();
+            Hit(hit,77,76,0,amount,18);
+            Require(hit.List.Any(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ARMOR &&
+                e.TagChange.Value==Math.Max(0,18-amount)) &&
+                hit.List.Where(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.DAMAGE)
+                    .Sum(e=>e.TagChange.Value)==Math.Max(0,amount-18),"Opponent armor absorption");
+        }
         t.Send(19,packet);
         var log=t.latest;
         int spawn=log.FindIndex(e=>e.HasFullEntity && e.FullEntity.Name==deity);
@@ -923,6 +968,7 @@ public sealed partial class LocalLobby {
         Require(segment.Peak(155)==35,"Synchronous reroll without Update");
         segment.Begin("draft",155);segment.Frame(160);
         Require(segment.Peak(162)==5,"Do not attribute reroll to next frame");
+        CheckDemoHints();
         CheckRecurringChoice();
         CheckUnityDiagnostics();
         CheckSigil();

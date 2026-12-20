@@ -220,6 +220,11 @@ fn keywords(s:&mut String,zone:char,i:usize,m:&Minion,hint:u8,counts:Option<Gift
     let upgrade=d.golden.map_or(0,|id|db().get(id).dbf);
     let normal=d.normal.map_or(0,|id|db().get(id).dbf);
     writeln!(s,"K|{zone}|{i}|{state}|{}|{races}|{upgrade}|{normal}",m.eid).ok()?;
+    // Gems live on the instance as cumulative deltas, outside m.attached.
+    if m.gems>0 && let Some(gem)=db().find("BG20_GEM") {
+        writeln!(s,"ATT|{zone}|{i}|{}|{}|BG20_GEM|{}|{}|0|0|{}|0|0|GEM||{}|{}",
+            m.eid,m.attached.len(),db().get(gem).dbf,m.gems,m.eid,m.gem_atk,m.gem_hp).ok()?;
+    }
     for (index,&source) in m.attached.iter().enumerate(){
         let def=db().get(source);
         let data=m.attachment_data_at(index);
@@ -316,7 +321,23 @@ fn live_numbers(s:&mut String,g:&Game)->Option<()> {
         }
         for (i,m) in c.boards[0].iter().enumerate(){unit_values(s,c,'B',i,m)?;}
         for (i,v) in p.shop.iter().enumerate(){item_values(s,c,'S',i,&v.item)?;}
+        let is_choice=|id| taverngym::script::script(id).is_some_and(|sc|sc.choose_one);
+        let trail=db().find("BG31_327");
+        let permanent=db().find("BG_OG_044").is_some_and(|id| c.boards[0].iter().any(|m|m.is_card_id(id)))
+            || db().find("BG36_MagicItem_308").is_some_and(|id|p.has_trinket_id(id));
+        let mut ready=permanent;
+        if !permanent && p.hand.iter().any(|v|!v.combined && v.locked==0 && is_choice(v.item.card())) {
+            for (i,m) in c.boards[0].iter().enumerate(){
+                if m.counter>0 && trail.is_some_and(|id|m.is_card_id(id)){
+                    ready=true;
+                    writeln!(s,"GLOW|B|{i}").ok()?;
+                }
+            }
+        }
         for (i,v) in p.hand.iter().enumerate(){
+            if (v.combined || ready) && v.locked==0 && is_choice(v.item.card()){
+                writeln!(s,"GLOW|H|{i}").ok()?;
+            }
             item_values(s,c,'H',i,&v.item)?;
             if v.combined || v.temporary || v.locked>0 {
                 writeln!(s,"F|{i}|{}|{}|{}",v.combined as u8,v.temporary as u8,v.locked).ok()?;
@@ -333,9 +354,17 @@ fn live_numbers(s:&mut String,g:&Game)->Option<()> {
             writeln!(s,"W|{i}").ok()?;
         }
         match p.pending.last(){
-            Some(Pending::ChooseOne{card,..})=>{
+            Some(Pending::ChooseOne{card,cont})=>{
+                let golden=match cont {
+                    Continuation::Battlecry{eid,..}=>c.boards[0].iter().any(|m|m.eid==*eid && m.golden),
+                    _=>false,
+                } || db().get(*card).normal.is_some();
+                if matches!(db().get(*card).id.as_str(),"BG30_123"|"BG30_123_G"){
+                    let n=if golden {2}else{1};
+                    writeln!(s,"V|C|0|{n}|{n}\nV|C|1|{}",4*n).ok()?;
+                }else
                 if let Some(f)=taverngym::script::script(*card).and_then(|sc|sc.shown){
-                    let values=f(c,&taverngym::script::Shown{side:0,card:*card,golden:false,minion:None,data:0});
+                    let values=f(c,&taverngym::script::Shown{side:0,card:*card,golden,minion:None,data:0});
                     if values.len()==4{
                         for i in 0..2{writeln!(s,"V|C|{i}|{}|{}",values[i*2],values[i*2+1]).ok()?;}
                     }

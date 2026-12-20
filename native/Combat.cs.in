@@ -101,12 +101,12 @@ public sealed partial class LocalLobby {
             Trace("Combat gain source="+host.def+" via="+(rally?"rally":"deathrattle")+" card="+card.row[2]+" entity="+card.id);
         }
     }
-    bool Fight(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor){
+    bool Fight(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor,string[][] roster){
         string result=SessionChannel.Replay();
         if(result==null)return false;
-        return FightHistory(packet,prior,turn,startHp,startArmor,result);
+        return FightHistory(packet,prior,turn,startHp,startArmor,result,roster);
     }
-    bool FightHistory(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor,string result){
+    bool FightHistory(PegasusGame.PowerHistory packet,List<Piece> prior,int turn,int startHp,int startArmor,string result,string[][] roster=null){
         var frames=new List<FightFrame>();
         var meta=result.Split('\n');
         var header=meta[0].Split('|');
@@ -151,9 +151,27 @@ public sealed partial class LocalLobby {
         int opp=nextId++;
         int outcome=int.Parse(header[5]),damage=int.Parse(header[6]);
         SetTag(h,5,GAME_TAG.ZONE,(int)TAG_ZONE.SETASIDE);
-        Full(h,opp,OpponentArt(header[2]),3,2,0,Tag(GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,OpponentStrike(header[2])),Tag(GAME_TAG.HEALTH,Math.Max(1,int.Parse(header[4])+(outcome==1?damage:0))),
+        var me=roster==null?null:roster.FirstOrDefault(r=>r.Length>=10 && r[1]=="0");
+        var foe=me==null?null:roster.FirstOrDefault(r=>r.Length>=10 && r[1]!="0" &&
+            (int.Parse(r[1])+1).ToString()==me[9] && r[5]==header[2] && int.Parse(r[6])>0);
+        int life=foe==null?Math.Max(1,int.Parse(header[4])+(outcome==1?damage:0)):int.Parse(foe[6]);
+        int rivalArmor=foe==null?0:Math.Max(0,int.Parse(foe[7]));
+        int skill=foe==null || String.IsNullOrEmpty(foe[8])?0:nextId++;
+        Full(h,opp,OpponentArt(header[2]),3,2,0,Tag(GAME_TAG.BATTLEGROUNDS_FAVORITE_FINISHER,OpponentStrike(header[2])),
+            Tag(GAME_TAG.HEALTH,HeroMax(life)),Tag(GAME_TAG.DAMAGE,Wounds(life)),Tag(GAME_TAG.ARMOR,rivalArmor),
             Tag(GAME_TAG.BACON_COMBAT_PHASE_HERO,1));
+        if(skill!=0){
+            Full(h,skill,foe[8],10,2,0,Tag(GAME_TAG.EXHAUSTED,1));
+            SetTag(h,opp,GAME_TAG.HERO_POWER_ENTITY,skill);
+        }
         SetTag(h,3,GAME_TAG.HERO_ENTITY,opp);SetTag(h,3,GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(header[3]));
+        // A discovery can legitimately exceed shop tier. Preserve evidence, never remove the unit.
+        int rivalTier=int.Parse(header[3]);
+        if(rivalTier<=5){
+            var high=frames[0].units.Values.Where(u=>u.side==2 && u.piece.row[4]=="7").Select(u=>u.def).ToArray();
+            if(high.Length>0)Warn("ReviewTier seed="+seed+" flags="+matchRules+" turn="+turn+" tier="+rivalTier+
+                " hero="+header[2]+" units="+String.Join(",",high)+" inputs="+String.Join(",",matchInputs));
+        }
         int hits=0,skipped=0,fallen=0,summoned=0;
         foreach(var u in frames[0].units.Values)SpawnFighter(h,u);
         CombatSigil(h,frames[0],frames[0].units);
@@ -308,7 +326,9 @@ public sealed partial class LocalLobby {
                 DamageInfo(h,ourHero,damage);
                 SetTag(h,ourHero,GAME_TAG.LAST_AFFECTED_BY,winner);
                 HeroVitals(h,startHp,startArmor);
-            }else Hit(h,loser,winner,0,damage);
+            }else {
+                Hit(h,loser,winner,Wounds(life),Wounds(life)+damage,rivalArmor);
+            }
             AttackEnd(h,winner,loser);
             BeginBlock(h,PegasusGame.HistoryBlock.Type.TRIGGER,ourHero,0);
             Pause(h,1000);
@@ -329,6 +349,10 @@ public sealed partial class LocalLobby {
         foreach(var u in old.Values){
             RemoveEffects(h,u.Id);
             SetTag(h,u.Id,GAME_TAG.ZONE_POSITION,0);SetTag(h,u.Id,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
+        }
+        if(skill!=0){
+            SetTag(h,opp,GAME_TAG.HERO_POWER_ENTITY,0);
+            SetTag(h,skill,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
         }
         SetTag(h,opp,GAME_TAG.ZONE,(int)TAG_ZONE.REMOVEDFROMGAME);
         // Restore the original warband while the shop transition still covers
@@ -375,12 +399,17 @@ public sealed partial class LocalLobby {
         h.List.Add(new PegasusGame.PowerHistoryData{MetaData=new PegasusGame.PowerHistoryMetaData{
             Type=PegasusGame.HistoryMeta.Type.DAMAGE,Data=amount,Info=new List<int>{target}}});
     }
-    static void Hit(PegasusGame.PowerHistory h,int target,int source,int prev,int value){
+    static void Hit(PegasusGame.PowerHistory h,int target,int source,int prev,int value,int armor=0){
         if(value>prev){
             SetTag(h,target,GAME_TAG.PREDAMAGE,value-prev);
             SetTag(h,target,GAME_TAG.PREDAMAGE,0);
             DamageInfo(h,target,value-prev);
             if(source!=0)SetTag(h,target,GAME_TAG.LAST_AFFECTED_BY,source);
+        }
+        if(armor>0 && value>prev){
+            int absorbed=Math.Min(armor,value-prev);
+            SetTag(h,target,GAME_TAG.ARMOR,armor-absorbed);
+            value-=absorbed;
         }
         Delta(h,target,GAME_TAG.DAMAGE,prev,value);
     }

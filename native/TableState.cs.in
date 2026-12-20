@@ -3,6 +3,8 @@ public sealed partial class LocalLobby {
 
     const uint Seven=1,Immortal=2,FreeCards=4,EndlessGold=8;
     uint matchRules;
+    // Keep numeric inputs only. Report them locally when an unusual board appears.
+    readonly List<string> matchInputs=new List<string>();
     int MaxTier {get{return (matchRules & Seven)!=0 ? 7 : 6;}}
     string[] PoolRows(){
         return SessionChannel.Pool().Split(new[]{'\n'},StringSplitOptions.RemoveEmptyEntries);
@@ -116,6 +118,8 @@ public sealed partial class LocalLobby {
                 " closingUs="+EngineBinding.Api.lobby_time_ns(2)/1000+" replayUs="+EngineBinding.Api.lobby_time_ns(3)/1000+" viewUs="+EngineBinding.Api.lobby_time_ns(4)/1000+
                 " initOrCloneUs="+EngineBinding.Api.lobby_time_ns(5)/1000+" advanceUs="+EngineBinding.Api.lobby_time_ns(6)/1000);
 
+        if(move==-4 || move==-1)matchInputs.Clear();
+        if(matchInputs.Count<2048)matchInputs.Add(grant>0?"g"+grant:move.ToString());
         Trace("Session "+seed+" action="+(grant>0?-20:move)+" turn="+meta[1]+" choices="+Rows("C").Count+
             " shop="+Rows("S").Count+" hand="+Rows("H").Count+" board="+Rows("B").Count+" place="+meta[9]);
         return true;
@@ -617,6 +621,8 @@ public sealed partial class LocalLobby {
         if(DarkGift(row)){
             if(row.Length<SourceSlots+2 || row[GiftDefinition]=="")return null;
             id=row[GiftDefinition];
+        }else if(row.Length>GiftKind && row[GiftKind]=="GEM" && id=="BG20_GEM"){
+            id="BG20_GEMe";
         }else if(row[8]=="1" && BaseNumber(id,GAME_TAG.CARDTYPE)==4)id+="e";
         return BaseNumber(id,GAME_TAG.CARDTYPE)==6?id:null;
     }
@@ -768,6 +774,8 @@ public sealed partial class LocalLobby {
             piece.shopId=slot[2];piece.shopMoveBase=int.Parse(slot[3]);
         }
         var flags=piece.flags;
+        if((zone=="H" || zone=="B") && Rows("GLOW").Any(x=>x.Length==3 && x[1]==zone && x[2]==row[1]))
+            flags[GAME_TAG.FORCE_GREEN_GLOW_ACTIVE]=1;
         var state=snapshot??Rows("K").FirstOrDefault(x=>x[1]==zone && x[2]==row[1]);
         if(state!=null){
             if(state[4]!="0")piece.instance=state[4];
@@ -823,7 +831,8 @@ public sealed partial class LocalLobby {
         }
         var data=Rows(piece.Unit?"N":"V").FirstOrDefault(x=>x[1]==zone && x[2]==row[1]);
         piece.numbers=data==null?noNumbers:data.Skip(3).Select(int.Parse).ToArray();
-        if(piece.Unit){
+        // Choice spell faces can have printed fields without a dynamic hook.
+        if(piece.Unit || zone=="C"){
             foreach(var tag in numberTags){
                 int value=BaseNumber(row[2],tag);
                 if(tag==GAME_TAG.TAG_SCRIPT_DATA_NUM_1 && row[2]=="BG28_582" && value==0)value=3;
@@ -1975,6 +1984,8 @@ public sealed partial class LocalLobby {
             ObserveShopCommand(command);
             int turn=M(1),gold=M(2),tier=M(3),hp=M(4),armor=M(5),upgrade=M(6),refresh=M(7);
             string openingHero=turn==0 && ourHero>=HeroFirst?Rows("I")[0][2]:null;
+            // ReadStep replaces the roster with the following recruitment phase.
+            var rosterBefore=Rows("R").ToArray();
             if(!ReadStep(command.move,command.grant)){Trace("Rejected grant "+command.grant);return;}
             if(openingHero!=null)ValidateOpening(openingHero);
             if(command.target!=0){
@@ -2128,7 +2139,7 @@ public sealed partial class LocalLobby {
             if(command.Trade)EndBlock(h);
             if(play || command.Trade || move)EndBlock(h);
             if(ends){
-                if(!Fight(h,before,turn,hp,armor))HeroVitals(h,hp,armor);
+                if(!Fight(h,before,turn,hp,armor,rosterBefore))HeroVitals(h,hp,armor);
                 Standings(h,false);
                 h.List.InsertRange(0,ending.List);
             }

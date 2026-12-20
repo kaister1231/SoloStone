@@ -339,3 +339,33 @@ fn shop_activation_cost_is_not_a_use_action() {
     assert_eq!(Historical.activation_cost(field(&output, "S|0|")), 0);
     assert!(!has_use(&output));
 }
+
+#[test]
+fn demo_choice_and_gems() {
+    let mut g = recruit();
+    let food = db().id("BG30_123");
+    g.with_recruit(0, |c| {
+        let card = c.new_minion(0, food);
+        c.add_to_hand(0, Item::Minion(card)).unwrap();
+        let mut m = c.new_minion(0, db().id("BG31_327"));
+        m.counter = 1;
+        m.gems = 2;
+        m.gem_atk = 6;
+        m.gem_hp = 8;
+        c.boards[0].push(m);
+    });
+    let text = view(&g).unwrap();
+    assert!(text.contains("GLOW|B|0") && text.contains("GLOW|H|0"));
+    assert!(text.contains("|GEM||6|8"));
+    assert_eq!(g.players[0].board[0].counter, 1);
+    g.players[0].board[0].counter = 0;
+    assert!(!view(&g).unwrap().contains("GLOW|"));
+    let eid = g.players[0].board[0].eid;
+    g.players[0].pending.push(Pending::ChooseOne {
+        card: food, cont: Continuation::Battlecry { eid, opt: 0, played: None },
+    });
+    for (golden, expected) in [(false, "V|C|0|1|1\nV|C|1|4"), (true, "V|C|0|2|2\nV|C|1|8")] {
+        g.players[0].board[0].golden = golden;
+        assert!(view(&g).unwrap().contains(expected));
+    }
+}

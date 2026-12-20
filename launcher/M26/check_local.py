@@ -1,0 +1,62 @@
+"""Build an isolated Windows test payload. Does not touch the installed game."""
+import argparse
+import hashlib
+import io
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'compat'))
+from check import ARCHIVE, digest, require
+
+
+def build(payload, session, expected, target):
+    raw = (payload / 'Source.zip').read_bytes()
+    require(digest(raw) == ARCHIVE, 'M26 source mismatch')
+    require(hashlib.sha256(session.read_bytes()).hexdigest() == expected, 'session build mismatch')
+    target.mkdir(parents=True, exist_ok=False)
+    with tempfile.TemporaryDirectory() as tmp:
+        src = Path(tmp)
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            for name in ('build.py', 'Player.cs', 'Slot.cs', 'Portable.cs.in', 'SlotTests.cs'):
+                (src / name).write_bytes(archive.read('packaging/' + name))
+        shutil.copyfile(Path(__file__).with_name('PlayerForm.cs'), src/'PlayerForm.cs')
+        script = src/'build.py'
+        text = script.read_text(encoding='utf-8-sig')
+        old = 'C104472A09A7BFB5D5C75B9680B67E126B559029A516A0024D18A0929A0D9F1C'
+        require(text.count(old) == 1, 'unexpected session pin')
+        script.write_text(text.replace(old, expected.upper()), encoding='utf-8-sig')
+        tests = src/'SlotTests.cs'
+        text = tests.read_text(encoding='utf-8-sig')
+        marker = '        Reject(delegate { Player.VerifyCatalog(Path.Combine(home, "cards.json"));'
+        require(text.count(marker) == 1, 'unexpected test layout')
+        cases = r'''        var local = Path.Combine(home,"cards.json");
+        Check(PlayerForm.ResolveCatalog(" \"" + local + "\" ") == local,"Quoted paste");
+        Check(PlayerForm.ResolveCatalog(home) == Path.Combine(home,"crates","taverngym","data","cards.json"),"Project drop");
+        var direct=Path.Combine(home,"direct");
+        Put(Path.Combine(direct,"cards.json"),"bad");
+        Check(PlayerForm.ResolveCatalog(direct)==Path.Combine(direct,"cards.json"),"Data folder drop");
+        Reject(delegate { Player.VerifyCatalog(PlayerForm.ResolveCatalog(direct)); },"Invalid dropped catalog");
+'''
+        tests.write_text(text.replace(marker, cases + marker), encoding='utf-8-sig')
+        subprocess.run([sys.executable, '-I', script, '--source', ROOT, '--session', session,
+                        '--output', target, '--check-only'], check=True)
+        checks = target/'checks'
+        subprocess.run([checks/'SlotTests.exe'], cwd=checks, timeout=120, check=True,
+                       env=dict(os.environ, TAVERN_TEST_HOME=str(checks)))
+        shutil.copyfile(payload/'Notices.txt', target/'payload/Notices.txt')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('payload', type=Path)
+    parser.add_argument('session', type=Path)
+    parser.add_argument('sha256', help='digest printed by engine/host/build_host.py')
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    build(args.payload.resolve(), args.session.resolve(), args.sha256, args.output.resolve())
