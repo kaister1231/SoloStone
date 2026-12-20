@@ -284,8 +284,13 @@ public sealed partial class LocalLobby {
             Park(h);
         }
     }
+    void NextOpponent(PegasusGame.PowerHistory h){
+        var me=Rows("R").FirstOrDefault(r=>r.Length>=10 && r[1]=="0");
+        if(me!=null)SeatValue(h,2,GAME_TAG.NEXT_OPPONENT_PLAYER_ID,Done?0:Participant(int.Parse(me[9])));
+    }
     void Standings(PegasusGame.PowerHistory h,bool init,bool replaceOpening=false){
         if(init){seats.Clear();openingPortraits=replaceOpening;}
+        if(init || Done)NextOpponent(h);
         var players=Rows("R").Where(a=>a.Length>=10 && a[5]!="").OrderBy(a=>int.Parse(a[4])==0?0:int.Parse(a[4]))
             .ThenByDescending(a=>int.Parse(a[2])).ThenBy(a=>int.Parse(a[1])).ToList();
         int place=0;
@@ -294,7 +299,6 @@ public sealed partial class LocalLobby {
             place++;
             if(i==0){
                 if(init)SetTag(h,id,GAME_TAG.PLAYER_TECH_LEVEL,int.Parse(row[3]));
-                SeatValue(h,2,GAME_TAG.NEXT_OPPONENT_PLAYER_ID,Done?0:Participant(int.Parse(row[9])));
             }else{
                 if(init){
                     if(row[8]!=""){Full(h,ability,row[8],10,2,0,Tag(GAME_TAG.REVEALED,1));Park(h);}
@@ -2289,6 +2293,9 @@ public sealed partial class LocalLobby {
                 // from the post-combat snapshot after the board returns.
                 foreach(var card in cards.Where(p=>p.zone!="H"))RemoveEffects(ending,card.id);
             }
+            // Fight prepends the combat and return to shop. The native leaderboard
+            // reads the opponent on TURN, before the remaining standings arrive.
+            if(ends && !Done)NextOpponent(h);
             Delta(h,1,GAME_TAG.TURN,turn,M(1));
             if(sale){
                 SetTag(h,command.source,GAME_TAG.CARD_TARGET,command.piece.id);

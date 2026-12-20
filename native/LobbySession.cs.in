@@ -914,6 +914,8 @@ public sealed partial class LocalLobby {
             int power=hero.GetTag(GAME_TAG.HERO_POWER_ENTITY);
             if(power!=0)manager.UpdatePlayerTileHeroPower(hero,power);
         }
+        // A mandatory opening choice deferred the roster past the first TURN.
+        manager.SetNextOpponent(front.GetFriendlySidePlayer().GetTag(GAME_TAG.NEXT_OPPONENT_PLAYER_ID));
         manager.UpdateLayout(true);
         Trace("Opening roster refreshed");
     }

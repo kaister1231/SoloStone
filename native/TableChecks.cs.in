@@ -247,6 +247,14 @@ public sealed partial class LocalLobby {
                 }else if(evt.HasTagChange){
                     var change=evt.TagChange;
                     if(change.Tag==(int)GAME_TAG.TURN)Require(Value(2,GAME_TAG.CURRENT_PLAYER)==1,"Current player before turn");
+                    // PlayerLeaderboardManager snapshots the friendly player's opponent
+                    // in OnTurnChanged, before later tags in the same packet are applied.
+                    if(change.Entity==1 && change.Tag==(int)GAME_TAG.TURN && M(1)>0 && !Done){
+                        var me=Rows("R").Single(r=>r[1]=="0");
+                        int expected=Participant(int.Parse(me[9]));
+                        Require(Value(2,GAME_TAG.NEXT_OPPONENT_PLAYER_ID)==expected,
+                            "Opponent at TURN "+change.Value+" expected="+expected+" actual="+Value(2,GAME_TAG.NEXT_OPPONENT_PLAYER_ID));
+                    }
                     view[change.Entity][change.Tag]=change.Value;
                 }
             }
