@@ -77,11 +77,13 @@ def rebuild(root):
 
 def check(reference=None):
     with TemporaryDirectory(prefix="tavern-build-") as tmp:
-        first = rebuild(Path(tmp) / "one")
+        # Windows may give TEMP an 8.3 alias. Match Cargo metadata and path remapping.
+        root = Path(tmp).resolve(strict=True)
+        first = rebuild(root / "one")
         # Catch PE timestamps even with a very fast linker.
         if sys.platform == "win32":
             time.sleep(1.05)
-        second = rebuild(Path(tmp) / "a different root")
+        second = rebuild(root / "a different root")
         if first != second:
             raise AssertionError("Clean builds differ between temporary roots")
         if reference is not None and first != reference.read_bytes():
