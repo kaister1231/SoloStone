@@ -18,7 +18,8 @@ pub(crate) fn ai(g: &mut Game, p: usize, plan: &mut Plan) -> Action {
     if p == 0 || cfg!(feature = "classic-replay") {
         return legacy(g, p);
     }
-    plan.choose(g, p, true, true).0
+    let experimental = cfg!(feature = "experimental-bots");
+    plan.choose(g, p, experimental, experimental).0
 }
 
 fn opening_curve(g: &Game, p: usize, base: Action) -> Action {

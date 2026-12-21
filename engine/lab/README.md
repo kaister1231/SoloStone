@@ -1,5 +1,16 @@
 # Offline model arena
 
+Normal games retain the established second-turn leveling and priority formation.
+To try adaptive leveling and Monte Carlo positioning in a separate QA process,
+use the same stage and external catalog as the standard host and a new directory.
+
+```powershell
+python -B engine/host/build_host.py --from-stage $stage --output $build --experimental-bots
+python -B engine/host/test_host.py --binary "$build/TavernSession-bot-lab.exe" --catalog $catalog --experimental-bots
+```
+
+The mode is selected at build time. It never changes a player's settings or the classic replay policy.
+
 This experiment runs eight automated seats to completion. It uses the same practice preset, game rules, card loader, four hero choices and formation logic as the local session. The model arena keeps the earlier baseline for both sides. The separate paired experiment below exercises the new opponent policy. No live client, account, network service, GPU or client automation is involved.
 
 ## Local inputs

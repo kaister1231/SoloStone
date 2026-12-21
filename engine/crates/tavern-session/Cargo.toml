@@ -8,6 +8,8 @@ publish.workspace = true
 [features]
 # Only the historical ABI comparison opts into pre-difficulty decisions.
 classic-replay = []
+# Explicit QA builds only. Standard sessions retain the tested opening and formation.
+experimental-bots = []
 
 [dependencies]
 tavern-core = { path = "../../core" }

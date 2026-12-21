@@ -60,7 +60,7 @@ def session(command, env, cwd, initial=b""):
                 p.kill()
 
 
-def smoke(binary, catalog, repo):
+def smoke(binary, catalog, repo, *, experimental_bots=False):
     sys.path.insert(0,str(repo / "native"))
     from check_playable import exercise
     from abi import Call
@@ -118,9 +118,9 @@ def smoke(binary, catalog, repo):
                   (len(expected),expected),"mixed targets lost")
             check(server.run(Call("lobby_targets",(46,),len(expected)-1)) ==
                   (-1,b""),"undersized target buffer accepted")
-            # A fixed turn-two upgrade would pass seed 14 but fail both
-            # mixed openings. A frozen bot would leave all seven on tier 1.
-            for seed, stay in [(14, {0}), (31, {0, 4}), (32, {0, 4, 5})]:
+            # Seed 31 separates the stable policy from both the frozen and adaptive policies.
+            openings = [(14, {0}), (31, {0, 4}), (32, {0, 4, 5})] if experimental_bots else [(31, {0})]
+            for seed, stay in openings:
                 for move in (-4, 30, 0, 0):
                     status, reply = server.run(Call("lobby_step", (seed, move)))
                     check(status > 0, f"bot opening failed for {seed}")
@@ -143,5 +143,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary",type=Path,required=True)
     parser.add_argument("--catalog",type=Path,required=True)
     parser.add_argument("--repo",type=Path,default=Path(__file__).resolve().parents[2])
+    parser.add_argument("--experimental-bots",action="store_true")
     args=parser.parse_args()
-    print(json.dumps(smoke(args.binary.resolve(),args.catalog.resolve(),args.repo.resolve()),indent=2))
+    print(json.dumps(smoke(args.binary.resolve(),args.catalog.resolve(),args.repo.resolve(),
+                           experimental_bots=args.experimental_bots),indent=2))

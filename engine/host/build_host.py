@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def compile_host(engine, reference, output):
+def compile_host(engine, reference, output, *, experimental_bots=False):
     sys.path.insert(0, str(engine))
     import candidate
     import code_stage
@@ -65,8 +65,11 @@ fn main() {
         env["CARGO_ENCODED_RUSTFLAGS"] += "\x1f--remap-path-prefix=" + str(work) + "=/work-src"
         env["CARGO_TARGET_DIR"] = str(output / "host-target")
         env["CARGO_NET_OFFLINE"] = "true"
+        features = "tavern-catalog/qa-fixture"
+        if experimental_bots:
+            features += ",tavern-session/experimental-bots"
         subprocess.run(["cargo","build","--release","--locked","--offline","--bin","practice_board",
-                        "-p","practice_board","--features","tavern-catalog/qa-fixture"],
+                        "-p","practice_board","--features",features],
                        env=env,cwd=project,check=True)
         suffix = ".exe" if sys.platform == "win32" else ""
         binary = output / "host-target/release" / ("practice_board" + suffix)
@@ -79,7 +82,8 @@ fn main() {
                      "UnityPlayer.dll", "Assembly-CSharp.dll"]:
             if any(term.lower().encode(enc) in data.lower() for enc in ("utf-8","utf-16le")):
                 raise ValueError(f"Unexpected runtime dependency: {term}")
-        out = output / ("TavernSession" + suffix)
+        name = "TavernSession-bot-lab" if experimental_bots else "TavernSession"
+        out = output / (name + suffix)
         staged = work / out.name
         staged.write_bytes(data)
         shutil.copymode(binary,staged)
@@ -92,5 +96,8 @@ if __name__ == "__main__":
     parser.add_argument("--from-stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--engine", type=Path, default=HERE.parent)
+    parser.add_argument("--experimental-bots",action="store_true",
+                        help="Opt into adaptive leveling and scouted-board search for offline QA")
     args = parser.parse_args()
-    compile_host(args.engine.resolve(),args.from_stage.resolve(),args.output.resolve())
+    compile_host(args.engine.resolve(), args.from_stage.resolve(), args.output.resolve(),
+                 experimental_bots=args.experimental_bots)
