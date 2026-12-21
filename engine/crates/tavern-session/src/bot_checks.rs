@@ -45,6 +45,7 @@ fn run(seed: u32, flags: u8, candidate: bool) -> (Vec<Round>, u8) {
         .unwrap()
         .game;
     let mut rounds = vec![Round::default()];
+    let mut plan = Plan::default();
     for _ in 0..20000 {
         assert!(
             g.stopped_reason.is_none() && !g.turn_limit_end && g.truncated_combats == 0,
@@ -60,7 +61,7 @@ fn run(seed: u32, flags: u8, candidate: bool) -> (Vec<Round>, u8) {
             continue;
         }
         let a = if candidate && p != 0 {
-            ai(&mut g, p)
+            ai(&mut g, p, &mut plan)
         } else {
             legacy(&mut g, p)
         };
@@ -216,4 +217,73 @@ fn compare_formation() {
             }
         }
     }
+}
+
+#[test]
+fn sampler_isolated_from_hidden_shops_boards_and_live_rng() {
+    use taverngym::{COMBAT_NS, FRAME_NS, rng::Rng};
+    let mut g = Position::<false>::start(91000, true, 0).unwrap().game;
+    let mut plan = Plan::default();
+    let mut inspected = 0;
+    for _ in 0..20_000 {
+        if g.is_over() {
+            break;
+        }
+        let p = (0..8).find(|&i| g.needs_action(i)).unwrap();
+        if g.auto_claim_buddy(p) {
+            continue;
+        }
+        let mut isolated = plan.clone();
+        let before = (g.rng.clone(), COMBAT_NS.get(), FRAME_NS.get());
+        let (action, sampled) = plan.choose(&mut g, p, true, true);
+        if sampled {
+            assert_eq!(before, (g.rng.clone(), COMBAT_NS.get(), FRAME_NS.get()));
+            let mut other = g.clone();
+            other.rng = Rng::new(123456);
+            for (i, pl) in other.players.iter_mut().enumerate() {
+                if i != p {
+                    pl.board.clear();
+                    pl.shop.clear();
+                    pl.hand.clear();
+                }
+            }
+            assert_eq!(isolated.choose(&mut other, p, true, true), (action, true));
+            assert_eq!(isolated, plan);
+            other.players[p]
+                .scouted
+                .iter_mut()
+                .for_each(|s| s.turn = other.turn);
+            assert!(!Plan::default().choose(&mut other, p, true, true).1);
+            inspected += 1;
+        }
+        assert!(g.legal_mask(p)[action.encode()]);
+        g.apply(p, action).unwrap();
+        if sampled && matches!(action, Action::Move { .. }) {
+            assert_eq!(plan.choose(&mut g, p, true, true), (Action::EndTurn, false));
+            return;
+        }
+    }
+    panic!("expected a legal reposition, inspected {inspected} decisions");
+}
+
+#[test]
+fn both_switches_off_reproduce_the_existing_opponent_policy() {
+    let mut g = Position::<false>::start(722, true, 1).unwrap().game;
+    let mut plan = Plan::default();
+    for _ in 0..20_000 {
+        if g.is_over() {
+            return;
+        }
+        let p = (0..8).find(|&i| g.needs_action(i)).unwrap();
+        if g.auto_claim_buddy(p) {
+            continue;
+        }
+        let mut reference = g.clone();
+        let base = legacy(&mut reference, p);
+        let expected = formation(&reference, p, opening_curve(&reference, p, base));
+        assert_eq!(plan.choose(&mut g, p, false, false), (expected, false));
+        assert_eq!(g.rng, reference.rng);
+        g.apply(p, expected).unwrap();
+    }
+    panic!("control lobby stalled");
 }

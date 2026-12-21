@@ -14,7 +14,7 @@ CRATES = Path(__file__).resolve().parent / "crates"
 
 
 def compare(crates, seeds, seven, formation=False):
-    for name in ("policy.rs", "intervene.rs", "bot_checks.rs"):
+    for name in ("policy.rs", "intervene.rs", "strategy.rs", "bot_checks.rs", "position.rs", "backend.rs"):
         rel = Path("tavern-session/src") / name
         if (crates / rel).read_text("utf8") != (CRATES / rel).read_text("utf8"):
             raise ValueError(f"Refresh the staged policy before running the comparison ({name})")

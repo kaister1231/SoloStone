@@ -8,14 +8,17 @@ use taverngym::{
 
 include!("intervene.rs");
 
-pub(crate) fn ai(g: &mut Game, p: usize) -> Action {
-    let base = legacy(g, p);
+#[path = "strategy.rs"]
+mod strategy;
+pub(crate) use strategy::Plan;
+
+pub(crate) fn ai(g: &mut Game, p: usize, plan: &mut Plan) -> Action {
     // Keep seat zero (including the policy command) on the original policy.
     // Frozen comparisons also need the original decisions in placement playouts.
     if p == 0 || cfg!(feature = "classic-replay") {
-        return base;
+        return legacy(g, p);
     }
-    formation(g, p, opening_curve(g, p, base))
+    plan.choose(g, p, true, true).0
 }
 
 fn opening_curve(g: &Game, p: usize, base: Action) -> Action {
@@ -96,7 +99,7 @@ pub fn placements(g: &Game) -> Vec<u8> {
     placement::project::<FinalTable>(g)
 }
 
-struct FinalTable(Game);
+struct FinalTable(Game, Plan);
 
 impl Playout for FinalTable {
     type State = Game;
@@ -104,7 +107,7 @@ impl Playout for FinalTable {
 
     fn unrecorded(mut game: Game) -> Self {
         game.cfg.record_log = false;
-        Self(game)
+        Self(game, Plan::default())
     }
 
     fn is_over(&self) -> bool {
@@ -124,7 +127,7 @@ impl Playout for FinalTable {
     }
 
     fn play_bot(&mut self, seat: usize) -> Option<()> {
-        let action = ai(&mut self.0, seat);
+        let action = ai(&mut self.0, seat, &mut self.1);
         self.0.apply(seat, action).ok()?;
         Some(())
     }

@@ -12,6 +12,7 @@ pub const PRESET: &str = include_str!("../../../../policies/presets/separate.jso
 pub(crate) struct Position<const CLASSIC: bool = false> {
     pub game: Game,
     reserves: Reserves<CardId>,
+    pub(crate) plan: crate::policy::Plan,
 }
 
 impl<const CLASSIC: bool> Position<CLASSIC> {
@@ -46,7 +47,11 @@ impl<const CLASSIC: bool> Position<CLASSIC> {
             reserves = Reserves::deal(&mut rows)?;
             game.cfg.hero_choices = SHOWN;
         }
-        Some(Self { game, reserves })
+        Some(Self {
+            game,
+            reserves,
+            plan: Default::default(),
+        })
     }
 
     pub(crate) fn reroll(&mut self, index: usize) -> Option<()> {
@@ -68,6 +73,7 @@ impl<const CLASSIC: bool> Position<CLASSIC> {
     #[cfg(test)]
     pub(crate) fn assert_same_state(&self, other: &Self) {
         assert_eq!(self.reserves, other.reserves);
+        assert_eq!(self.plan, other.plan);
         assert_eq!(self.game.turn, other.game.turn);
         assert_eq!(self.game.rng, other.game.rng);
         assert_eq!(self.game.pool, other.game.pool);

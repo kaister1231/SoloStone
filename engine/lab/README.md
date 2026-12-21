@@ -1,6 +1,6 @@
 # Offline model arena
 
-This experiment runs eight automated seats to completion. It uses the same practice preset, game rules, card loader, four hero choices and formation logic as the local session. The native launcher and its seven opponents are unchanged. No live client, account, network service, GPU or client automation is involved.
+This experiment runs eight automated seats to completion. It uses the same practice preset, game rules, card loader, four hero choices and formation logic as the local session. The model arena keeps the earlier baseline for both sides. The separate paired experiment below exercises the new opponent policy. No live client, account, network service, GPU or client automation is involved.
 
 ## Local inputs
 
@@ -44,3 +44,19 @@ Repeat the two runs with `--curve 4` and new CSV paths to test handing off after
 Each network seat has fresh recurrent state and shares only the read-only model. Decisions use the normal player observation and native legal mask for actions 0–195. Both policies use the existing legal positioning pass. A pending end-of-turn reorder does not ask the model for another end decision. The model has a safety stop at 36 actions when ending is legal. The arena fails on an invalid action, truncated combat or incomplete ranking. CSV timings cover complete simulated games after load, including the ordinary seats and combat.
 
 Use placement, top-four rate and first places together. A higher first-place count alone can hide a higher early-elimination rate.
+
+## Paired rule-policy experiment
+
+Run these commands from the repository root with the local pinned source stage and an existing verified catalog. Choose a fresh results directory. The duel program does not require weights or a client.
+
+```powershell
+python -B engine/lab/duel.py build $stage $build
+python -B engine/lab/duel.py run "$build/duel.exe" $catalog $results --threads 6
+python -B engine/lab/duel.py report $results
+```
+
+The default schedule runs 256 regular and 128 seven-tier seeds with the same rules and four hero options for every seat. Each seed gets three paired comparisons, for a total of 2,304 complete lobbies. Seats alternate policies and reverse in the second game. All eight seats use the opponent policy, including seat zero. In normal play, the player seat and classic replay still use the original policy.
+
+The control keeps the turn-two curve and priority sort. Mode 1 changes upgrade timing, mode 2 adds position search and mode 3 enables both. The timing prior uses aggregate upgrade opportunities observed in four games. Thin buckets abstain. Search uses the acting seat's observations from its last three turns. It compares single insertions to the front or back against holding the current formation. The first pass samples 12 battles per option, then up to two challengers and the control get 24 fresh paired trials. Scores include draws, damage and lethal risk. Combat samples use an isolated game with approximate tier, effects and historical opponents. They cannot predict this turn's shop or board.
+
+The report groups results by seed and mode. Timing includes thread startup. To repeat the experiment with fresh seeds, set `--start`, `--regular` and `--seven`. The first seven-tier seed is the start plus 2,500. Keep seed files and reports local.

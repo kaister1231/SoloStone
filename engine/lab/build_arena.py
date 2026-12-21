@@ -65,12 +65,13 @@ def build(stage, inputs, out):
             file.write_bytes(body)
         code_stage.check_code(provider)
         compat.install(provider, code_stage.CRATE, raw)
-        glue = bindings(inputs, provider / code_stage.CRATE / "src")
+        name = "arena" if inputs is not None else "duel"
+        glue = bindings(inputs, provider / code_stage.CRATE / "src") if inputs is not None else ""
         preset = Path("policies/presets/separate.json")
         (root / preset).parent.mkdir(parents=True)
         shutil.copyfile(ENGINE.parent / preset, root / preset)
-        for name in ("core", "crates", "src"):
-            shutil.copytree(ENGINE / name, root / "engine" / name,
+        for tree in ("core", "crates", "src"):
+            shutil.copytree(ENGINE / tree, root / "engine" / tree,
                             ignore=shutil.ignore_patterns("target", ".git", "private", "cards.json"))
         for file in ENGINE.glob("*.rs"):
             shutil.copyfile(file, root / "engine" / file.name)
@@ -82,11 +83,11 @@ def build(stage, inputs, out):
                                     + "\n" + "\n".join(constants) + "\n", "utf8")
         session = crates / "tavern-session/src"
         with (session / "policy.rs").open("a", encoding="utf8") as f:
-            f.write('\n#[path="arena.rs"] pub mod arena;\n')
+            f.write(f'\n#[path="{name}.rs"] pub mod {name};\n')
         with (session / "lib.rs").open("a", encoding="utf8") as f:
-            f.write('\npub use policy::arena;\n')
-        (session / "arena.rs").write_text((HERE / "arena.rs").read_text("utf8") + glue, "utf8")
-        entry = crates / "practice_board/src/bin/arena.rs"
+            f.write(f'\npub use policy::{name};\n')
+        (session / f"{name}.rs").write_text((HERE / f"{name}.rs").read_text("utf8") + glue, "utf8")
+        entry = crates / f"practice_board/src/bin/{name}.rs"
         entry.parent.mkdir(exist_ok=True)
         entry.write_text("""fn main() {
     let path = std::env::args_os().nth(1).expect("catalog path");
@@ -94,12 +95,12 @@ def build(stage, inputs, out):
     taverngym::cards::try_db().expect("catalog not installed");
     tavern_session::arena::run();
 }
-""", "utf8")
+""".replace("::arena::", f"::{name}::"), "utf8")
         env = dict(os.environ, CARGO_TARGET_DIR=str(out / "target"))
-        subprocess.run(["cargo", "build", "--release", "--locked", "--offline", "--bin", "arena",
+        subprocess.run(["cargo", "build", "--release", "--locked", "--offline", "--bin", name,
                         "-p", "practice_board", "--features", "tavern-catalog/qa-fixture"],
                        cwd=crates, env=env, check=True)
-        binary = "arena.exe" if os.name == "nt" else "arena"
+        binary = name + (".exe" if os.name == "nt" else "")
         shutil.copyfile(out / "target/release" / binary, out / binary)
         (out / binary).chmod(0o755)
 

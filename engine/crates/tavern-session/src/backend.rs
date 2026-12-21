@@ -43,7 +43,7 @@ impl<const CLASSIC: bool> Rules for Position<CLASSIC> {
         if CLASSIC {
             policy::legacy(&mut self.game, seat)
         } else {
-            policy::ai(&mut self.game, seat)
+            policy::ai(&mut self.game, seat, &mut self.plan)
         }
     }
 
