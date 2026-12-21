@@ -68,6 +68,10 @@ fn add_clear_and_report_each_status() {
 #[test]
 fn every_missing_bonus_is_selectable_in_the_frozen_pool() {
     let mut g = hint_checks::recruit();
+    let resilient = Kw::from_name("RESILIENT");
+    let sixth = if resilient == Kw::NONE { Kw::STEALTH } else { resilient };
+    assert_eq!(Kw::BONUS.len(), 6);
+    assert_eq!(BONUS_KWS.len(), 6);
     g.with_recruit(0, |c| {
         for needle in [
             Kw::TAUNT,
@@ -75,7 +79,7 @@ fn every_missing_bonus_is_selectable_in_the_frozen_pool() {
             Kw::REBORN,
             Kw::VENOMOUS,
             Kw::WINDFURY,
-            Kw::STEALTH,
+            sixth,
         ] {
             assert!(Kw::BONUS.contains(&needle) && BONUS_KWS.contains(&needle));
             let mut m = unit(101, 1, 1, &BONUS_KWS);

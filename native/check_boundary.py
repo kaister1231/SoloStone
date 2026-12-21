@@ -55,6 +55,18 @@ def host_inventory(sources, build, player):
                 compile_requires_plugin=False, play_requires_plugin=True)
 
 
+def check_data_root(sources):
+    # Both the plugin and the launcher compile the same save-root declaration.
+    roots = """#if SEASON15_PREVIEW
+    internal const string DataRoot="TavernStandalone-S15-Preview";
+#else
+    internal const string DataRoot="TavernStandalone";
+#endif"""
+    if (roots not in sources["MatchRecord.cs.in"]
+            or 'Path.Combine(home,MatchRecord.DataRoot,category)' not in sources["Players.cs.in"]):
+        raise ValueError("review separate preview and stable profile roots")
+
+
 def source_check():
     build = (HERE / "build.ps1").read_text(encoding="utf-8-sig")
     if "/define:TAVERN_COMPILE_CHECK" not in build:
@@ -63,8 +75,8 @@ def source_check():
         raise ValueError("missing engine release audit")
     sources = {p.name: p.read_text(encoding="utf-8-sig") for p in HERE.glob("*.cs.in")}
     players = sources["Players.cs.in"]
-    if ('Path.Combine(home,"TavernStandalone",category)' not in players
-            or 'LocalDataPath("Profiles")' not in players
+    check_data_root(sources)
+    if ('LocalDataPath("Profiles")' not in players
             or 'LocalDataPath("GiftReadback")' not in sources["LobbySession.cs.in"]):
         raise ValueError("review native profile and diagnostic boundaries")
     for name in ("LegacyHost.cs.in", "PracticeBoard.cs.in"):

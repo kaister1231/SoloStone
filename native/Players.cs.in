@@ -3,7 +3,7 @@ public sealed partial class LocalLobby {
     static string LocalDataPath(string category){
         string home=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if(String.IsNullOrEmpty(home))throw new IOException("Missing per-user storage");
-        string dir=Path.Combine(home,"TavernStandalone",category);
+        string dir=Path.Combine(home,MatchRecord.DataRoot,category);
         Directory.CreateDirectory(dir);
         return dir;
     }

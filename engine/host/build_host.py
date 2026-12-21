@@ -1,5 +1,6 @@
 """Build a private, statically linked session process from a pinned local source tree."""
 import argparse
+import os
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
-def compile_host(engine, reference, output):
+def compile_host(engine, reference, output, *, season_preview=False, check_preview=False):
     sys.path.insert(0, str(engine))
     import candidate
     import code_stage
@@ -38,6 +39,22 @@ def compile_host(engine, reference, output):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         code_stage.check_code(provider)
+        if season_preview or check_preview:
+            import season15
+            season15.install(provider / code_stage.CRATE / "src")
+        if check_preview:
+            # Use the existing verified fixture path, including its integrity checks.
+            tests = source / "crates/tavern-session/src/effect_tests.rs"
+            with tests.open("ab") as stream:
+                for file in ("season15_tests.rs", "season15_card_tests.rs"):
+                    stream.write(b"\n" + (HERE / file).read_bytes())
+            ids = work / "s15-verified-ids.txt"
+            env = dict(os.environ, CARGO_TARGET_DIR=str(output / "check-target"), S15_COVERAGE_IDS=str(ids))
+            subprocess.run(["cargo", "test", "--offline", "--release", "--locked",
+                            "--workspace", "--no-fail-fast", "--features", "tavern-catalog/qa-fixture", "--lib"],
+                           cwd=source / "crates", env=env, check=True)
+            ids.replace(output / ids.name)
+            return
         import compat
         compat.install(provider, code_stage.CRATE, raw)
         project = source / "crates"
@@ -79,7 +96,8 @@ fn main() {
                      "UnityPlayer.dll", "Assembly-CSharp.dll"]:
             if any(term.lower().encode(enc) in data.lower() for enc in ("utf-8","utf-16le")):
                 raise ValueError(f"Unexpected runtime dependency: {term}")
-        out = output / ("TavernSession" + suffix)
+        name = "TavernSession-S15-preview" if season_preview else "TavernSession"
+        out = output / (name + suffix)
         staged = work / out.name
         staged.write_bytes(data)
         shutil.copymode(binary,staged)
@@ -92,5 +110,10 @@ if __name__ == "__main__":
     parser.add_argument("--from-stage", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--engine", type=Path, default=HERE.parent)
+    preview = parser.add_mutually_exclusive_group()
+    preview.add_argument("--season-preview", action="store_true",
+                         help="Local mechanics preview only, still uses the pinned input")
+    preview.add_argument("--check-preview", action="store_true", help="Run preview regressions only")
     args = parser.parse_args()
-    compile_host(args.engine.resolve(),args.from_stage.resolve(),args.output.resolve())
+    compile_host(args.engine.resolve(), args.from_stage.resolve(), args.output.resolve(),
+                 season_preview=args.season_preview, check_preview=args.check_preview)

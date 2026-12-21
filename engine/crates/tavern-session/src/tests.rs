@@ -304,11 +304,13 @@ fn inspecting_targets_and_pool_preserves_hidden_state_and_published_records() {
     inspected.set_tracing(true);
     assert!(inspected.target_slots(46).is_none());
     assert!(inspected.pool().is_none());
+    // Same four legal targets after the pool changes. See engine/host/test_host.py.
+    let expanded = taverngym::cards::db().find("BG37_052").is_some();
     for s in [&mut inspected, &mut control] {
         submit(
             s,
             Command::Start {
-                seed: 780,
+                seed: if expanded { 791 } else { 780 },
                 four: false,
                 flags: 0,
             },

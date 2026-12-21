@@ -1,6 +1,11 @@
 // Shared by the native writer and the launcher's last-match export.
 // Keep an explicit allowlist. Never export a raw protocol reply, exception or log.
 internal sealed class MatchRecord {
+#if SEASON15_PREVIEW
+    internal const string DataRoot="TavernStandalone-S15-Preview";
+#else
+    internal const string DataRoot="TavernStandalone";
+#endif
     public sealed class Decision {
         public int turn, gold, tier, move, grant;
         public string kind;

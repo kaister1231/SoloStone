@@ -34,7 +34,11 @@ internal sealed class PlayerForm : Form
 
     public PlayerForm()
     {
+#if SEASON15_PREVIEW
+        Text = T("酒馆离线练习 · 第 15 赛季预览", "Tavern Practice · Season 15 preview");
+#else
         Text = T("酒馆离线练习 · M26.2", "Tavern Offline Practice · M26.2");
+#endif
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
         AutoScaleDimensions = new SizeF(96, 96);
@@ -58,8 +62,14 @@ internal sealed class PlayerForm : Form
         title.Font = new Font(Font.FontFamily, 17, FontStyle.Bold);
         page.Controls.Add(title, 0, 0);
         page.Controls.Add(Copy(T(
+#if SEASON15_PREVIEW
+            "部分 37.2.2 规则，使用 37.2.0 离线副本。测试局记录单独保存。",
+            "Partial 37.2.2 rules on the 37.2.0 offline client. Preview records are separate."
+#else
             "需另备 SoloStone 0.7.0 和离线客户端 37.2.0。",
-            "Requires a separate SoloStone 0.7.0 installation and offline client 37.2.0.")), 0, 1);
+            "Requires a separate SoloStone 0.7.0 installation and offline client 37.2.0."
+#endif
+            )), 0, 1);
 
         FormatLabel(host);
         host.Text = T("宿主尚未验证。", "Host verification pending.");
@@ -367,7 +377,7 @@ internal sealed class PlayerForm : Form
 
     internal static MatchRecord LastMatch()
     {
-        string path = Player.LocalPath(Path.Combine(Player.Local, "TavernStandalone", "Seeds", MatchRecord.FileName));
+        string path = Player.LocalPath(Path.Combine(Player.Local, MatchRecord.DataRoot, "Seeds", MatchRecord.FileName));
         if (!File.Exists(path)) return null;
         const int limit = 16 * 1024 * 1024;
         string json;
@@ -407,7 +417,7 @@ internal sealed class PlayerForm : Form
     {
         try
         {
-            string path = Player.LocalPath(Path.Combine(Player.Local, "TavernStandalone", "Seeds", "last.txt"));
+            string path = Player.LocalPath(Path.Combine(Player.Local, MatchRecord.DataRoot, "Seeds", "last.txt"));
             var file = new FileInfo(path);
             uint seed;
             if (file.Exists && file.Length > 0 && file.Length <= 10 &&
@@ -426,6 +436,9 @@ internal sealed class PlayerForm : Form
         {
             seeds.Items.Clear();
             seeds.Items.Add(T("随机种子（默认）", "Random seed (default)"));
+#if SEASON15_PREVIEW
+            seeds.Items.Add(new LogSeed(T("首店两费海盗 · 选首位", "2-cost Pirate · pick first"), 73001));
+#endif
             if (last.HasValue) seeds.Items.Add(new LogSeed(T("上局种子", "Last local game"), last.Value));
             int firstImported = seeds.Items.Count;
             seeds.Items.AddRange(importedSeeds.ToArray());

@@ -119,7 +119,12 @@ internal static class SlotTests
             start + power + "Player EntityID=2\n" + tag + "17\n" + bg + start + tag + "18\n"));
         Check(games.Count==2 && games[0].Value==16 && games[1].Value==12 && games[0].ToString().StartsWith("12:30:05"),"Power log seed selection");
         Check(!PlayerForm.LastSeed().HasValue,"No saved local match yet");
-        var seedRecord = Path.Combine(home, "TavernStandalone", "Seeds", "last.txt");
+#if SEASON15_PREVIEW
+        Check(MatchRecord.DataRoot == "TavernStandalone-S15-Preview", "Preview saves must be isolated.");
+#else
+        Check(MatchRecord.DataRoot == "TavernStandalone", "Existing local saves must stay available.");
+#endif
+        var seedRecord = Path.Combine(home, MatchRecord.DataRoot, "Seeds", "last.txt");
         Directory.CreateDirectory(Path.GetDirectoryName(seedRecord));
         foreach(string invalid in new[]{"","-1"," 1","1\n2","4294967296","12345678901"}){
             File.WriteAllText(seedRecord,invalid,System.Text.Encoding.ASCII);

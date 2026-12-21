@@ -192,16 +192,26 @@ impl Observer<Game, Action> for Probe {
 
 #[test]
 fn seed_30_short_lived_summon_has_no_projected_unit() {
-    // The absolute trace offsets and entity IDs below use the original bots.
+    // All fixtures use the original bots. Changing the bonus pool changes
+    // subsequent draws. Each trace contains a unit born and killed between frames.
+    use taverngym::types::Kw;
+    let (seed, last, turn, left, right, seat, eid, frames, [born, damaged, died]) =
+        if taverngym::cards::db().find("BG37_052").is_some() {
+            (422, 90, 10, 2, 0, 2, 986, [(353, 0), (384, 1)], [368, 374, 382])
+        } else if Kw::from_name("RESILIENT") == Kw::NONE {
+            (30, 99, 8, 3, 0, 3, 844, [(428, 0), (450, 1)], [429, 436, 446])
+        } else {
+            (852, 139, 10, 0, 2, 0, 1106, [(425, 0), (457, 1)], [441, 448, 455])
+        };
     let mut session = Session::classic(Mode::Lobby);
     session.set_tracing(true);
     let mut cmd = Command::Start {
-        seed: 30,
+        seed,
         four: true,
         flags: 0,
     };
     let mut turns = Vec::new();
-    for step in 1..=99 {
+    for step in 1..=last {
         session
             .transact(cmd, Probe::default(), |_, probe, _| Some(((), probe)))
             .unwrap();
@@ -229,24 +239,24 @@ fn seed_30_short_lived_summon_has_no_projected_unit() {
             turns.push(battle.turn);
             assert_eq!(events.last(), Some(&TraceEvent::ReplayReady));
         }
-        if step == 99 {
+        if step == last {
             assert_eq!(
                 probe.battle,
                 Some(Battle {
-                    turn: 8,
-                    left: 3,
-                    right: Some(0)
+                    turn,
+                    left,
+                    right: Some(right)
                 })
             );
-            assert_eq!(&offsets[..2], &[(428, 0), (450, 1)]);
-            assert!(probe.ids.iter().all(|frame| !frame.contains(&844)));
-            let Some(Effect::Life(birth)) = events[429].effect() else {
+            assert_eq!(&offsets[..2], &frames);
+            assert!(probe.ids.iter().all(|frame| !frame.contains(&eid)));
+            let Some(Effect::Life(birth)) = events[born].effect() else {
                 panic!("missing summon")
             };
-            let Some(Effect::Minion(hit)) = events[436].effect() else {
+            let Some(Effect::Minion(hit)) = events[damaged].effect() else {
                 panic!("missing hit")
             };
-            let Some(Effect::Life(death)) = events[446].effect() else {
+            let Some(Effect::Life(death)) = events[died].effect() else {
                 panic!("missing death")
             };
             assert_eq!(
@@ -258,7 +268,7 @@ fn seed_30_short_lived_summon_has_no_projected_unit() {
                 (hit.turn, hit.phase, hit.seat, hit.entity),
                 (death.turn, death.phase, death.seat, death.target),
             ] {
-                assert_eq!(key, (8, Phase::Combat, Some(3), 844));
+                assert_eq!(key, (turn, Phase::Combat, Some(seat), eid));
             }
             assert_eq!(birth.after.unwrap().state, hit.before);
             assert_eq!(hit.after, death.before.unwrap().state);
@@ -266,5 +276,5 @@ fn seed_30_short_lived_summon_has_no_projected_unit() {
             assert_eq!(hit.actor, death.actor);
         }
     }
-    assert_eq!(turns, [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(turns, (1..=turn).collect::<Vec<_>>());
 }
