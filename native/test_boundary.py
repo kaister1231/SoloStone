@@ -5,7 +5,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from check_boundary import HERE, host_inventory, source_check
+from check_boundary import HERE, check_data_root, host_inventory, source_check
 
 
 class HostBoundary(unittest.TestCase):
@@ -22,6 +22,17 @@ class HostBoundary(unittest.TestCase):
         self.assertEqual(len(report["types"]), 2)
         self.assertEqual(len(report["plugins"]), 2)
         self.assertEqual(report["engine_symbols"], 11)
+
+    def test_preview_cannot_share_stable_profile(self):
+        for name, old, new in [
+            ("MatchRecord.cs.in", "TavernStandalone-S15-Preview", "TavernStandalone"),
+            ("MatchRecord.cs.in", '"TavernStandalone"', '"Changed"'),
+            ("Players.cs.in", "MatchRecord.DataRoot", '"TavernStandalone"'),
+        ]:
+            sources = self.sources.copy()
+            sources[name] = sources[name].replace(old, new)
+            with self.subTest(name=name, old=old), self.assertRaises(ValueError):
+                check_data_root(sources)
 
     def test_reflection_regressions(self):
         for text in ('TypeByName("NativeHelpUI")', 'TypeByName("NativeFuture")', 'NativeCollectionStatus.BarVisible()',

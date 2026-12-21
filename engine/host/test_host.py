@@ -60,7 +60,7 @@ def session(command, env, cwd, initial=b""):
                 p.kill()
 
 
-def smoke(binary, catalog, repo, *, experimental_bots=False):
+def smoke(binary, catalog, repo, *, season_preview=False, experimental_bots=False):
     sys.path.insert(0,str(repo / "native"))
     from check_playable import exercise
     from abi import Call
@@ -111,8 +111,13 @@ def smoke(binary, catalog, repo, *, experimental_bots=False):
             check(server.run(Call("lobby_time_ns",(0,)))[0] >= 0,"clock failed")
             check(server.run(Call("lobby_activation_cost",("missing",)))[0] < 0,"invalid key")
             check(server.run(Call("board_step",(722,-1)))[0]>0,"table failed")
+            # The larger pool draws the same gem + open shop fixture on a different seed.
+            seed = 791 if season_preview else 780
+            if season_preview:
+                for key in ("BG37_052", "BG37_052_G", "BG37_512", "BG37_512_G"):
+                    check(server.run(Call("lobby_activation_cost", (key,)))[0] == 0, "missing S15 activation")
             for action in (-1,30,10,46,0):
-                check(server.run(Call("lobby_step",(780,action)))[0]>0,"target fixture failed")
+                check(server.run(Call("lobby_step",(seed,action)))[0]>0,"target fixture failed")
             expected = b"B|0|0\nS|0|1\nS|1|2\nS|2|3\n"
             check(server.run(Call("lobby_targets",(46,),len(expected))) ==
                   (len(expected),expected),"mixed targets lost")
@@ -128,6 +133,16 @@ def smoke(binary, catalog, repo, *, experimental_bots=False):
                          (line.split(b"|") for line in reply.splitlines()) if r[0] == b"R"}
                 check(tiers == {seat: (1 if seat in stay else 2) for seat in range(8)},
                       f"unexpected second-turn levels for {seed} {tiers}")
+            if season_preview:
+                # The launcher's optional demo must work on both native entry paths.
+                for start in (Call("lobby_step", (73001, -4)), Call("lobby_custom", (73001, 1))):
+                    check(server.run(start)[0] > 0, "preview draft failed")
+                    shop = server.run(Call("lobby_step", (73001, 30)))[1]
+                    check(shop.startswith(b"M|1|3|") and b"\nS|2|BG37_238|" in shop
+                          and b"\nA|10|buy|2|" in shop, "preview first shop changed")
+                    bought = server.run(Call("lobby_step", (73001, 10)))[1]
+                    check(bought.startswith(b"M|1|1|") and b"\nH|0|BG37_238|" in bought,
+                          "preview purchase did not cost two gold")
             calls=server.calls
         check(list(root.iterdir())==[exe],"host wrote files")
         with session([exe,"--catalog",catalog],env,root) as server:
@@ -143,7 +158,9 @@ if __name__ == "__main__":
     parser.add_argument("--binary",type=Path,required=True)
     parser.add_argument("--catalog",type=Path,required=True)
     parser.add_argument("--repo",type=Path,default=Path(__file__).resolve().parents[2])
-    parser.add_argument("--experimental-bots",action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--season-preview",action="store_true")
+    mode.add_argument("--experimental-bots",action="store_true")
     args=parser.parse_args()
     print(json.dumps(smoke(args.binary.resolve(),args.catalog.resolve(),args.repo.resolve(),
-                           experimental_bots=args.experimental_bots),indent=2))
+                           season_preview=args.season_preview,experimental_bots=args.experimental_bots),indent=2))

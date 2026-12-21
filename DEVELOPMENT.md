@@ -2,6 +2,14 @@
 
 [Player guide](README.md) · [Build compatibility](COMPATIBILITY.md)
 
+## Battlegrounds branches
+
+`battleground/main` tracks the current playable rules and shared opponent work.
+`battleground/preview-main` carries the [Season 15 preview](engine/host/README.md#local-season-15-mechanics-preview).
+Bring shared fixes from the stable branch into the preview. Keep seasonal changes on the
+preview branch until the rules and native playthrough have been reviewed. Open PRs against
+the appropriate Battlegrounds branch explicitly. The original SoloStone `main` stays separate.
+
 This is a local engineering workspace for the Battlegrounds practice engine. It preserves the 0.6.26 interface for comparison. The standard build is a core and an ABI shell. A full policy simulation requires a separate historical QA fixture. The native board still needs an external SoloStone host.
 
 This repository contains no ladder implementation, game client, card catalog, client extraction utility or prebuilt installer. The [Windows source build](launcher/M26/README.md#local-checks) accepts local reference DLL directories without an installed host. The optional M7 session temporarily swaps one plugin in an existing offline installation.

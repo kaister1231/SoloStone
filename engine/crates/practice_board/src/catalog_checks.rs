@@ -29,7 +29,9 @@ fn every_row_preserves_labels_activation_and_power_resolution() {
     let table: serde_json::Value = serde_json::from_str(&input).unwrap();
     let rows = table["cards"].as_array().unwrap();
     assert_eq!(rows.len(), 3983);
-    assert_eq!(db().len(), rows.len());
+    // The preview only appends rows. Keep checking all original indices and labels.
+    let extra = if db().find("BG37_052").is_some() { 48 } else { 0 };
+    assert_eq!(db().len(), rows.len() + extra);
     let powers: Vec<_> = rows
         .iter()
         .enumerate()

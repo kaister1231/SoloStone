@@ -10,6 +10,8 @@ def require(ok,msg):
 def text(p):return p.read_text(encoding='utf-8-sig')
 def save(p,s):p.write_text(s,encoding='utf-8-sig')
 def build(args):
+    require(not args.season_preview or args.check_only,
+            'Season preview is limited to local checks, never an installer')
     repo=here.parents[1]
     native=repo/'native'
     session=args.session.resolve(strict=True)
@@ -43,7 +45,9 @@ def build(args):
         'Client':'43E877436ACBF2FD6AC14FB4AF13BA63DA0FD4C8BEB07105968048DF2A5CB0CF',
         'Framework':'8255B28902886085C578B9E427D3073C97002DB85176D2090CDEDA90EF14CE70',
         'Managed':'65E8B8E52C0CF9A62DA3C9E649DFD470DBB3B1D64BA9F2FE772245B7E9B60B88'}
-    require(digest(session)==pins['Engine'],'unverified M26 engine')
+    if args.season_preview:
+        pins['Engine']='827C4018E49F80419E43204CF5083301030DCAFE2E8CCA38E7FB6147A3DC95D1'
+    require(digest(session)==pins['Engine'],'unverified session for this build')
     require(digest(managed/'Assembly-CSharp.dll')==pins['Managed'] and digest(core/'BepInEx.dll')==pins['Framework'],'managed references changed')
     require(digest(core/'0Harmony.dll')=='1A21CC03424FC82C3DD1346905D16494536B9595AE4162228D99FB7C285C1031','loader mismatch')
     shutil.copyfile(session,app/'TavernSession.exe')
@@ -68,23 +72,24 @@ def build(args):
         d=Path(scratch)
         save(d/'Lobby.cs',body)
         plugin=app/'LocalLobby.dll'
-        compile(plugin,[d/'Lobby.cs'],['/define:TAVERN_LOCAL_PLAY','/target:library',*('/r:'+str(r) for r in libs)])
+        season_flags=['/define:SEASON15_PREVIEW'] if args.season_preview else []
+        compile(plugin,[d/'Lobby.cs'],[*season_flags,'/define:TAVERN_LOCAL_PLAY','/target:library',*('/r:'+str(r) for r in libs)])
         pins['Plugin']=digest(plugin)
         save(d/'Binding.cs','using System;using System.IO;using System.Runtime.InteropServices;\n'+binding)
         save(d/'Pins.cs',staticpins(pins))
         main=[here/name for name in ('Session.cs','SoloStonePlayer.cs','PlayerForm.cs','Slot.cs')]+[d/'Binding.cs']
-        flags=[*ui,'/r:System.Web.Extensions.dll']
+        flags=[*ui,'/r:System.Web.Extensions.dll',*season_flags]
         compile(app/'TavernPractice.exe',[*main,d/'Pins.cs'],flags)
         if (here/'SlotTests.cs').exists():
             fake={k:v if k in ('Engine','Plugin','Catalog') else sha(k.lower().encode('ascii')) for k,v in pins.items()}
             save(d/'TestPins.cs',staticpins(fake))
             compile(tests/'SlotTests.exe',[*main,d/'TestPins.cs',here/'SlotTests.cs'],
-                    ['/r:System.Web.Extensions.dll',*ui[:2],'/define:PACKAGE_TEST','/main:SlotTests'])
+                    ['/r:System.Web.Extensions.dll',*ui[:2],*season_flags,'/define:PACKAGE_TEST','/main:SlotTests'])
             for name in ('TavernSession.exe','LocalLobby.dll'):shutil.copyfile(app/name,tests/name)
         if (here/'Views.cs').exists():
             compile(tests/'Views.exe',[*main,d/'Pins.cs',here/'Setup.cs',here/'Views.cs'],
-                    ['/r:System.Web.Extensions.dll',*ui[:2],'/main:Views','/define:PACKAGE_TEST'])
-        save(app/'README.txt',text(here/'InstallGuide.md'))
+                    ['/r:System.Web.Extensions.dll',*ui[:2],*season_flags,'/main:Views','/define:PACKAGE_TEST'])
+        save(app/'README.txt',text(here/('SeasonPreview.md' if args.season_preview else 'InstallGuide.md')))
         docs=['NOTICE','LICENSE','LICENSE-ADDITIONAL-PERMISSION.md','LICENSES/MIT.txt','LICENSES/CC-BY-4.0.txt','engine/THIRD_PARTY_NOTICES.txt']
         save(app/'Notices.txt','Tavern Practice M26 / Windows x64\nThis local test build uses the historical provider, AutoTavern / TavernGym and the dependencies listed below. The separate host, game and catalog are supplied by the user.\n\n'+'\n\n'.join(text(repo/name) for name in docs))
         subprocess.run([tests/'SlotTests.exe'], cwd=tests, timeout=120, check=True,
@@ -124,6 +129,7 @@ if __name__=='__main__':
     p.add_argument('--loader',required=True,type=Path)
     p.add_argument('--session',required=True,type=Path)
     p.add_argument('--output',required=True,type=Path)
+    p.add_argument('--season-preview',action='store_true',help='Local S15 preview with --check-only')
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument('--check-only',action='store_true')
     mode.add_argument('--release-commit',help='Full reviewed Git SHA for a local installer')

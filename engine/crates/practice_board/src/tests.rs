@@ -30,7 +30,9 @@ fn revision() -> Revision {
 
 #[test]
 fn delivered_view_can_be_read_again_after_its_transient_rows_disappear() {
-    let open = start(3169066071, true);
+    // Both fixtures play a minion that emits a transient Deity bonus.
+    let expanded = taverngym::cards::db().find("BG37_052").is_some();
+    let open = start(if expanded { 36 } else { 3169066071 }, true);
     submit(open);
     submit(Command::Play(30));
     submit(Command::Play(9));

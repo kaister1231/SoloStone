@@ -293,7 +293,13 @@ fn shop_activation_cost_is_not_a_use_action() {
             offers += 1;
         }
     }
-    assert_eq!(offers, 56);
+    let preview = db().find("BG37_052").is_some();
+    if preview {
+        for id in ["BG37_052", "BG37_052_G", "BG37_512", "BG37_512_G"] {
+            assert_eq!(Historical.activation_cost(id), 0);
+        }
+    }
+    assert_eq!(offers, if preview { 60 } else { 56 });
     g.players[0].shop.clear();
     let (card, cost) = db()
         .iter()
