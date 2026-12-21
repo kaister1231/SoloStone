@@ -118,15 +118,16 @@ def smoke(binary, catalog, repo):
                   (len(expected),expected),"mixed targets lost")
             check(server.run(Call("lobby_targets",(46,),len(expected)-1)) ==
                   (-1,b""),"undersized target buffer accepted")
-            # A rebuilt launcher must exercise the new opponents, not the frozen
-            # comparison DLL. Seed 31 has seven established boards on turn two.
-            for move in (-4, 30, 0, 0):
-                status, reply = server.run(Call("lobby_step", (31, move)))
-                check(status > 0, "bot opening failed")
-            tiers = {int(r[1]): int(r[3]) for r in
-                     (line.split(b"|") for line in reply.splitlines()) if r[0] == b"R"}
-            check(tiers == {seat: (2 if seat else 1) for seat in range(8)},
-                  "expected second-turn upgrades for the seven opponents only")
+            # A fixed turn-two upgrade would pass seed 14 but fail both
+            # mixed openings. A frozen bot would leave all seven on tier 1.
+            for seed, stay in [(14, {0}), (31, {0, 4}), (32, {0, 4, 5})]:
+                for move in (-4, 30, 0, 0):
+                    status, reply = server.run(Call("lobby_step", (seed, move)))
+                    check(status > 0, f"bot opening failed for {seed}")
+                tiers = {int(r[1]): int(r[3]) for r in
+                         (line.split(b"|") for line in reply.splitlines()) if r[0] == b"R"}
+                check(tiers == {seat: (1 if seat in stay else 2) for seat in range(8)},
+                      f"unexpected second-turn levels for {seed} {tiers}")
             calls=server.calls
         check(list(root.iterdir())==[exe],"host wrote files")
         with session([exe,"--catalog",catalog],env,root) as server:
