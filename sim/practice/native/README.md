@@ -1,6 +1,6 @@
 # SoloStone 本地战棋开发版 0.6.26
 
-商店拖动已通过本轮实测。**芬利开局选技能仍可能与选将界面重叠并卡住**，建议暂选其他英雄。未映射的「正在孵化」、普通增益横幅及其他实机缺口见[待核实事项](OPEN_QUESTIONS.md)。本地编译的插件绑定模拟库绝对路径和哈希，换机须重新构建。
+商店拖动已通过本轮实测。**芬利开局选技能仍可能与选将界面重叠并卡住**，建议暂选其他英雄。未映射的「正在孵化」、普通增益横幅及其他实机缺口见[待核实事项](OPEN_QUESTIONS.md)。本次[源码预览](RELEASE_NOTES.md)使用本地独立卡表，见[构建与回归](#源码预览的本地构建)及[版权与免责声明](NOTICE.md)。
 
 实测范围见 [CHECKPOINT.md](CHECKPOINT.md)。[经典案例](CASES.md) 和 [待核实事项](OPEN_QUESTIONS.md) 记录已复现问题与待验证的原版规则。限定已有 SoloStone 的本地副本，源码包不含客户端依赖和账户信息。
 
@@ -66,25 +66,31 @@ python -B -X utf8 replay_consume.py $lib
 
 单局排查可去掉 --handoff。缺少原版参照时去掉 --reference 和它的值。缺模拟库和卡库时一并去掉 --library 与 --cards。只查启动变量用 check_handoff.py --preflight。专项测试进程只消费首个回放，退出后按普通选将处理。正常启动不设置 SOLOSTONE_LOBBY_TEST、SOLOSTONE_LOBBY_TEST_MOVES 和 SOLOSTONE_LOBBY_SEED。使用 --watch 3 时调用 lint_match.py。
 
-## 构建与回归
+## 源码预览的本地构建
 
-使用 PowerShell 7。将下列变量分别设为离线副本目录、独立的临时编译目录和由本版 bridge.rs 构建的模拟库绝对路径。在本目录运行以下命令。
+本版只发布源码。请先阅读[版权、许可和免责声明](NOTICE.md)。老版本编译记录中的固定路径不适用于本版。使用 Windows x64、PowerShell 7、Python 3.10+、仓库 `global.json` 指定的 .NET SDK、Rust 1.98 或更新的 GNU Windows 工具链。在本目录执行。将 `$auto` 指向自己合法取得的干净 AutoTavern 检出（提交 `1c2086a997afde46d68c6c5992cab194ddcfce88`，含所需本地数据），`$client` 指向独立的 SoloStone 离线副本。不要选择正式客户端。
 
-~~~powershell
-./build.ps1 -OfflineRoot $client -OutputDirectory $out -BoardLibrary $lib
-python -X utf8 check.py $lib
-python -B -X utf8 check_custom.py $lib
-./check_table.ps1 -OfflineRoot $client -OutputDirectory $out -BoardLibrary $lib
-~~~
+```powershell
+$work = Join-Path ([IO.Path]::GetTempPath()) ("tavern-" + [guid]::NewGuid().ToString("N"))
+$pair = Join-Path $work "pair"
+python -B -X utf8 build_engine.py $auto $pair
+if ($LASTEXITCODE) { throw "Engine build failed" }
+$lib = Join-Path $pair "practice_shop.dll"
+python -B -X utf8 check_portable.py $pair
+if ($LASTEXITCODE) { throw "Table verification failed" }
+./build.ps1 -OfflineRoot $client -OutputDirectory "$work/plugin" -BoardLibrary $lib
+./check_table.ps1 -OfflineRoot $client -OutputDirectory "$work/checks" -BoardLibrary $lib -Admission
+```
 
-- 三个参数均为必填项。两个脚本不安装插件。临时编译目录不要选游戏目录或源码目录。LocalLobby.dll 在编译时绑定离线目录和模拟库的 SHA-256。模拟库如果有更新，需要重新编译。
-- 在独立编译目录执行 python -X utf8 prepare_replay.py $autoTavern $observed，第一项为 AutoTavern 源码根目录，第二项为尚不存在的输出目录。将编译工程的 taverngym 路径依赖指向 observed/crates/taverngym。使用当前目录的 bridge.rs 构建 cdylib，产物 practice_board.dll 在本次部署中命名为 practice_sandbox.dll。按相邻 decision 目录说明准备 taverngym、policy.inc 和 preset.json，保留独立练习插件绑定的旧库。原生大厅依赖 lobby_replay、动作预览、选择状态、动态卡面值和关键字数据，不能混用旧的模拟库。构建插件时把 Combat.cs.in 和其他模板放在同一目录。
-- 在完整源码工作树中，给 check_table.ps1 追加 -Admission 可运行仓库的 NativeAdmission R7 规则。需要 global.json 指定的 .NET SDK 和仓库内 tests、engine 的源文件。默认独立检查不需要上述目录。
-- 只需测试原生入口时，在离线客户端关闭后备份 LocalLobby.dll 并替换为新编译的同名文件。退出离线副本后可恢复备份。F8、F9 使用独立插件，原生入口不依赖这两个插件。不要提交本机生成的源码、二进制、游戏资源或日志。
+- 脚本在新的仓外目录生成模拟库和经过规则修正的私有 `cards.json`，随后编译插件。输入表与生成表不可混用。`--try-older-rust` 仅用于主动尝试低于上游声明版本的兼容性测试。缺少工具链或编译失败时不要继续。
+- 构建脚本不安装文件。`-ReferencesOnly` 允许仅用独立引用树编译，运行时仍检查离线插件目录、SoloStone 依赖和原生会话。可选的 `-Definitions` 用于本地卡牌定义核验。
+- 仅在具备所需权限的本地离线环境中使用。先退出游戏和启动器，将旧插件、绑定库、卡表及个人档案分别备份到插件目录外。将 `plugin/LocalLobby.dll`、`pair/practice_shop.dll`、`pair/cards.json` 放在同一个离线 `BepInEx/plugins` 目录或其同一子目录。保留一份插件，勿同时加载新旧版。F9 练习插件可选，不影响原生入口。
+- 插件从自身位置解析库路径，先核对 SHA-256，再加载模块。模拟库从自身位置读取卡表，校验大小与 SHA-256，按进程缓存。整组移动无需重编。更新卡表需重新生成配套模拟库及插件，单独更换库需重编插件。缺失或不匹配时停止使用并恢复配套文件。
+- 本地玩家记录 `local_players.v1.txt` 仍按模拟库所在目录查找。换目录不会自动搬移旧档，切勿覆盖现有记录。回滚时先退出两进程，再移出本版三件套，恢复原插件和原绑定文件，核对备份哈希。不要上传本地输出、卡表、账户数据或日志。
 
 ## 神明印记与分段诊断
 
-模拟库和插件必须配套。先把新库放在持久目录，再用它的绝对路径编译插件。更名、移动或替换模拟库后重新编译。新接口 `lobby_time_ns` 只读取当前线程最近一次成功提交的计时。重建时需要本版 `prepare_replay.py` 和 `bridge.rs`。
+本次源码版将插件、模拟库和本地卡表配套使用。新接口 `lobby_time_ns` 只读取当前线程最近一次成功提交的计时。重建时需要本版 `prepare_replay.py` 和 `bridge.rs`。
 
 - 普通开局看 GameEntity 的神明编号与召唤门槛。选将和额外选择完成后，首次招募才创建本地玩家的 `BG_OldGod`。在有神明的局里真实拖买、打出欢悦，检查原生印记闪动一次、悬停攻血、继续购物和战斗回店。再开无神明局检查残留。
 - 对照同进程的 `BepInEx/LogOutput.log` 和 `Logs` 下对应场次的 `Power.log`。用 `Sigil readback` 对照预期、玩家、印记脚本和预览覆盖值。普通开局首次强化前可以没有覆盖值。用 `Task begin`、`Task end` 的 id 对照 PowerTaskList。慢调用或异常查 `Task call`，再看 `Session failure`、`Session exception`、`Session Unity exception`、`phase=quit` 或 `phase=processExit`。原生崩溃、强制结束和日志未刷盘都可能没有末条记录。
