@@ -1,15 +1,13 @@
 // Simulator and native packet projection shared with the standalone checks.
 public sealed partial class LocalLobby {
-    const string EnginePath=@"__LAB_FILE__";
-    const string EngineHash="__HASH__";
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_step(ulong seed,int move,IntPtr output,UIntPtr capacity);
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_custom(ulong seed,uint flags,IntPtr output,UIntPtr capacity);
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_grant(uint dbid,IntPtr output,UIntPtr capacity);
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_pool(IntPtr output,UIntPtr capacity);
+    static PortableEngine.Step cached_lobby_step;
+    static PortableEngine.Step lobby_step {get{return cached_lobby_step ?? (cached_lobby_step=PortableEngine.Bind<PortableEngine.Step>("lobby_step"));}}
+    static PortableEngine.Custom cached_lobby_custom;
+    static PortableEngine.Custom lobby_custom {get{return cached_lobby_custom ?? (cached_lobby_custom=PortableEngine.Bind<PortableEngine.Custom>("lobby_custom"));}}
+    static PortableEngine.Grant cached_lobby_grant;
+    static PortableEngine.Grant lobby_grant {get{return cached_lobby_grant ?? (cached_lobby_grant=PortableEngine.Bind<PortableEngine.Grant>("lobby_grant"));}}
+    static PortableEngine.Buffer cached_lobby_pool;
+    static PortableEngine.Buffer lobby_pool {get{return cached_lobby_pool ?? (cached_lobby_pool=PortableEngine.Bind<PortableEngine.Buffer>("lobby_pool"));}}
 
     const uint Seven=1,Immortal=2,FreeCards=4,EndlessGold=8;
     uint matchRules;
@@ -25,11 +23,11 @@ public sealed partial class LocalLobby {
         }finally{Marshal.FreeHGlobal(data);}
     }
 
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_targets(int move,IntPtr output,UIntPtr capacity);
+    static PortableEngine.Targets cached_lobby_targets;
+    static PortableEngine.Targets lobby_targets {get{return cached_lobby_targets ?? (cached_lobby_targets=PortableEngine.Bind<PortableEngine.Targets>("lobby_targets"));}}
 
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern ulong lobby_time_ns(uint index);
+    static PortableEngine.Timing cached_lobby_time_ns;
+    static PortableEngine.Timing lobby_time_ns {get{return cached_lobby_time_ns ?? (cached_lobby_time_ns=PortableEngine.Bind<PortableEngine.Timing>("lobby_time_ns"));}}
     static long Stamp(){return System.Diagnostics.Stopwatch.GetTimestamp();}
     static long Micros(long ticks){return (long)(ticks*(1000000.0/System.Diagnostics.Stopwatch.Frequency));}
     // Cut Update intervals at phase boundaries. The full, unsplit frame
@@ -98,7 +96,6 @@ public sealed partial class LocalLobby {
         var history=packet as PegasusGame.PowerHistory;
         if(history!=null)historyEntries+=history.List.Count;
     }
-    bool verified;
     ulong seed=722;
     string[] meta;
     readonly Dictionary<string,List<string[]>> groups=new Dictionary<string,List<string[]>>();
@@ -116,13 +113,6 @@ public sealed partial class LocalLobby {
     bool Pending {get{return Rows("T").Count!=0;}}
     bool ReadStep(int move,int grant=0){
         long started=Stamp();
-        if(!verified){
-            using(var sha=System.Security.Cryptography.SHA256.Create())
-            using(var stream=File.OpenRead(EnginePath))
-                if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")!=EngineHash)
-                    throw new InvalidDataException("Local session engine version mismatch");
-            verified=true;
-        }
         const int cap=65536;
         IntPtr output=Marshal.AllocHGlobal(cap);
         string text;

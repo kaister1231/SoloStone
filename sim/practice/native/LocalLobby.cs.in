@@ -37,7 +37,7 @@ public sealed partial class LocalLobby : BaseUnityPlugin {
         h.Patch(Need(type,name),prefix:prefix);
     }
     void Awake(){
-        if(!String.Equals(Path.GetFullPath(Paths.GameRootPath).TrimEnd('\\'),@"__OFFLINE_ROOT__",StringComparison.OrdinalIgnoreCase))return;
+        if(!PortableEngine.Configure(Paths.GameRootPath,Info.Location))return;
         host=this;
         var h=new Harmony(Id);
         try{

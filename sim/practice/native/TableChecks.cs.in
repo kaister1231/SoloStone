@@ -5,6 +5,10 @@ using System.Linq;
 using System.IO;
 using System.Runtime.InteropServices;
 
+static partial class PortableEngine {
+    static PortableEngine(){ Library=@"__LAB_FILE__"; }
+}
+
 static class RunChecks {
     public static void Main(string[] args){
         AppDomain.CurrentDomain.AssemblyResolve+=(sender,e)=>{

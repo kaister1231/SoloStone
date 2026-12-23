@@ -537,6 +537,11 @@ fn view(g:&Game)->Option<String> {
 // -1 starts a session, -2 reads it, -3 asks the practice policy to act once.
 // Only commit a move after generating its complete display state.
 #[unsafe(no_mangle)]
+pub extern "C" fn lobby_cards_ready() -> i32 {
+    std::panic::catch_unwind(taverngym::cards::load_local_db).unwrap_or(false) as i32
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn board_step(seed:u64,action:i32,out:*mut u8,cap:usize)->i32{
     unsafe {step(&TABLE,seed,action,out,cap,false,Request::Play)}
 }
@@ -726,6 +731,7 @@ fn reposition_shop(g:&mut Game,action:i32)->Option<()> {
 }
 unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u64,action:i32,out:*mut u8,cap:usize,native:bool,request:Request)->i32{
     if out.is_null() || cap==0 {return -1}
+    if lobby_cards_ready()==0 { return -1; }
     std::panic::catch_unwind(|| slot.with(|cell|{
         let mut table=cell.borrow_mut();
         // -4 is a normal offline table. Four candidates, all draftable.
@@ -848,7 +854,7 @@ unsafe fn step(slot:&'static std::thread::LocalKey<RefCell<Option<Game>>>,seed:u
 // running an action or changing the current match.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lobby_activation_cost(name:*const std::ffi::c_char)->i32 {
-    if name.is_null(){ return -2; }
+    if name.is_null() || lobby_cards_ready()==0 { return -2; }
     let Ok(name)=(unsafe{std::ffi::CStr::from_ptr(name)}).to_str() else { return -2 };
     let Some(id)=db().find(name) else {return -2};
     taverngym::script::script(id).and_then(|s|s.activate).map_or(-1,|a|a.0 as i32)

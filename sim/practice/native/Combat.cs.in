@@ -1,10 +1,10 @@
 // Playback uses a disposable copy of each side. It never writes into the
 // simulator or infers attacks from the recruit-phase differences.
 public sealed partial class LocalLobby {
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_replay(IntPtr output,UIntPtr capacity);
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int lobby_end_steps(IntPtr output,UIntPtr capacity);
+    static PortableEngine.Buffer cached_lobby_replay;
+    static PortableEngine.Buffer lobby_replay {get{return cached_lobby_replay ?? (cached_lobby_replay=PortableEngine.Bind<PortableEngine.Buffer>("lobby_replay"));}}
+    static PortableEngine.Buffer cached_lobby_end_steps;
+    static PortableEngine.Buffer lobby_end_steps {get{return cached_lobby_end_steps ?? (cached_lobby_end_steps=PortableEngine.Bind<PortableEngine.Buffer>("lobby_end_steps"));}}
 
     // Project the actual sequence before combat, even on lethal rounds. The
     // post-combat hand can be empty and has no information about who generated it.

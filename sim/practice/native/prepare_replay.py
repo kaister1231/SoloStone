@@ -274,6 +274,38 @@ for row in data["cards"]:
         row["keywords"]=[x for x in row["keywords"] if x!="TRIGGER_VISUAL"]
 cards.write_text(json.dumps(data,ensure_ascii=False),encoding="utf8")
 
+# Materialise only a size and digest in code. Keep upstream's indexed parser
+# and OnceLock. A bad table is recoverable before a match is started.
+import hashlib
+raw = cards.read_bytes()
+loader = Path(__file__).with_name("local_cards.rs").read_text(encoding="utf8")
+loader = loader.replace("__CARD_LENGTH__", str(len(raw))).replace(
+    "__CARD_SHA256__", str(list(hashlib.sha256(raw).digest())))
+(crate/"src/local_cards.rs").write_text(loader, encoding="utf8")
+db_path = crate/"src/cards.rs"
+db = db_path.read_text(encoding="utf8").replace("embedded at compile time", "read locally at runtime")
+start = db.index('const CARDS_JSON: &str = include_str!("../data/cards.json");')
+end = db.index('impl CardDb {', start)
+db = db[:start] + """#[path = "local_cards.rs"]
+mod local_cards;
+static DB: OnceLock<CardDb> = OnceLock::new();
+
+pub fn load_local_db() -> bool {
+    if DB.get().is_some() { return true; }
+    let Some(text) = local_cards::read() else { return false; };
+    DB.get_or_init(|| CardDb::parse(&text));
+    true
+}
+
+pub fn db() -> &'static CardDb {
+    assert!(load_local_db(), "Missing or incompatible local cards.json");
+    DB.get().unwrap()
+}
+
+""" + db[end:]
+db_path.write_text(db, encoding="utf8")
+
+
 # 37.2. Limit corrections to the enabled pool and preserve existing golden
 # multipliers. The old automatic hooks must not fire as well as Activate.
 tw=crate/"src/content/tw_quilboar_neutral.rs"

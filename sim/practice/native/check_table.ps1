@@ -29,6 +29,8 @@ if ($ProbeGames) {
     $inputs += @((Resolve-Path -LiteralPath $probe).Path,"$ProbeSeed","$ProbeGames")
 }
 $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\Probe.cs.in" -Raw -Encoding UTF8)
+$loader = Get-Content "$PSScriptRoot\PortableEngine.cs.in" -Raw -Encoding UTF8
+$source += [Environment]::NewLine + $loader
 $source = $source.Replace('__LAB_FILE__',$lib).Replace('__HASH__',(Get-FileHash -LiteralPath $lib).Hash)
 $src = Join-Path $OutputDirectory 'TableChecks.cs'
 $exe = Join-Path $OutputDirectory 'TableChecks.exe'

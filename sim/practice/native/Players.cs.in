@@ -1,6 +1,6 @@
 public sealed partial class LocalLobby {
     PlayerBook book;
-    string BookPath{get{return Path.Combine(Path.GetDirectoryName(EnginePath),"local_players.v1.txt");}}
+    string BookPath{get{return Path.Combine(Path.GetDirectoryName(PortableEngine.Library),"local_players.v1.txt");}}
     bool profileError,practiceMatch,resultsDone,wardrobe;
     string resultKey;
     void LoadBook(){
@@ -123,8 +123,8 @@ public sealed partial class LocalLobby {
         Trace("Local appearance board="+boardSkin+" guide="+bartender+" strike="+finisher+" heroes="+selectedSkins.Count+
             " opponents="+opponentSkins.Count+" gift="+giftCard+" slot="+giftSlot);
     }
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true,CharSet=CharSet.Ansi)]
-    static extern int lobby_activation_cost(string id);
+    static PortableEngine.Cost cached_lobby_activation_cost;
+    static PortableEngine.Cost lobby_activation_cost {get{return cached_lobby_activation_cost ?? (cached_lobby_activation_cost=PortableEngine.Bind<PortableEngine.Cost>("lobby_activation_cost"));}}
     bool checkedAbilities;
     void AuditAbilities(){
         if(checkedAbilities || !observeInput)return;
