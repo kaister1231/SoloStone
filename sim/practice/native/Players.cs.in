@@ -1,6 +1,6 @@
 public sealed partial class LocalLobby {
     PlayerBook book;
-    string BookPath{get{return Path.Combine(Path.GetDirectoryName(EnginePath),"local_players.v1.txt");}}
+    string BookPath{get{return Path.Combine(Path.GetDirectoryName(PortableEngine.Library),"local_players.v1.txt");}}
     bool profileError,practiceMatch,resultsDone,wardrobe;
     string resultKey;
     void LoadBook(){
@@ -21,23 +21,16 @@ public sealed partial class LocalLobby {
         return d==null?id:d.GetName();
     }
     void FinishMatch(){
-        if(resultsDone || !Done || opening || fighting || closing || leaving)return;
+        if(resultsDone || !Done || opening || leaving)return;
         var state=GameState.Get();
-        if(state==null || state.GetGameEntity()==null || state.GetGameEntity().GetTag(GAME_TAG.TURN)!=M(1))return;
-        if(DialogManager.Get()==null || DialogManager.Get().ShowingDialog())return;
+        if(state==null || !state.IsGameOver())return;
         LoadBook();
         var places=Rows("Z").OrderBy(x=>int.Parse(x[1])).Select(x=>int.Parse(x[2])).ToArray();
         if(places.Length!=8 || places[0]==0)return;
         resultsDone=true;
         bool counted=!practiceMatch && book.Record(resultKey,places);
         if(counted)SaveBook();
-        string top=string.Join("\n",Enumerable.Range(0,8).OrderBy(i=>places[i]).Take(3).Select(i=>
-            "第 "+places[i]+" 名　"+book.list[i].name+"　"+HeroName(Rows("R")[i][5])).ToArray());
-        string stats=practiceMatch?"测试对局不计战绩":(!counted || profileError?"这局未存入档案":book.list[0].Summary());
-        DialogManager.Get().ShowUniquePopup(new AlertPopup.PopupInfo{
-            m_id="LOCAL_BACON_RESULT",m_headerText=book.list[0].name+"　获得第 "+places[0]+" 名",
-            m_text=top+"\n\n"+stats,m_showAlertIcon=false,m_responseDisplay=AlertPopup.ResponseDisplay.CANCEL,
-            m_cancelText="返回战棋大厅",m_keyboardEscIsCancel=true,m_responseCallback=(r,data)=>{leaving=true;}});
+        Trace("Native result turn="+M(1)+" place="+places[0]+" recorded="+(counted && !profileError));
     }
 
     sealed class Look {
@@ -130,8 +123,8 @@ public sealed partial class LocalLobby {
         Trace("Local appearance board="+boardSkin+" guide="+bartender+" strike="+finisher+" heroes="+selectedSkins.Count+
             " opponents="+opponentSkins.Count+" gift="+giftCard+" slot="+giftSlot);
     }
-    [DllImport(EnginePath,CallingConvention=CallingConvention.Cdecl,ExactSpelling=true,CharSet=CharSet.Ansi)]
-    static extern int lobby_activation_cost(string id);
+    static PortableEngine.Cost cached_lobby_activation_cost;
+    static PortableEngine.Cost lobby_activation_cost {get{return cached_lobby_activation_cost ?? (cached_lobby_activation_cost=PortableEngine.Bind<PortableEngine.Cost>("lobby_activation_cost"));}}
     bool checkedAbilities;
     void AuditAbilities(){
         if(checkedAbilities || !observeInput)return;
@@ -179,6 +172,7 @@ public sealed partial class LocalLobby {
         return false;
     }
     void ToggleBook(){
+        if(ruleMenu)return;
         if(wardrobe){wardrobe=false;foreach(var p in book.list)p.name=PlayerBook.Clean(p.name);SaveBook();return;}
         if(DialogManager.Get()!=null && DialogManager.Get().ShowingDialog())return;
         LoadBook();Catalogue();wardrobe=true;
@@ -202,9 +196,7 @@ public sealed partial class LocalLobby {
         if(!enabledHere || !requested || !Offline() || leaving || SceneMgr.Get()==null || SceneMgr.Get().IsTransitionNowOrPending())return;
         if(!sessionOpen && (SceneMgr.Get().GetMode()!=SceneMgr.Mode.BACON || began>=0 || DialogManager.Get()==null || DialogManager.Get().ShowingDialog()))return;
         if(sessionOpen && (!sent || applying || meta==null || Done || fighting || closing))return;
-        if(sessionOpen && drafting){
-            if(HasWallet || book==null || GameState.Get()==null || GameState.Get().GetEntity(HeroFirst)==null)return;
-        }else if(sessionOpen && opening)return;
+        if(sessionOpen && (drafting || opening))return;
         if(lineStyle==null){
             titleStyle=new GUIStyle(GUI.skin.label){fontSize=23,alignment=TextAnchor.MiddleLeft};
             titleStyle.normal.textColor=new Color(1f,.83f,.51f);
@@ -216,18 +208,9 @@ public sealed partial class LocalLobby {
         float scale=Math.Min(Screen.width/1600f,Screen.height/900f);
         GUI.matrix=Matrix4x4.TRS(new Vector3((Screen.width-1600f*scale)/2,(Screen.height-900f*scale)/2,0),Quaternion.identity,Vector3.one*scale);
         try{
-            if(sessionOpen && drafting){
-                // A stripped offline bar can omit its currency widget entirely.
-                Panel(1383,853,127,40);
-                TextAt(1393,852,115,profileError?"档案只读":"战棋代币  "+book.list[0].coins);
-                return;
-            }
-            if(sessionOpen){SeasonUI();return;}
+            if(sessionOpen){if(!galleryOpen)SeasonUI();return;}
             LoadBook();
-            if(!wardrobe){
-                if(Key(638,825,324,book.list[0].name+"　·　档案与外观  F7"))ToggleBook();
-                return;
-            }
+            if(!wardrobe)return;
             Panel(330,105,940,680);
             TextAt(369,128,675,"酒馆档案　·　仅用于本地对局",true);
             if(Key(1080,128,150,"保存并返回")){ToggleBook();return;}

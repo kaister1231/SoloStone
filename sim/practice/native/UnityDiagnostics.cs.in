@@ -1,0 +1,60 @@
+// Main-thread Application.logMessageReceived observer. Do not forward arbitrary
+// exception text, arguments, paths or source lines into the adapter log.
+sealed class UnityDiagnostics {
+    const int MaxKinds=12,MaxLines=24;
+    readonly Dictionary<string,int> counts=new Dictionary<string,int>();
+    int lines;
+    bool writing;
+    public int Total {get;private set;}
+    public int Dropped {get;private set;}
+
+    static string Clip(string s,int length){
+        return s==null?"":s.Length<=length?s:s.Substring(0,length);
+    }
+    static string Describe(string message,string stack){
+        string[] parts=Clip(message,512).Split(new[]{':'},2);
+        string type=parts[0].Trim();
+        if(!System.Text.RegularExpressions.Regex.IsMatch(type,@"^[A-Za-z_][A-Za-z0-9_.+]{0,80}Exception$"))
+            type="Exception";
+        // Free-form messages can contain account identifiers and credentials.
+        string detail=parts.Length==2?parts[1].Trim().TrimEnd(':'):"";
+        switch(detail){
+            case "Object reference not set to an instance of an object":
+            case "Object reference not set to an instance of an object.":
+            case "Index was outside the bounds of the array.":
+            case "Sequence contains no elements":
+            case "Value cannot be null.":break;
+            default:detail="[redacted]";break;
+        }
+        var frames=new List<string>();
+        foreach(string line in Clip(stack,4096).Split('\n')){
+            var m=System.Text.RegularExpressions.Regex.Match(line,
+                @"^\s*(?:at )?([A-Za-z_<][A-Za-z0-9_<>.+:]{1,119})\s*\(");
+            if(!m.Success)continue;
+            var offset=System.Text.RegularExpressions.Regex.Match(line,@"\)\s*\[(0x[0-9a-fA-F]{1,8})\]");
+            frames.Add(m.Groups[1].Value+(offset.Success?"+"+offset.Groups[1].Value:""));
+            if(frames.Count==5)break;
+        }
+        return " type="+type+" message="+detail+" stack="+String.Join(" > ",frames.ToArray());
+    }
+
+    public void Record(string message,string stack,int rev,int task,Action<string> trace){
+        if(writing)return;
+        writing=true;
+        try{
+            Total++;
+            if(lines>=MaxLines){Dropped++;return;}
+            string key=Describe(message,stack);
+            int count;
+            if(!counts.TryGetValue(key,out count) && counts.Count>=MaxKinds){Dropped++;return;}
+            counts[key]=++count;
+            // Reserve room for distinct failures even during a single hot loop.
+            if(count>1 && (count>16 || (count & (count-1))!=0 || lines-counts.Count>=MaxLines-MaxKinds))return;
+            lines++;
+            trace("Session Unity exception rev="+rev+" task="+task+" count="+count+" total="+Total+key);
+        }catch(Exception){
+            // A diagnostic sink failure must not interrupt Unity's original log dispatch.
+            Dropped++;
+        }finally{writing=false;}
+    }
+}

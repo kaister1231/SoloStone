@@ -62,6 +62,25 @@ run(-1,731)
 step=lib.lobby_step
 assert run(-2)==r
 print("Both hero choices and session isolation OK")
+# Four actual offline offers, four independent reserves. Reject repeats and
+# out-of-range actions without advancing another slot or the next game.
+for slot in range(4):
+    opening=run(-4,851)
+    visible=lambda rows:[x[2] for x in rows if x[0]=='C']
+    assert len(set(visible(opening)))==4
+    assert [int(x[1]) for x in opening if x[0]=='A']==[30,31,32,33]
+    r=opening
+    for i in (slot,slot^1,slot^2,slot^3):
+        r=run(-10-i,851)
+        for invalid in (-10-i,-14,34):
+            assert step(851,invalid,buf,len(buf))==-1 and run(-2,851)==r
+    assert len(set(visible(opening)+visible(r)))==8
+    assert run(-4,851)==opening
+    hero=visible(opening)[slot]
+    assert next(x[2] for x in run(30+slot,851) if x[0]=='I')==hero
+    assert step(851,-10-slot,buf,len(buf))==-1
+assert len(visible(run(-1,722)))==2
+print("Four slots, repeat rejection and legacy deal OK")
 
 # Preview a targeted battlecry on either side of the same board entity.
 # Reads must not consume the card, mutate the shop or advance the RNG.
@@ -80,16 +99,38 @@ for pos in (0,1):
     assert any(t[0]=="B" and t[2]=="BG31_330" and t[5]=="3 / 2" for t in r)
 print("Target previews are read-only and position safe")
 
+# Hatch accepts a spell or a minion in hand, never a shop instance. A cancelled
+# prompt must not spend gold, use the power or advance the reward RNG.
+for purchase in (8,11):
+    for a in (-4,30,8,46,0):
+        r=run(a,383063730)
+    assert ["K","P","0","CAN_TARGET_CARDS_IN_HAND","0"] in r
+    assert not any(x[:3]==["A","4","power"] for x in r)
+    r=run(purchase)
+    assert preview(4,buf,len(buf))==6 and buf.raw[:6]==b"H|0|0\n"
+    assert run(-2)==r
+    choice=run(4)
+    assert next(x for x in choice if x[0]=="C")[6]=="手牌 1"
+    assert act(choice,"cancel")==r
+    r=act(run(4),"pick")
+    assert int(r[0][2])==int(choice[0][2])-1 and [x[5] for x in r if x[:2]==["K","H"]]==["ABERRATION"]
+print("Hand power preview, cancel and one discard OK")
+
 # Compare identical actions against the unserialized practice session.
 # Enabling combat replay must not change choices, stats, RNG or combat results.
 def rule_rows(view):
-    # Only the native observer emits temporary fodder. Validate its schema
+    # Only the native observer emits temporary events. Validate their schema
     # separately, then compare every persistent row to the independent run.
     for e in view:
         if e[0]!='FEED':continue
         assert len(e)==13 and int(e[1])>=0 and int(e[2])>0 and int(e[3])>0 and e[2]!=e[3],e
         assert e[9] and all(int(e[i])>=0 for i in (4,5,6,7,8,10,11,12)),e
-    return [e for e in view if e[0]!='FEED']
+    gains=[e for e in view if e[0]=='SIGIL']
+    if gains:
+        assert all(len(e)==5 and int(e[1])>=0 and (int(e[1]) or e[2]) and
+                   int(e[3])>=0 and int(e[4])>0 for e in gains)
+        assert gains[-1][3:5]==next(e[4:6] for e in view if e[0]=='DEITY')
+    return [e for e in view if e[0] not in ('FEED','SIGIL')]
 replay=lib.lobby_replay
 replay.argtypes=[ct.c_void_p,ct.c_size_t]
 seen=set()
@@ -121,3 +162,33 @@ for seed,moves in [(720,[9,46,0,1,9,46,0,8,46,0]),(780,[10,46,0,3,0,0,3,0,1,9,1,
         fights+=1
         strikes+=sum(line.startswith('A|') for line in frames)
 print('Action parity and read-only replay OK',fights,'fights',strikes,'attacks',len(seen-{""}),'status names')
+
+# Side-channel timings must not enter deterministic views or follow another
+# thread. Reading a view, a rejected move or a board session cannot replace them.
+from concurrent.futures import ThreadPoolExecutor
+timer=lib.lobby_time_ns
+timer.argtypes=[ct.c_uint]
+timer.restype=ct.c_uint64
+def timings():
+    return tuple(timer(i) for i in range(7))
+
+step=lib.lobby_step
+def sigil_run():
+    views=[run(a,3169066071) for a in (-4,30,9,46,0)]
+    assert [next(e[4:6] for e in v if e[0]=='DEITY') for v in views]==[['1','1']]*3+[['3','2']]*2
+    assert [e[2:] for e in views[3] if e[0]=='SIGIL']==[['BG36_110','3','2']]
+    return views
+views=sigil_run()
+clock=timings()
+assert clock[0]>=clock[1]>0 and all(n>0 for n in clock[2:]),clock
+assert run(-2)==views[-1] and step(722,99999,buf,len(buf))==-1 and timings()==clock
+with ThreadPoolExecutor(max_workers=1) as pool:
+    assert pool.submit(timings).result()==(0,)*7
+    assert pool.submit(sigil_run).result()==views and timings()==clock
+step=lib.board_step
+run(-1)
+assert timings()==clock
+step=lib.lobby_step
+assert sigil_run()==views
+assert not any(e[0] in ('DEITY','SIGIL') for e in run(-4,720)) and timings()[:4]==(0,)*4
+print('Sigil sequence and per-thread timing isolation OK')

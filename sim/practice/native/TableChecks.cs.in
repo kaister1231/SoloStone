@@ -5,37 +5,110 @@ using System.Linq;
 using System.IO;
 using System.Runtime.InteropServices;
 
+static partial class PortableEngine {
+    static PortableEngine(){ Library=@"__LAB_FILE__"; }
+}
+
 static class RunChecks {
     public static void Main(string[] args){
         AppDomain.CurrentDomain.AssemblyResolve+=(sender,e)=>{
             string path=Path.Combine(args[0],new AssemblyName(e.Name).Name+".dll");
             return File.Exists(path)?Assembly.LoadFrom(path):null;
         };
-        try{LocalLobby.Check();}catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);Environment.ExitCode=1;}
+        try{
+            if(args.Length>1)LocalLobby.LoadDefinitions(args[1]);
+            if(args.Length==5){LocalLobby.Probe(args[2],int.Parse(args[3]),int.Parse(args[4]));return;}
+            LocalLobby.Check();
+        }catch(Exception ex){Console.Error.WriteLine(ex.GetType().Name+" "+ex.Message);Environment.ExitCode=1;}
     }
 }
 public sealed partial class LocalLobby {
     readonly Dictionary<int,Dictionary<int,int>> view=new Dictionary<int,Dictionary<int,int>>();
     readonly Dictionary<int,string> names=new Dictionary<int,string>();
+    bool receivedRaces;
     PegasusGame.AllOptions options;
     List<PegasusGame.PowerHistoryData> latest;
 #if ADMISSION
     readonly List<IReadOnlyList<PegasusGame.PowerHistoryData>> packets=new List<IReadOnlyList<PegasusGame.PowerHistoryData>>();
     static int checkedHistories;
 #endif
-    static int DropSlot(string def,int fallback){return fallback;}
-    static int BaseNumber(string id,GAME_TAG tag){return 0;}
-    static bool IsBattlecry(string id){return false;}
-    static string MagneticEnchantment(string id){return id+"e";}
-    static void ApplyNumbers(Piece piece){
-        for(int i=0;i<Math.Min(numberTags.Length,piece.numbers.Length);i++)piece.flags[numberTags[i]]=piece.numbers[i];
+    // Only the native data source is replaced. The rules that consume it
+    // (including number selection and magnet links) live in TableState.
+    static readonly Dictionary<string,Dictionary<GAME_TAG,int>> facts=new Dictionary<string,Dictionary<GAME_TAG,int>>();
+    static readonly Dictionary<string,string> shapes=new Dictionary<string,string>();
+    static readonly Dictionary<string,int> builders=new Dictionary<string,int>();
+    // No live GameUtils in the isolated consumer. Use this game's own pool.
+    int ChoiceDbid(string id){
+        var row=PoolRows().Select(s=>s.Split('|')).FirstOrDefault(r=>r[0]=="M" && r[2]==id);
+        if(row==null)throw new InvalidDataException("Missing gift candidate DBID "+id);
+        return int.Parse(row[1]);
+    }
+    static int BaseNumber(string id,GAME_TAG tag){int n;return HasDefinition(id) && facts[id].TryGetValue(tag,out n)?n:0;}
+    static bool HasDefinition(string id){return facts.ContainsKey(id);}
+    static bool HasPrintedTag(string id,GAME_TAG tag){return HasDefinition(id) && facts[id].ContainsKey(tag);}
+    static bool SingleSlot(string id){return HasDefinition(id) && builders[id]==7;}
+    static string NumberTemplate(string id){return HasDefinition(id)?shapes[id]:"";}
+    public static void LoadDefinitions(string path){
+        foreach(var line in File.ReadAllLines(Path.Combine(path,"numeric.tsv"))){
+            var r=line.Split('\t');
+            var tags=new Dictionary<GAME_TAG,int>();
+            foreach(var pair in r[2].Split(',').Where(t=>t.Length>0)){
+                var tag=pair.Split('=');
+                tags.Add((GAME_TAG)int.Parse(tag[0]),int.Parse(tag[1]));
+            }
+            shapes.Add(r[0],r[1]);facts.Add(r[0],tags);builders.Add(r[0],int.Parse(r[3]));
+        }
+        Require(BaseNumber("TB_BaconShop_DragSell",GAME_TAG.MOVE_MINION_HOVER_TARGET_SLOT)==2,"Drop definitions");
+        Require(IsBattlecry("BG26_814"),"Battlecry definitions");
+        foreach(string id in new[]{"BG26_814","BG26_814_G","BG31_818","BG28_503","BG33_811"})
+            Require(HasDefinition(id) && NumberSlots(id,NumberTemplate(id),1,true).SequenceEqual(new[]{1}),"Health slot "+id);
+        Require(SingleSlot("BG31_826") && NumberSlots("BG31_826",NumberTemplate("BG31_826"),3,true)
+            .SequenceEqual(new[]{-1,-1,0}),"Countdown builder");
+        var audit=new LocalLobby();
+        var report=new List<string>();
+        int changed=0,review=0;
+        foreach(var line in File.ReadAllLines(Path.Combine(path,"previews.tsv"))){
+            var r=line.Split('\t');var id=r[0];
+            Require(HasDefinition(id),"Unknown definition "+id);
+            bool unresolved=!(NumberTemplate(id).Contains("{") || SingleSlot(id) || NumberTemplate(id).Contains("#"));
+            var fields=new List<string>();
+            foreach(var nums in r.Skip(2)){
+                var p=new Piece{zone="H",row=new[]{"H","0",id,"","1",r[1]=="1"?"1/1":"",""},
+                    numbers=nums.Split(',').Select(int.Parse).ToArray()};
+                var slots=NumberSlots(id,NumberTemplate(id),p.numbers.Length,p.Unit);
+                audit.ApplyNumbers(p);
+                if(slots.Length!=p.numbers.Length)unresolved=true;
+                for(int j=0;j<slots.Length;j++){
+                    if(slots[j]<0)continue;
+                    int value;
+                    Require(p.flags.TryGetValue(numberTags[slots[j]],out value) && value==p.numbers[j],"Field mismatch "+id);
+                }
+                fields.Add(string.Join(",",p.flags.OrderBy(k=>k.Key).Select(k=>k.Key+"="+k.Value).ToArray()));
+            }
+            if(unresolved)review++;
+            if(r[2]!=r[3]){
+                Require(!unresolved && fields[0]!=fields[1],"Changed values invisible "+id);
+                changed++;
+            }
+            report.Add(string.Join("\t",new[]{id,unresolved?"review":"mapped",r[2]!=r[3]?"changed":"steady",fields[0],fields[1]}));
+        }
+        Require(report.Count>0 && changed>0,"Empty preview audit");
+        File.WriteAllLines(Path.Combine(path,"coverage.tsv"),report);
+        Console.WriteLine("Previews checked="+report.Count+" changed="+changed+" review="+review);
     }
     int rejectedId;
     void ShowInsufficient(int id){rejectedId=id;}
-    void Trace(string message){if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);}
+    void Warn(string message){Trace(message);}
+    void Trace(string message){
+        if(probe!=null)probe.WriteLine("! "+message);
+        if(Environment.GetEnvironmentVariable("TABLE_TRACE")=="1")Console.WriteLine(message);
+    }
     static void Require(bool ok,string what){if(!ok)throw new Exception(what);}
     int shopEnds;
-    void Send(int id,IProtoBuf packet){
+    bool failDelivery;
+    int rejectedMenu,rejectionCount;
+    void Deliver(int id,IProtoBuf packet){
+        if(failDelivery)throw new IOException("Simulated local delivery failure");
         if(id==(int)PegasusGame.ShopChoiceEnded.PacketID.ID){
             Require(packet is PegasusGame.ShopChoiceEnded && !warpActive,"Close only on leaving the shop");
             shopEnds++;return;
@@ -57,14 +130,42 @@ public sealed partial class LocalLobby {
                 }
                 return;
             }
+            if(id==31){
+                var races=new PegasusGame.GameRealTimeBattlefieldRaces();races.Deserialize(stream);
+                var data=Rows("RACES").Single();
+                Require(view.ContainsKey(1) && !receivedRaces && races.Races.Count>0 &&
+                    races.Races.All(r=>r.Race>0 && r.Race!=26 && (r.Count==0 || r.Count==-1)) &&
+                    races.Races.Select(r=>r.Race).Distinct().Count()==races.Races.Count &&
+                    races.Races.Where(r=>r.Count==0).Select(r=>r.Race).SequenceEqual(RaceIds(data[1])) &&
+                    races.Races.Count==data[2].Split(',').Length,"One complete lobby race packet");
+                receivedRaces=true;return;
+            }
+            if(id==17 || id==14)Require(receivedRaces,"Race packet before choice/menu");
             if(id==17){
                 var ask=new PegasusGame.EntityChoices();ask.Deserialize(stream);
+                if(!drafting && giftOfferSource!=0)VerifyGiftSource(ask);
+                if(drafting)Require(ask.CountMin==1 && ask.CountMax==1 &&
+                    ask.Entities.SequenceEqual(Enumerable.Range(HeroFirst,4)),"Four real heroes, single selection");
+                if(!drafting && choice!=null && choice.ChoiceType==2){
+                    for(int i=0;i<choice.Entities.Count;i++){
+                        int candidate=choice.Entities[i];
+                        Require(Value(candidate,GAME_TAG.BACON_PAIR_CANDIDATE)+
+                            Value(candidate,GAME_TAG.BACON_TRIPLE_CANDIDATE)<=1,"Mutually exclusive candidate tags");
+                    }
+                }
+                if(!drafting)Require(names.ContainsKey(ask.Source) && Value(ask.Source,GAME_TAG.ZONE)!=(int)TAG_ZONE.REMOVEDFROMGAME,
+                    "Choice must have a live source in the preceding history");
                 Require(ask.Id==revision && ask.Entities.Count>0 && ask.Entities.All(names.ContainsKey),"Choice");
                 return;
             }
             if(id==13){
                 var reply=new PegasusGame.EntitiesChosen();reply.Deserialize(stream);
                 Require(reply.ChooseEntities.Id==revision,"Choice receipt");return;
+            }
+            if(id==(int)PegasusGame.NAckOption.PacketID.ID){
+                var nack=new PegasusGame.NAckOption();nack.Deserialize(stream);
+                Require(nack.Id==revision && options.Id==revision,"Reject the selected menu before replacing it");
+                rejectedMenu=nack.Id;rejectionCount++;return;
             }
             if(id==14){
                 options=new PegasusGame.AllOptions();options.Deserialize(stream);
@@ -73,6 +174,7 @@ public sealed partial class LocalLobby {
             Require(id==19,"Unexpected packet");
             var history=new PegasusGame.PowerHistory();history.Deserialize(stream);
             latest=history.List;
+            if(probe!=null)Capture(latest);
             ValidateHistory(latest);
 #if ADMISSION
             packets.Add(history.List);
@@ -82,6 +184,7 @@ public sealed partial class LocalLobby {
 #endif
             foreach(var evt in history.List){
                 if(evt.HasCreateGame){
+                    receivedRaces=false;
                     var game=evt.CreateGame;
                     Require(game.Players.Count==2,"Players");
                     Require(game.PlayerInfos.Count==8 && game.PlayerInfos.Select(x=>x.Id).Distinct().Count()==8 &&
@@ -93,10 +196,34 @@ public sealed partial class LocalLobby {
                     Require(game.GameEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.STEP && t.Value==(int)(drafting?TAG_STEP.BEGIN_DRAW:TAG_STEP.MAIN_BEGIN)),"Opening phase");
                     foreach(var e in game.Players.Select(p=>p.Entity).Concat(new[]{game.GameEntity}))
                         view.Add(e.Id,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
-                }else if(evt.HasFullEntity){
-                    var e=evt.FullEntity;
-                    view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
-                    names.Add(e.Entity,e.Name);
+                }else if(evt.HasFullEntity || evt.HasShowEntity){
+                    var e=evt.HasShowEntity?evt.ShowEntity:evt.FullEntity;
+                    if(ourHero>=HeroFirst && (e.Entity==7 || e.Entity==SigilId))
+                        Require(Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
+                            Value(1,GAME_TAG.TURN)==1 && Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_START,
+                            "Shop buttons and sigil only after turn one starts");
+                    if(evt.HasShowEntity){
+                        Require(names[e.Entity]=="" && Value(e.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE &&
+                            Value(e.Entity,GAME_TAG.ATTACHED)==0,"Reveal requires an unattached hidden entity");
+                        foreach(var tag in e.Tags)view[e.Entity][tag.Name]=tag.Value;
+                        names[e.Entity]=e.Name;
+                    }else{
+                        view.Add(e.Entity,e.Tags.ToDictionary(t=>t.Name,t=>t.Value));
+                        names.Add(e.Entity,e.Name);
+                    }
+                    int host=Value(e.Entity,GAME_TAG.ATTACHED);
+                    if(host>3 && Value(e.Entity,GAME_TAG.CARDTYPE)==6){
+                        int creator=Value(e.Entity,GAME_TAG.CREATOR);
+                        Require(BaseNumber(e.Name,GAME_TAG.CARDTYPE)==6 && names.ContainsKey(host) &&
+                            Value(host,GAME_TAG.CONTROLLER)==Value(e.Entity,GAME_TAG.CONTROLLER) &&
+                            Value(e.Entity,GAME_TAG.CREATOR_DBID)>0 && (creator==0 || names.ContainsKey(creator)) &&
+                            Value(e.Entity,GAME_TAG.SPAWN_TIME_COUNT)==1 && (Value(e.Entity,GAME_TAG.IS_NIGHTMARE_BONUS)==1?
+                                evt.HasShowEntity && Value(e.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.SETASIDE &&
+                                history.List.Skip(history.List.IndexOf(evt)+1).Take(1).Any(next=>next.HasTagChange &&
+                                    next.TagChange.Entity==e.Entity && next.TagChange.Tag==(int)GAME_TAG.ZONE &&
+                                    next.TagChange.Value==(int)TAG_ZONE.PLAY):Value(e.Entity,GAME_TAG.ZONE)==1),
+                            "Enchantment definition, host order, controller and origin");
+                    }
                 }else if(evt.HasChangeEntity){
                     var e=evt.ChangeEntity;
                     Require(names.ContainsKey(e.Entity),"Unknown change");
@@ -140,7 +267,47 @@ public sealed partial class LocalLobby {
         Require(stack.Count==0,"Incomplete power history");
     }
     int Value(int id,GAME_TAG tag){int v;return view[id].TryGetValue((int)tag,out v)?v:0;}
+    void VerifySigil(){
+        var d=Rows("DEITY").SingleOrDefault();
+        if(d==null){
+            Require(!names.ContainsValue("BG_OldGod") && !view.ContainsKey(SigilId) &&
+                !view[1].ContainsKey((int)GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID) &&
+                !view[1].ContainsKey((int)GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ) &&
+                !view[2].ContainsKey((int)GAME_TAG.BACON_OLD_GOD_ATTACK) &&
+                !view[2].ContainsKey((int)GAME_TAG.BACON_OLD_GOD_HEALTH),"No deity leakage");
+            return;
+        }
+        int dbid=int.Parse(d[2]),atk=int.Parse(d[4]),hp=int.Parse(d[5]);
+        Require(Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID)==dbid &&
+            Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ)==int.Parse(d[3]),"Lobby deity");
+        if(M(1)==0){
+            Require(!view.ContainsKey(SigilId),"No early sigil during chained opening choices");
+            return;
+        }
+        Require(names.Count(x=>x.Value=="BG_OldGod")==1 && names[SigilId]=="BG_OldGod" &&
+            Value(SigilId,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.SPELL &&
+            Value(SigilId,GAME_TAG.ZONE)==(int)TAG_ZONE.SECRET && Value(SigilId,GAME_TAG.CONTROLLER)==1 &&
+            Value(SigilId,GAME_TAG.BACON_DEITY_SIGIL)==1 && Value(SigilId,GAME_TAG.BACON_EVOLUTION_CARD_ID)==dbid &&
+            Value(SigilId,GAME_TAG.TAG_SCRIPT_DATA_NUM_6)==dbid &&
+            Value(SigilId,GAME_TAG.TAG_SCRIPT_DATA_NUM_2)==atk && Value(SigilId,GAME_TAG.TAG_SCRIPT_DATA_NUM_3)==hp &&
+            Value(2,GAME_TAG.BACON_OLD_GOD_ATTACK)==atk && Value(2,GAME_TAG.BACON_OLD_GOD_HEALTH)==hp,
+            "Deity snapshot and wire state");
+    }
     void Verify(){
+        VerifySigil();
+        if(Done){
+            int result=latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==2 && e.TagChange.Tag==(int)GAME_TAG.PLAYSTATE);
+            int lastStrike=latest.FindLastIndex(e=>e.HasPowerStart && e.PowerStart.Type==PegasusGame.HistoryBlock.Type.ATTACK);
+            int lastDamage=latest.FindLastIndex(e=>e.HasMetaData && e.MetaData.Type==PegasusGame.HistoryMeta.Type.DAMAGE);
+            int lastBlock=latest.FindLastIndex(e=>e.HasPowerEnd);
+            Require(result>=0 && result>lastStrike && result>lastDamage && result>lastBlock &&
+                Value(ourHero,GAME_TAG.PLAYER_LEADERBOARD_PLACE)==M(9) &&
+                Value(2,GAME_TAG.PLAYSTATE)==(int)(M(9)<=4?TAG_PLAYSTATE.WON:TAG_PLAYSTATE.LOST) &&
+                Value(1,GAME_TAG.STEP)==(int)TAG_STEP.FINAL_GAMEOVER && Value(1,GAME_TAG.STATE)==(int)TAG_STATE.COMPLETE &&
+                commands.Count==0 && !latest.Any(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.BOARD_VISUAL_STATE &&
+                    e.TagChange.Value==(int)TAG_BOARD_VISUAL_STATE.SHOP),"Only settle after combat without reopening shop");
+            return;
+        }
         Require(Value(2,GAME_TAG.RESOURCES)-Value(2,GAME_TAG.RESOURCES_USED)==(Warp?int.Parse(Rows("ALT")[0][1]):M(2)),"Gold");
         if(Warp){
             Require(!cards.Any(c=>c.zone=="S") && !names.Keys.Any(i=>i>DropBase && Value(i,GAME_TAG.ZONE)==1),"Leaked regular store or drop zone");
@@ -148,6 +315,9 @@ public sealed partial class LocalLobby {
         if(!drafting && choice!=null && choice.ChoiceType==2){
             for(int i=0;i<choice.Entities.Count;i++){
                 var row=Rows("C")[choiceSlots[i]];
+                var state=Rows("K").SingleOrDefault(k=>k[1]=="C" && k[2]==row[1]);
+                foreach(var tag in new[]{GAME_TAG.BACON_PAIR_CANDIDATE,GAME_TAG.BACON_TRIPLE_CANDIDATE})
+                    Require(Value(choice.Entities[i],tag)==(state!=null && state[3].Split(',').Contains(tag.ToString())?1:0),"Discover hint");
                 int tier=int.Parse(row[4]);
                 if(tier>0)Require(Value(choice.Entities[i],GAME_TAG.TECH_LEVEL)==tier,"Missing choice tier "+row[2]);
             }
@@ -155,7 +325,10 @@ public sealed partial class LocalLobby {
         Require(Value(1,GAME_TAG.TURN)==M(1),"Turn");
         Require(Value(2,GAME_TAG.PLAYER_TECH_LEVEL)==M(3),"Tier");
         Require(Value(ourHero,GAME_TAG.ARMOR)==M(5),"Armor");
-        Require(names.Keys.Count(i=>i>=10 && i<DropBase && !(i==GiftButton && giftVisible && Value(i,GAME_TAG.CARDTYPE)==12) && i!=ourHero && !powers.Values.Any(p=>p.id==i) && Value(i,GAME_TAG.CARDTYPE)!=6 && (Value(i,GAME_TAG.ZONE)==1 || Value(i,GAME_TAG.ZONE)==3))==cards.Count,"Orphan");
+        Require(trinkets.Count==Rows("TRINKET").Count(r=>r[1]=="0") &&
+            trinkets.Values.All(t=>names[t.id]==t.row[3] && Value(t.id,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.BATTLEGROUND_TRINKET &&
+                Value(t.id,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY),"Missing equipped trinket");
+        Require(names.Keys.Count(i=>i>=10 && i<DropBase && i!=giftOfferSource && !(i==GiftButton && giftVisible && Value(i,GAME_TAG.CARDTYPE)==12) && i!=ourHero && !powers.Values.Any(p=>p.id==i) && !trinkets.Values.Any(t=>t.id==i) && Value(i,GAME_TAG.CARDTYPE)!=6 && (Value(i,GAME_TAG.ZONE)==1 || Value(i,GAME_TAG.ZONE)==3))==cards.Count,"Orphan");
         foreach(var a in cards){
             Require(names[a.id]==a.row[2],"Identity");
             Require(Value(a.id,GAME_TAG.ZONE)==a.Zone && Value(a.id,GAME_TAG.CONTROLLER)==a.Owner,"Owner/zone");
@@ -197,6 +370,9 @@ public sealed partial class LocalLobby {
             foreach(var cmd in commands){
                 var option=options.Options[cmd.option].MainOption;
                 Require(option.Id==cmd.source,"Option entity");
+                if(cmd.key=="power" && Value(cmd.source,GAME_TAG.CAN_TARGET_CARDS_IN_HAND)==1)
+                    Require(option.Targets.Count>0 && option.Targets.All(x=>Value(x.Id,GAME_TAG.CONTROLLER)==1 &&
+                        Value(x.Id,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND),"Only friendly hand targets");
                 if(cmd.Trade)Require(option.Targets.Any(x=>x.Id==cmd.piece.id),"Missing trade target");
             }
         }
@@ -216,7 +392,687 @@ public sealed partial class LocalLobby {
         t.ReadStep(-1);t.ReadStep(t.ActionId("pick",hero.ToString()));
         t.StartTable();t.Verify();return t;
     }
+    static void CheckOpening(ulong seed,int slot,int gold,params int[] tiers){
+        var t=new LocalLobby{seed=seed,drafting=true};
+        t.ReadStep(-4);t.StartTable();
+        t.TakeHero(t.draftId,new List<int>{HeroFirst+slot});
+        var hand=new List<string>();
+        string power=t.names[PowerId(0)];
+        foreach(int tier in tiers){
+            t.Verify();
+            var offer=t.choice;
+            int version=t.revision;
+            Require(!t.drafting && t.M(1)==0 && t.Pending && offer!=null && offer.Source==PowerId(0) &&
+                offer.Entities.Count==3 && t.Value(2,GAME_TAG.MULLIGAN_STATE)==(int)TAG_MULLIGAN.DONE &&
+                t.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst+slot && t.Value(2,GAME_TAG.CURRENT_PLAYER)==0 &&
+                t.options==null && t.commands.Count==0 && !t.names.ContainsKey(7) && !t.cards.Any(c=>c.zone=="S"),
+                "Opening choice before first turn and shop");
+            Require(offer.Entities.All(id=>t.Value(id,GAME_TAG.CARDTYPE)==(int)(tier==0?TAG_CARDTYPE.HERO_POWER:TAG_CARDTYPE.MINION)
+                && t.Value(id,GAME_TAG.TECH_LEVEL)==tier),"Opening choice type and tier");
+            if(tier==0){
+                var prompt=t.Rows("T").Single();
+                t.Rows("T").Clear();
+                bool rejected=false;
+                try{t.ValidateOpening(t.Rows("I")[0][2]);}catch(InvalidDataException){rejected=true;}
+                t.Rows("T").Add(prompt);
+                Require(rejected,"Turn zero requires a follow-up prompt");
+            }
+            int picked=offer.Entities[1];
+            t.Choose(version,new List<int>());
+            t.Pick(-1);
+            t.Choose(version-1,new List<int>{picked});
+            t.Choose(version,new List<int>{HeroFirst});
+            t.Choose(version,new List<int>{picked,picked});
+            Require(t.revision==version && t.choice==offer && t.M(1)==0,"Mandatory pick cannot be cancelled or bypassed");
+            if(tier==0)power=t.names[picked];else hand.Add(t.names[picked]);
+            t.Choose(version,new List<int>{picked});
+            t.Choose(version,new List<int>{picked});
+            Require(t.Rows("F").Count(x=>int.Parse(x[4])>0)==hand.Count,"Locked opening minions");
+            if(seed==61063 && tier==2)hand.Add("BG_EX1_014t"); // Normal turn-start gift
+            Require(t.revision==version+1 && offer.Entities.All(id=>t.Value(id,GAME_TAG.ZONE)==5) &&
+                t.cards.Where(c=>c.zone=="H").Select(c=>c.row[2]).SequenceEqual(hand),"One receipt per opening choice");
+        }
+        t.Verify();
+        Require(t.M(1)==1 && t.M(2)==gold && !t.Pending && t.choice==null && t.Value(2,GAME_TAG.CURRENT_PLAYER)==1 &&
+            t.Value(1,GAME_TAG.STEP)==(int)TAG_STEP.MAIN_ACTION && t.commands.Any(c=>c.key=="end") &&
+            t.cards.Count(c=>c.zone=="S")==4 && t.names[t.Value(HeroFirst+slot,GAME_TAG.HERO_POWER_ENTITY)]==power,
+            "Initial recruit with selected power and shop");
+        t.Do("end");
+    }
+    static void CheckRecurringChoice(){
+        var t=Begin(0);
+        var buy=t.commands.First(x=>x.key=="buy");
+        t.Do("buy",buy.piece.Position-1);
+        Require(t.Value(buy.source,GAME_TAG.ZONE)==5,"Retired purchase target");
+        t.choiceSource=buy.source;
+        t.BindChoiceSource(new Command{key="end"});
+        t.Rows("ORIGIN").Add(new[]{"ORIGIN","BG34_Treasure_606","1"});
+        t.Rows("T").Add(new[]{"T","发现"});
+        t.actions.Clear();
+        foreach(string def in new[]{"BGS_Treasures_104","BGS_Treasures_019","BGS_Treasures_015"}){
+            int i=t.Rows("C").Count;
+            t.Rows("C").Add(new[]{"C",i.ToString(),def,"","3","",""});
+            t.actions.Add("pick:"+i+":0",30+i);
+        }
+        t.Publish(new PegasusGame.PowerHistory());
+        var offer=t.choice;
+        Require(t.names[offer.Source]=="BG34_Treasure_606" && t.Value(offer.Source,GAME_TAG.ZONE)==6 &&
+            offer.Entities.Count==3 && offer.Entities.All(id=>t.Value(id,GAME_TAG.ZONE)==6 && id!=offer.Source) &&
+            t.temporary.Count==4 && t.commands.Count==0,"Temporary source and three independent candidates");
+        t.Choose(offer.Id,new List<int>());t.Choose(offer.Id,new List<int>{offer.Source});
+        t.Choose(offer.Id-1,new List<int>{offer.Entities[0]});t.Pick(-1);
+        Require(t.choice==offer && t.revision==offer.Id,"Mandatory recurring discover");
+    }
+    static void CheckUnityDiagnostics(){
+        var d=new UnityDiagnostics();
+        var log=new List<string>();
+        const string message="NullReferenceException: Object reference not set to an instance of an object";
+        const string frame=@"at ChoiceCardMgr+<LoadChoiceCardActors>d__96.MoveNext () [0x0009e] in C:\private";
+        d.Record(message,frame,7,0,line=>{
+            log.Add(line);d.Record(message,frame,7,0,log.Add);
+        });
+        for(int i=0;i<300;i++)d.Record(message,frame,7,0,log.Add);
+        d.Record(message,"ChoiceCardMgr.ShowChoiceBanner (secret)",7,0,log.Add);
+        Require(log.Count==6 && d.Total==302 && log[0].Contains("rev=7 task=0") &&
+            log[0].Contains("type=NullReferenceException message=Object reference") &&
+            log[0].Contains("MoveNext+0x0009e") && log[4].Contains("count=16 ") &&
+            log[5].Contains("ShowChoiceBanner"),"Bounded, distinct Unity stacks");
+        d.Record("IOException: secret token and private path",null,8,9,line=>{throw new IOException();});
+        for(int i=0;i<100;i++)d.Record("IOException: secret\nprivate","Test.Method"+i+" (secret)",8,9,log.Add);
+        Require(log.Count>6 && log.Count<=24 && d.Dropped>0 &&
+            log.All(line=>line.Length<900 && !line.Contains("secret") && !line.Contains("private")),"Safe Unity log");
+    }
+    static void CheckAwakening(bool split,bool experiment){
+        var t=Begin(0,3169066071);
+        var packet=new PegasusGame.PowerHistory();
+        string deity=experiment?"BGFYM_011":"BGFYM_000";
+        string allies=split?"U|2|1|1|BGFYM_002t|1|1|2|2|K|X|0|TAUNT|2\n"+
+            "U|3|1|2|BG36_116|2|4|2|2|K|X|1|DEATHRATTLE|3\n":"";
+        string body="U|4|1|"+(split?3:1)+"|"+deity+"|1|7|4|4|K|X|2||4\n";
+        // Simultaneous casualties, a deathrattle, a deity and (optionally)
+        // Reborn granted by Evil Experiment in the awakening callback.
+        string replay="R|1|TB_BaconShop_HERO_18|1|30|0|0\nF\n"+allies+
+            "U|1|1|"+(split?3:1)+"|BG36_113|3|3|1|1|K|X|2|DEATHRATTLE|1\n"+
+            "U|5|2|1|BG36_311|3|3|2|2|K|X|0||5\n"+
+            "F\nDEITY_IN|4\nSIGIL|1|7|4\nA|1|5\n"+allies+body+
+            "F\nAWAKEN|4"+(split?"|2|3":"")+"\n"+
+            allies.Replace("|1|1|2|2|K","|1|5|4|4|K").Replace("|2|4|2|2|K","|2|7|4|4|K")+
+            (experiment?body.Replace("||4","|REBORN|4"):body);
+        if(experiment)replay+="F\n"+body.Replace("U|4|","U|6|").Replace("||4","||6").Replace("|7|4|4|","|7|1|4|");
+        Require(t.FightHistory(packet,new List<Piece>(),1,t.M(4),t.M(5),replay),"Awakening frame");
+        t.Send(19,packet);
+        var log=t.latest;
+        int spawn=log.FindIndex(e=>e.HasFullEntity && e.FullEntity.Name==deity);
+        int id=log[spawn].FullEntity.Entity;
+        int trigger=log.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==id && e.PowerStart.Type==PegasusGame.HistoryBlock.Type.TRIGGER);
+        int gain=log.FindIndex(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact);
+        Require(gain>0 && gain<spawn && spawn<trigger && !log[spawn].FullEntity.Tags.Any(z=>z.Name==(int)GAME_TAG.CREATOR) &&
+            log.Take(gain).Count(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ZONE && e.TagChange.Value==(int)TAG_ZONE.GRAVEYARD)==2,
+            "Both deaths before sigil before independent deity");
+        var effects=log.Where(e=>e.HasSubSpellStart && e.SubSpellStart.SourceEntityId==id).ToList();
+        if(split){
+            var fx=effects.Single().SubSpellStart;
+            Require(log[trigger+1].SubSpellStart==fx && fx.TargetEntityIds.Select(x=>t.names[x]).SequenceEqual(new[]{"BGFYM_002t","BG36_116"}),
+                "Actual split targets");
+            var changes=log.Where(e=>e.HasTagChange && fx.TargetEntityIds.Contains(e.TagChange.Entity) &&
+                (e.TagChange.Tag==(int)GAME_TAG.ATK || e.TagChange.Tag==(int)GAME_TAG.HEALTH)).ToList();
+            int end=log.FindIndex(trigger,e=>e.HasPowerEnd);
+            Require(changes.Count==4 && changes.All(e=>log.IndexOf(e)>trigger+1 && log.IndexOf(e)<end) &&
+                changes.Select(e=>e.TagChange.Value).SequenceEqual(new[]{5,4,7,4}),"One split, after entry and effect");
+        }else Require(effects.Count==0,"No phantom split");
+        if(experiment)Require(log[trigger+1].HasTagChange && log[trigger+1].TagChange.Tag==(int)GAME_TAG.REBORN &&
+            log.Count(e=>e.HasPowerStart && e.PowerStart.Source==id && e.PowerStart.TriggerKeyword==(int)GAME_TAG.REBORN)==1 &&
+            log.Count(e=>e.HasFullEntity && e.FullEntity.Name==deity)==2,"Other deity gains Reborn, returns once");
+    }
+    static void CheckSigil(){
+        var t=new LocalLobby();
+        foreach(ulong key in new ulong[]{3169066071,720}){
+            t.seed=key;t.drafting=true;t.ourHero=4;
+            t.view.Clear();t.names.Clear();
+#if ADMISSION
+            t.packets.Clear();
+#endif
+            t.opening=true;
+            t.ReadStep(-4);t.StartTable();
+            bool deity=key!=720;
+            Require(t.Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_DBID)==(deity?130610:0) &&
+                t.Value(1,GAME_TAG.BACON_GLOBAL_OLD_GOD_SUMMON_REQ)==(deity?4:0) &&
+                !t.view.ContainsKey(SigilId) && t.ActionId("pick","0")==30,"Deity before hero selection");
+            t.TakeHero(t.draftId,new List<int>{HeroFirst});
+            t.opening=false;
+            t.Publish(new PegasusGame.PowerHistory());t.Verify();
+            if(deity)Require(t.Rows("DEITY").Single()[1]=="BGFYM_000" && t.sigilAttack==1 && t.sigilHealth==1,"Starting deity");
+            t.Do("buy",1);t.Do("play");
+            if(deity){
+                Require(t.names[11]=="BG36_110" && t.sigilAttack==3 && t.sigilHealth==2,"Joyous battlecry");
+                var list=t.latest;
+                int i=list.FindIndex(e=>e.HasSubSpellStart);
+                Require(i>0 && list[i-1].HasPowerStart && list[i-1].PowerStart.Type==PegasusGame.HistoryBlock.Type.POWER &&
+                    list[i-1].PowerStart.Source==11 && list[i-1].PowerStart.Target==0 &&
+                    list.Count(e=>e.HasSubSpellStart)==1 && list[i].SubSpellStart.SpellPrefabGuid==sigilImpact &&
+                    list[i].SubSpellStart.SourceEntityId==11 && list[i].SubSpellStart.TargetEntityIds.SequenceEqual(new[]{SigilId}) &&
+                    list[++i].HasSubSpellEnd,"Sigil effect in original POWER");
+                var tags=new[]{GAME_TAG.TAG_SCRIPT_DATA_NUM_2,GAME_TAG.TAG_SCRIPT_DATA_NUM_3,
+                    GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_ATK,GAME_TAG.BACON_EVOLUTION_CARD_OVERWRITE_HEALTH,
+                    GAME_TAG.BACON_OLD_GOD_ATTACK,GAME_TAG.BACON_OLD_GOD_HEALTH};
+                for(int j=0;j<tags.Length;j++){
+                    var c=list[++i].TagChange;
+                    Require(c!=null && c.Entity==(j<4?SigilId:2) && c.Tag==(int)tags[j] && c.Value==(j%2==0?3:2),"Ordered sigil update");
+                }
+                Require(list[++i].HasPowerEnd,"Sigil inside POWER");
+            }
+            t.Do("end");
+            Require(t.M(1)==2 && !t.latest.Any(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact),
+                "No repeated gain on return");
+        }
+        // Additional legal scripts in this lobby, independent of shop rolls.
+        t=new LocalLobby{seed=3169066071,matchRules=FreeCards};
+        t.ReadStep(-4);t.ReadStep(30);t.StartTable();
+        foreach(var id in new[]{"BG36_108","BG36_371"}){
+            int dbid=int.Parse(t.PoolRows().Select(x=>x.Split('|')).Single(x=>x.Length>2 && x[2]==id)[1]);
+            t.Apply(new Command{key="grant",move=0,grant=dbid});
+            t.Do("play");
+        }
+        var sources=t.latest.Where(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact)
+            .Select(e=>t.names[e.SubSpellStart.SourceEntityId]);
+        Require(sources.SequenceEqual(new[]{"BG36_108","BG36_371"}) && t.sigilAttack==9 && t.sigilHealth==10,
+            "Spell and board listener update independently");
+        int offering=int.Parse(t.PoolRows().Select(x=>x.Split('|')).Single(x=>x.Length>2 && x[2]=="BG36_113")[1]);
+        t.Apply(new Command{key="grant",move=0,grant=offering});
+        t.Do("play");t.Do("end");
+        var gains=t.latest.Where(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==sigilImpact).ToList();
+        Require(gains.Count==2 && t.sigilAttack==13 && t.sigilHealth==12 &&
+            gains.Select(e=>e.SubSpellStart.SourceEntityId).Distinct().Count()==2 &&
+            gains.All(e=>t.names[e.SubSpellStart.SourceEntityId]=="BG36_113" &&
+                t.latest[t.latest.IndexOf(e)-1].PowerStart.TriggerKeyword==(int)GAME_TAG.DEATHRATTLE),
+            "Each reborn deathrattle updates once at its own combat source");
+        Console.WriteLine("Sigil draft, battlecry, spell, listener, reborn deathrattles and no-deity restart OK");
+    }
+    static void CheckDraftFailure(){
+        var game=new LocalLobby{drafting=true,seed=851};
+        game.ReadStep(-4);game.StartTable();
+        var funds=new PlayerBook();
+        funds.list[0].coins=1;
+        string file=Path.Combine(Path.GetTempPath(),"draft-"+Guid.NewGuid().ToString("N"));
+        try{
+            game.failDelivery=true;
+            try{game.RerollHero(game.draftId,HeroFirst+3,funds,file);}catch(IOException){}
+            game.failDelivery=false;
+            Require(game.rolled[3] && game.draftFault && PlayerBook.Read(file).list[0].coins==0,"Committed debit");
+            game.RetryReplacement();game.RetryReplacement();
+            Require(!game.draftFault && game.Value(HeroFirst+3,GAME_TAG.BACON_NUM_MULLIGAN_REFRESH_USED)==1 &&
+                game.names[HeroFirst+3]==game.Rows("C")[3][2],"Retry without a second charge");
+            // Desynchronise only this test's projection. The simulator has
+            // already consumed that reserve and must reject the second attempt.
+            funds.list[0].coins=1;game.rolled[3]=false;
+            bool rejected=false;
+            try{game.RerollHero(game.draftId,HeroFirst+3,funds,file);}catch(InvalidOperationException){rejected=true;}
+            Require(rejected && funds.list[0].coins==1 && PlayerBook.Read(file).list[0].coins==1,"Rejected roll refunded");
+        }finally{if(File.Exists(file))File.Delete(file);if(File.Exists(file+".bak"))File.Delete(file+".bak");}
+    }
+    void VerifyGiftSource(PegasusGame.EntityChoices ask){
+        int source=ask.Source,creator=Value(source,GAME_TAG.CREATOR);
+        Require(source==giftOfferSource && names[source]==GiftDiscover && ask.Entities.Count==3 &&
+            Value(source,GAME_TAG.DISCOVER)==1 && creator>0 && Value(source,GAME_TAG.DISPLAYED_CREATOR)==creator &&
+            Value(source,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.SPELL,"Gift choice source and creator");
+        int create=latest.FindIndex(e=>e.HasFullEntity && e.FullEntity.Entity==source &&
+            e.FullEntity.Tags.Any(t=>t.Name==(int)GAME_TAG.ZONE && t.Value==(int)TAG_ZONE.SETASIDE));
+        int play=latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==source &&
+            e.TagChange.Tag==(int)GAME_TAG.ZONE && e.TagChange.Value==(int)TAG_ZONE.PLAY);
+        int start=latest.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==source &&
+            e.PowerStart.Type==PegasusGame.HistoryBlock.Type.POWER);
+        Require(Value(source,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
+            create>=0 && play>create && start>play && latest.Count(e=>e.HasPowerStart && e.PowerStart.Source==source)==1,
+            "Single reveal after gift source enters play");
+        int end=latest.FindIndex(start,e=>e.HasPowerEnd);
+        Require(end>start && !latest.GetRange(start,end-start).Any(e=>e.HasSubSpellStart),"Native reveal only");
+        for(int i=0;i<3;i++){
+            int id=ask.Entities[i],bonus=Value(id,GAME_TAG.DARK_GIFT_ENTITY);
+            int dbid=ChoiceDbid(names[id]);
+            Require(Value(source,numberTags[i])==dbid && latest.GetRange(create,play-create).Any(e=>e.HasTagChange &&
+                e.TagChange.Entity==source && e.TagChange.Tag==(int)numberTags[i] && e.TagChange.Value==dbid) && bonus!=0 &&
+                Value(bonus,GAME_TAG.CREATOR)==source && Value(bonus,numberTags[0])==id &&
+                latest.GetRange(start,end-start).Count(e=>e.HasFullEntity &&
+                    (e.FullEntity.Entity==bonus || e.FullEntity.Entity==id))==2,"Gift slot order, owner and preview");
+        }
+    }
+    static bool TransferEvent(PegasusGame.PowerHistoryData e){
+        return e.HasMetaData && e.MetaData.Type==PegasusGame.HistoryMeta.Type.CONTROLLER_AND_ZONE_CHANGE;
+    }
+    void VerifyPurchase(int id,int handSlot){
+        var meta=latest.Single(TransferEvent);
+        int at=latest.IndexOf(meta);
+        Require((int)meta.MetaData.Type==18 && meta.MetaData.Data==0 &&
+            meta.MetaData.Info.SequenceEqual(new[]{id,2,1,(int)TAG_ZONE.PLAY,(int)TAG_ZONE.HAND}),"Shop transfer header");
+        // No task boundary, effect, or unrelated tag between metadata and arrival.
+        var tags=new[]{GAME_TAG.CONTROLLER,GAME_TAG.ZONE_POSITION,GAME_TAG.ZONE,
+            GAME_TAG.NUM_TURNS_IN_HAND,GAME_TAG.ZONE_POSITION};
+        var values=new[]{1,0,(int)TAG_ZONE.HAND,1,handSlot};
+        for(int i=0;i<tags.Length;i++){
+            var e=latest[at+1+i];
+            Require(e.HasTagChange && e.TagChange.Entity==id && e.TagChange.Tag==(int)tags[i] &&
+                e.TagChange.Value==values[i],"Contiguous shop transfer "+id+" at "+i);
+        }
+    }
+    Piece[] Shelf(){return cards.Where(p=>p.zone=="S").ToArray();}
+    void DropOffer(int id,int to){
+        var before=Shelf().ToList();
+        var moved=before.Single(p=>p.id==id);
+        int option=movable.Single(x=>x.Value==moved).Key,previous=revision,gold=M(2),nacks=rejectionCount;
+        Require(IsShopMove(moved.shopMoveBase-to+1) && QueueShopDrop(previous,option,0,-1,to,10),"Queue shop move");
+        FlushShopDrop(10);
+        Require(previous==revision && !QueueShopDrop(previous,option,0,-1,to,10),"Wait for prediction, no duplicate");
+        FlushShopDrop(11);FlushShopDrop(12);Verify();
+        Require(revision==previous+1 && rejectionCount==nacks && M(2)==gold &&
+            !QueueShopDrop(previous,option,0,-1,to,13),"Accept once without payment");
+        before.Remove(moved);before.Insert(to-1,moved);
+        Require(Shelf().Select(p=>p.id).SequenceEqual(before.Select(p=>p.id)) &&
+            Shelf().Select(p=>p.shopId).SequenceEqual(before.Select(p=>p.shopId)) &&
+            Shelf().Select(p=>p.Frozen).SequenceEqual(before.Select(p=>p.Frozen)),"Shop permutation");
+        Require(!latest.Any(TransferEvent) && latest.Count(e=>e.HasPowerStart)==1 &&
+            latest.First().PowerStart.Type==PegasusGame.HistoryBlock.Type.MOVE_MINION &&
+            latest.First().PowerStart.Source==id && latest.Last().HasPowerEnd,"One native move block");
+        var tags=latest.Skip(1).Take(latest.Count-2).ToList();
+        Require(tags.All(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ZONE_POSITION) &&
+            tags.Count==(moved.Position==to?0:before.Count-moved.Position+1+before.Count-to),
+            "Remove then insert, or acknowledge an unchanged drop");
+    }
+    static LocalLobby ShopScenario(bool drag){
+        var t=new LocalLobby{seed=1835367477,matchRules=Seven|EndlessGold};
+        foreach(int step in new[]{-4,-10,-12,32})t.ReadStep(step);
+        t.StartTable();
+        for(int i=0;i<6;i++)t.Do("up");
+        t.Do("roll");
+        if(drag){t.DropOffer(18,3);t.DropOffer(16,5);t.DropOffer(17,3);}
+        foreach(int id in new[]{15,17})t.Do("buy",t.Shelf().Single(p=>p.id==id).Position-1);
+        t.Do("play",1);
+        t.SelectOption(t.revision,t.commands.FindIndex(c=>c.key=="play"),2);
+        t.Do("roll");t.Do("buy",4);t.Do("buy",4);t.Do("roll");
+        Require(t.Shelf().Select(p=>p.id).SequenceEqual(Enumerable.Range(28,7)) && !t.Shelf().Last().Unit,"Mixed shop");
+        if(drag){
+            t.DropOffer(31,6);t.DropOffer(33,2);t.DropOffer(33,5);t.DropOffer(30,4);t.DropOffer(34,3);
+        }
+        var old=t.Shelf();
+        t.Do("roll");
+        int create=t.latest.FindIndex(e=>e.HasFullEntity);
+        foreach(var p in old){
+            int clear=t.latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==p.id &&
+                e.TagChange.Tag==(int)GAME_TAG.ZONE_POSITION && e.TagChange.Value==0);
+            int retire=t.latest.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==BuySource(p.id) &&
+                e.TagChange.Tag==(int)GAME_TAG.ZONE && e.TagChange.Value==(int)TAG_ZONE.REMOVEDFROMGAME);
+            Require(clear>=0 && clear<retire && retire<create && t.Value(p.id,GAME_TAG.ZONE)==5 &&
+                t.Value(BuySource(p.id),BuyTarget)==0,
+                "Retire old offers and their purchase targets before new shelf");
+        }
+        return t;
+    }
+    static void CheckShopMoves(){
+        var ordinary=Begin(0);
+        var twins=ordinary.Shelf();
+        Require(twins[0].row[2]==twins[2].row[2],"Identical offers");
+        ordinary.DropOffer(twins[0].id,2);
+        var shifts=ordinary.latest.Where(e=>e.HasTagChange).Select(e=>e.TagChange).ToList();
+        Require(shifts.Select(e=>e.Entity).SequenceEqual(new[]{twins[3].id,twins[2].id,twins[1].id,
+            twins[0].id,twins[3].id,twins[2].id}) && shifts.Select(e=>e.Value).SequenceEqual(new[]{3,2,1,2,4,3}),
+            "Right-to-left removal and insertion");
+        ordinary.Do("buy",1);ordinary.VerifyPurchase(twins[0].id,1);
+        Require(ordinary.M(2)==0 && ordinary.Shelf().Any(p=>p.id==twins[2].id),"Only the purchase charges gold");
+        var control=ShopScenario(false);
+        var t=ShopScenario(true);
+        Require(t.Shelf().Select(p=>p.id).SequenceEqual(Enumerable.Range(35,7)) &&
+            t.Shelf().Select(p=>p.shopId+String.Join("|",p.row)).SequenceEqual(
+                control.Shelf().Select(p=>p.shopId+String.Join("|",p.row))),"Refresh outcome independent of previous moves");
+        t.DropOffer(39,3);t.DropOffer(38,4);t.DropOffer(40,3);t.DropOffer(36,3);
+        t.DropOffer(36,3);
+        var old=t.Shelf();
+        int key=t.movable.Single(x=>x.Value.id==36).Key;
+        foreach(int invalid in new[]{0,8,3}){
+            int v=t.revision,count=t.rejectionCount;
+            Require(t.QueueShopDrop(v,key,invalid==3?36:0,-1,invalid,20),"Capture invalid position or target");
+            t.FlushShopDrop(20);
+            Require(t.rejectionCount==count,"No early NACK");
+            t.FlushShopDrop(21);t.SubmitOption(v,key,0,-1,invalid);
+            Require(t.rejectedMenu==v && t.rejectionCount==count+1 && t.options.Id==v+1 &&
+                t.Shelf().SequenceEqual(old),"Reject once without mutating the shop");
+        }
+        Require(t.QueueShopDrop(t.revision,key,0,-1,4,30),"Queue before menu change");
+        t.Do("ice");
+        int frozen=t.revision,nacks=t.rejectionCount;
+        t.FlushShopDrop(31);
+        Require(t.revision==frozen && t.rejectionCount==nacks && t.Shelf()[2].id==36,"Stale drop cannot reject a new menu");
+        t.DropOffer(41,2);
+        Require(t.Shelf().All(p=>p.Frozen==1),"Frozen offers follow their identities");
+        t.Do("buy",1);t.VerifyPurchase(41,3);
+        t.Do("buy",2);t.VerifyPurchase(36,4);
+        t.Do("roll");
+        Console.WriteLine("Shop drops, prediction acknowledgements, refresh ordering and frozen purchases OK");
+    }
+    static void CheckShopTransfers(){
+        var t=new LocalLobby{seed=3759783168,matchRules=Seven|EndlessGold,drafting=true};
+        t.ReadStep(-4);t.StartTable();t.TakeHero(t.draftId,new List<int>{HeroFirst+2});
+        for(int i=0;i<6;i++)t.Do("up");
+        for(int i=0;i<4;i++){
+            t.Do("roll");
+            Require(!t.latest.Any(TransferEvent),"Shop removal cannot change owner");
+        }
+        var buy=t.commands.Single(c=>c.key=="buy" && c.piece.Position==4);
+        Require(t.M(3)==7 && buy.piece.id==38 && buy.piece.Cost==3 && buy.option==10 &&
+            t.cards.Any(c=>c.zone=="S" && c.Position==7 && !c.Unit),"Seven-tier mixed shop fixture");
+        t.NativeOption(t.revision,buy.option,buy.piece.id,-1,0);t.Verify();
+        t.VerifyPurchase(38,1);
+        int at=t.latest.FindIndex(TransferEvent);
+        Require(at>=3 && t.latest.Count(e=>e.HasSubSpellStart)==1 && t.latest.FindIndex(e=>e.HasSubSpellEnd)<at-3,
+            "One coin effect before shop compaction");
+        for(int i=0;i<3;i++){
+            var e=t.latest[at-3+i];
+            Require(e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.ZONE_POSITION &&
+                e.TagChange.Entity==41-i && e.TagChange.Value==6-i,"Rightmost shop survivor first");
+        }
+        Require(t.cards.Where(c=>c.zone=="S").Select(c=>c.Position).SequenceEqual(Enumerable.Range(1,6)) &&
+            t.M(2)==99 && t.Value(38,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,"Six survivors and one hand card");
+        t.Do("play");
+        Require(!t.latest.Any(TransferEvent),"Friendly hand to board cannot change owner");
+        // The 99-gold case above still costs three. Exercise a real zero price
+        // granted by the equipped trinket, with five cards already in hand.
+        var free=new LocalLobby{seed=866,matchRules=EndlessGold};
+        foreach(int action in new[]{-4,30,0,0,0,0,30})free.ReadStep(action);
+        free.StartTable();free.Verify();
+        var first=free.commands.Single(c=>c.key=="buy" && c.piece.Position==1);
+        Require(first.piece.Unit && first.piece.Cost==0 && free.Value(first.source,GAME_TAG.COST)==0,"Free offer");
+        int handSize=free.Rows("H").Count;
+        Require(handSize==5,"Existing hand before free purchase");
+        free.Do("buy");free.VerifyPurchase(first.piece.id,handSize+1);
+        Console.WriteLine("Shop transfers: seven-tier mixed shelf 41/40/39 before 38, zero-price buy OK");
+    }
+    static void CheckGiftOffer(bool gifts){
+        if(facts.Count==0)return;
+        var t=Begin(0);
+        t.choiceSource=t.ourHero;t.Rows("T").Add(new[]{"T","发现"});t.actions.Clear();
+        var minions=t.PoolRows().Select(s=>s.Split('|')).Where(r=>r[0]=="M").Take(3).ToList();
+        int skill=t.powers.Values.First().id;
+        t.Rows("ORIGIN").Add(new[]{"ORIGIN",t.names[skill],"0"});
+        string[] sources={"BG36_MidGameEffect_000t51","BG36_MidGameEffect_000t28t","BG36_MidGameEffect_000t52"};
+        string[] defs={"BG36_MidGameEffect_000t51e","BG36_MidGameEffect_000t28te","BG36_MidGameEffect_000t52e"};
+        string[] dbids={"132733","133476","132734"};
+        for(int i=0;i<sources.Length;i++){
+            string slot=i.ToString(),uid=(500+i).ToString();
+            t.Rows("C").Add(new[]{"C",slot,minions[i][2],"",minions[i][3],"3 / 1",""});
+            t.Rows("K").Add(new[]{"K","C",slot,"",uid});
+            t.actions.Add("pick:"+slot+":0",30+i);
+            if(!gifts)continue;
+            t.Rows("J").Add(new[]{"J",slot,sources[i]});
+            string slots=new[]{"2|3|2|3","|1|1|","|||"}[i];
+            t.Rows("ATT").Add(new[]{"ATT","C",slot,uid,"0",sources[i],dbids[i],"0","0","0",uid,
+                "0","0","G",defs[i]}.Concat(slots.Split('|')).ToArray());
+        }
+        t.Publish(new PegasusGame.PowerHistory());
+        if(!gifts){
+            Require(t.choice.Source==skill && t.giftOfferSource==0 && !t.names.ContainsValue(GiftDiscover),
+                "Ordinary discover keeps the skill");
+            return;
+        }
+        Require(t.giftOfferSource!=0 && t.Value(t.choice.Source,GAME_TAG.CREATOR)==skill,"Gift skill retained");
+        for(int i=0;i<sources.Length;i++){
+            int id=t.choice.Entities[i],source=t.Value(id,GAME_TAG.DARK_GIFT_ENTITY);
+            int effect=t.attachments[id].Single().id;
+            Require(t.names[source]==sources[i] && t.names[effect]==defs[i] &&
+                t.Value(source,numberTags[0])==id && t.Value(id,GAME_TAG.HAS_DARK_GIFT)==1 &&
+                t.Value(effect,GAME_TAG.ATTACHED)==id &&
+                t.Value(effect,GAME_TAG.CREATOR)==source && t.Value(effect,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY &&
+                t.Value(effect,GAME_TAG.IS_NIGHTMARE_BONUS)==1,"Native gift preview");
+            if(i==0)Require(t.Value(source,numberTags[1])==2 && t.Value(source,numberTags[2])==3 &&
+                t.Value(effect,numberTags[0])==2 && t.Value(effect,numberTags[1])==3,"Growth source vs effect slots");
+            if(i==1)Require(t.Value(source,numberTags[1])==1 && t.Value(effect,numberTags[1])==1,"Battlecry count");
+            if(i==2)Require(t.Value(effect,numberTags[5])==120225,"Refresh definition");
+        }
+    }
+    static void CheckGiftTriple(){
+        if(facts.Count==0)return;
+        var t=new LocalLobby();
+        foreach(int a in new[]{-1,30,8,2,0,9,0,1,1,0,1,1})t.ReadStep(a);
+        t.StartTable();
+        var cmd=t.commands.First(c=>c.key=="buy");
+        var before=t.cards.ToList();
+        t.ReadStep(cmd.move);
+        var state=t.Rows("K").Single(x=>x[1]=="H");
+        t.Rows("ATT").Add(new[]{"ATT","H",state[2],state[4],"0","BG36_MidGameEffect_000t18",
+            "132445","0","0","0",state[4],"0","0","G","BG36_MidGameEffect_000t18e","2","","",""});
+        var h=new PegasusGame.PowerHistory();
+        t.Project(h,cmd);t.TripleHistory(h,cmd,before);
+        int gold=t.cards.Single(c=>c.zone=="H").id,link=t.attachments[gold].Single().id;
+        int birth=h.List.FindIndex(x=>x.HasFullEntity && x.FullEntity.Entity==gold);
+        int attach=h.List.FindIndex(x=>x.HasFullEntity && x.FullEntity.Entity==link);
+        Require(birth>=0 && attach>birth && h.List[attach+1].HasShowEntity && h.List[attach+1].ShowEntity.Entity==link &&
+            h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==link)>attach+1 &&
+            h.List.FindIndex(x=>x.HasTagChange && x.TagChange.Entity==gold && x.TagChange.Tag==(int)GAME_TAG.HAS_DARK_GIFT)>attach,
+            "Golden host, inherited gift, activation and host flag must move together");
+    }
+    static void CheckLinks(){
+        if(facts.Count==0)return;
+        var t=Begin(0);
+        var host=t.cards.First(c=>c.Unit);
+        var h=new PegasusGame.PowerHistory();
+        foreach(var pair in new[]{
+            new[]{"BG36_MidGameEffect_000t52","132734","BG36_MidGameEffect_000t52e",""},
+            new[]{"BG36_MidGameEffect_000t90","134733","BG36_MidGameEffect_000t90e",""},
+            new[]{"BG36_MidGameEffect_000t18","132445","BG36_MidGameEffect_000t18e","2"},
+            new[]{"BG36_MidGameEffect_000t18","132445","BG36_MidGameEffect_000t18e","2"}}){
+            host.effects.Add(new[]{"ATT",host.zone,host.row[1],host.instance,"0",pair[0],
+                pair[1],"0","0","0",host.instance,"0","0","G",pair[2],pair[3],"","",""});
+        }
+        t.SyncEffects(h,host,host.Owner);
+        t.Send(19,h);
+        var links=t.attachments[host.id];
+        Require(links.Count==4 && links.All(x=>t.Value(x.id,numberTags[5])==120225 &&
+            t.Value(x.id,GAME_TAG.IS_NIGHTMARE_BONUS)==1),"Gift scripts and stack");
+        h=new PegasusGame.PowerHistory();
+        t.SyncEffects(h,host,host.Owner);
+        Require(h.List.Count==0,"No duplicate attachments");
+        Require(EffectDefinition(new[]{"ATT","S","0","0","0","BG36_731","0","0","0"})==null,
+            "Minions cannot be used as enchantments");
+        host.effects[2][EffectSlots]="1";
+        t.SyncEffects(h,host,host.Owner);
+        Require(h.List.Count==1 && h.List[0].TagChange.Value==1,"Only changed countdown");
+        t.RemoveEffects(h,host.id);t.Send(19,h);
+        Require(t.Value(host.id,GAME_TAG.HAS_DARK_GIFT)==0 && t.attachments.Count==0 &&
+            !t.names.Keys.Any(i=>t.Value(i,GAME_TAG.ATTACHED)==host.id &&
+            t.Value(i,GAME_TAG.ZONE)==1),"No live links after cleanup");
+        host.effects.Clear();
+        string missing="BG36_MidGameEffect_000t_unmapped";
+        host.effects.Add(new[]{"ATT",host.zone,"0","0","0",missing,"0","0","0","0","0","0","0","G",""});
+        h=new PegasusGame.PowerHistory();
+        t.SyncEffects(h,host,host.Owner);t.SyncEffects(h,host,host.Owner);
+        Require(t.unknownEffects.SetEquals(new[]{missing}) && h.List.Count==0,"Unknown gift warns without a fake banner");
+    }
+    static void CheckHandPower(){
+        var t=new LocalLobby{seed=383063730,drafting=true};
+        t.ReadStep(-4);t.StartTable();t.TakeHero(t.draftId,new List<int>{HeroFirst});t.Verify();
+        int power=PowerId(0);
+        Require(t.names[power]=="BG36_HERO_000p" && t.Value(power,GAME_TAG.CAN_TARGET_CARDS_IN_HAND)==1 &&
+            !t.commands.Any(c=>c.key=="power"),"Hatch must target hand even before the first purchase");
+        t.Do("buy");t.Do("play");t.Do("end");
+        Require(!t.commands.Any(c=>c.key=="power"),"No discardable hand");
+        var purchased=t.cards.First(c=>c.zone=="S");
+        t.Do("buy");
+        int id=purchased.id,rev=t.revision;
+        var cmd=t.commands.Single(c=>c.key=="power");
+        var main=t.options.Options[cmd.option].MainOption;
+        Require(main.Id==power && main.Targets.Single().Id==id && t.Value(id,GAME_TAG.CONTROLLER)==1 &&
+            t.Value(id,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,"Hatch must bind the purchased hand instance");
+        t.NativeOption(rev,cmd.option,0,-1,0);
+        t.NativeOption(rev,cmd.option,t.cards.First(c=>c.zone=="S").id,-1,0);
+        t.NativeOption(rev-1,cmd.option,id,-1,0);
+        Require(t.revision==rev && t.M(2)==1 && !t.Pending,"Cancel, shop and stale Hatch targets");
+        t.SubmitOption(rev,cmd.option,id,-1,0);
+        t.SubmitOption(rev,cmd.option,id,-1,0);t.Verify();
+        var reward=t.cards.Single(c=>c.zone=="H");
+        Require(t.revision==rev+1 && t.M(2)==0 && t.Value(id,GAME_TAG.ZONE)==(int)TAG_ZONE.GRAVEYARD &&
+            reward.id!=id && reward.row[2]=="BG36_110" && t.Rows("K").Any(x=>x[1]=="H" && x[5]=="ABERRATION") &&
+            t.Value(power,GAME_TAG.HEROPOWER_ACTIVATIONS_THIS_TURN)==1,"Hatch discards and grants once");
+    }
     public static void Check(){
+        CheckHandPower();
+        CheckDraftFailure();
+        CheckLinks();
+        CheckShopTransfers();
+        CheckShopMoves();
+        CheckGiftOffer(false);CheckGiftOffer(true);
+        CheckGiftTriple();
+        var segment=new FrameSegment();
+        segment.Begin("beforeTask",10);segment.Frame(90);segment.Frame(100);
+        Require(segment.Peak(120)==80,"Preserve peak before first task");
+        segment.Begin("reroll",120);
+        Require(segment.Peak(155)==35,"Synchronous reroll without Update");
+        segment.Begin("draft",155);segment.Frame(160);
+        Require(segment.Peak(162)==5,"Do not attribute reroll to next frame");
+        CheckRecurringChoice();
+        CheckUnityDiagnostics();
+        CheckSigil();
+        CheckAwakening(false,false);
+        CheckAwakening(true,false);
+        CheckAwakening(false,true);
+        CheckOpening(61001,0,3,0);
+        CheckOpening(61003,0,0,6,4,2);
+        CheckOpening(61013,0,3,7);
+        CheckOpening(61000,0,3);
+        CheckOpening(61038,2,3,0);
+        CheckOpening(61075,3,3,0);
+        CheckOpening(61063,2,0,6,4,2);
+        CheckOpening(61023,3,0,6,4,2);
+        // The opening discover in this seed used to mask a same-card merge
+        // on a full board in round six. Keep the whole session playable.
+        new LocalLobby{seed=62053,probe=TextWriter.Null}.Sample(62053);
+        Console.WriteLine("Opening power replacement, chained discovers, mandatory picks, ordinary draft and same-card magnet OK");
+        Require(NumberSlots("fixed","3 +{1}",2,true).SequenceEqual(new[]{-1,1}),"Fixed and dynamic preview");
+        Require(NumberSlots("macro","#ALT(@2,@2,0)",1,true).SequenceEqual(new[]{1}),"Repeated one-based slot");
+        Require(NumberSlots("BG31_818","{1}@{0} {1}",1,true).SequenceEqual(new[]{1}),"Stat variants");
+        Require(NumberSlots("unknown","3 and 2",1,true).Length==0,"Don't guess an ambiguous slot");
+        Require(NumberSlots("BG26_814_G",NumberTemplate("BG26_814_G"),1,true).SequenceEqual(new[]{1}),"Golden per-cast preview");
+        var painterMoves=new[]{
+            // Turn 1, actions 0 through 8
+            -4,-11,-10,30,11,46,8,46,0,
+            // Turn 2, actions 9 through 10
+            3,0,
+            // Turn 3, actions 11 through 16
+            10,47,16,8,47,0,
+            // Turn 4, actions 17 through 19
+            3,1,0,
+            // Turn 5, actions 20 through 29
+            32,6,30,46,1,1,211,12,46,0,
+            // Turn 6, actions 30 through 50
+            30,30,54,55,1,1,6,30,56,1,12,1,54,37,1,1,1,1,46,52,0,
+            // Turn 7, actions 51 through 66
+            8,3,1,1,22,52,32,22,9,48,1,1,46,30,49,0,
+            // Turn 8, actions 67 through 73
+            3,46,1,1,1,1,0,
+            // Turn 9, actions 74 through 102
+            31,30,74,13,8,70,33,19,1,11,54,31,30,78,65,19,65,30,19,54,1,54,30,46,6,30,1,1,0,
+            // Turn 10, actions 103 through 126
+            62,54,1,11,57,54,30,57,19,1,1,1,49,26,8,46,1,13,46,33,1,1,1,0,
+            // Turn 11, actions 127 through 137
+            3,1,1,13,1,1,54,32,46,32,0,
+            // Turn 12, actions 138 through 153
+            1,1,1,1,1,1,1,26,8,54,46,1,14,54,30,0,
+            // Turn 13, actions 154 through 176
+            1,26,8,1,1,1,62,35,14,62,33,48,30,18,56,18,1,13,54,1,1,13,54,
+        };
+        var crystal=new LocalLobby{seed=1653443176};
+        foreach(int action in painterMoves.Take(20))crystal.ReadStep(action);
+        crystal.StartTable();
+        Require(crystal.trinkets.Count==0 && crystal.M(2)==7,"No trinket before selection");
+        crystal.Pick(2);crystal.Verify();
+        int equipped=crystal.trinkets[0].id;
+        Require(crystal.names[equipped]=="BG35_MagicItem_150" && crystal.M(2)==5 &&
+            crystal.Value(crystal.ourHero,GAME_TAG.BACON_HEROPOWER_TRINKET_DATABASE_ID)>0,"Paid and equipped");
+        if(HasDefinition("BG35_MagicItem_150"))
+            Require(crystal.Value(crystal.ourHero,GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN1)==2 &&
+                crystal.Value(crystal.ourHero,GAME_TAG.BACON_HERO_HEROPOWER_TRINKET_LEADERBOARD_SDN2)==2 &&
+                crystal.Value(equipped,GAME_TAG.TAG_SCRIPT_DATA_NUM_1)==2 &&
+                crystal.Value(equipped,GAME_TAG.TAG_SCRIPT_DATA_NUM_2)==2,"Crystal +2/+2 on leaderboard and equipped card");
+        crystal=new LocalLobby{seed=1653443176};
+        foreach(int action in painterMoves.Take(24))crystal.ReadStep(action);
+        crystal.StartTable();crystal.Verify();
+        crystal.Do("roll");
+        var pulse=crystal.latest.Single(e=>e.HasSubSpellStart && e.SubSpellStart.SourceEntityId==crystal.trinkets[0].id);
+        Require(pulse.SubSpellStart.TargetEntityIds.Count==6 && crystal.latest.IndexOf(pulse)<
+            crystal.latest.FindIndex(e=>e.HasSubSpellStart && e.SubSpellStart.SpellPrefabGuid==bloodImpact),
+            "Trinket targets include the Fodder before consumption");
+        int rolls=0,targets=0,refills=0;
+        var run=new LocalLobby{seed=1653443176};
+        foreach(int action in painterMoves){
+            run.ReadStep(action);
+            if(action!=1 || run.M(1)<5)continue;
+            rolls++;
+            var buffs=run.Rows("TRIGGER_SHOP");
+            Require(buffs.Count>0 && buffs.All(b=>b[1]=="BG35_MagicItem_150" &&
+                int.Parse(b[5])-int.Parse(b[3])==2 && int.Parse(b[6])-int.Parse(b[4])==2),"Actual refresh bonus");
+            var ids=new HashSet<string>(buffs.Select(b=>b[2]));
+            Require(ids.Count==buffs.Count && run.Rows("FEED").All(f=>ids.Contains(f[2]) && !ids.Contains(f[8])),
+                "Fodder is buffed, the later replacement is not part of this refresh");
+            targets+=ids.Count;
+            refills+=run.Rows("FEED").Count;
+        }
+        Require(rolls==49 && targets==272 && refills==34,"Refresh coverage changed");
+        Console.WriteLine("Trinket payment, 49 refreshes, 272 targets and 34 later refills OK");
+        foreach(int stop in new[]{102,126,137,153,177}){
+            var painter=new LocalLobby{seed=1653443176};
+            foreach(int action in painterMoves.Take(stop))painter.ReadStep(action);
+            painter.StartTable();painter.Verify();
+            int round=painter.M(1);
+            painter.Do("end");
+            var log=painter.latest;
+            int maker=log.Single(e=>e.HasFullEntity && e.FullEntity.Name=="BG34_PreMadeChamp_091" &&
+                painter.Value(e.FullEntity.Entity,GAME_TAG.CONTROLLER)==1).FullEntity.Entity;
+            var gifts=log.Where(e=>e.HasFullEntity && painter.Value(e.FullEntity.Entity,GAME_TAG.CREATOR)==maker &&
+                painter.Value(e.FullEntity.Entity,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND).ToList();
+            int begin=log.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==maker && e.PowerStart.TriggerKeyword==(int)GAME_TAG.BACON_RALLY);
+            int attacking=log.FindIndex(e=>e.HasTagChange && e.TagChange.Entity==maker &&
+                e.TagChange.Tag==(int)GAME_TAG.ATTACKING && e.TagChange.Value==1);
+            Require(gifts.Count==(round==9?2:1) && begin>=0 && log.IndexOf(gifts[0])>begin && log.IndexOf(gifts[0])<attacking,
+                "Rally must grant the hand entity before impact "+round);
+            foreach(var gift in gifts){
+                int j=log.IndexOf(gift);
+                Require(log[j-1].HasSubSpellStart && log[j-1].SubSpellStart.SpellPrefabGuid==toHand &&
+                    log[j+1].HasSubSpellEnd && painter.Value(gift.FullEntity.Entity,GAME_TAG.CARDTYPE)==(int)TAG_CARDTYPE.SPELL,
+                    "Combat spell must enter the hand once through its own effect");
+            }
+            if(round==9){
+                int death=log.FindIndex(e=>e.HasPowerStart && e.PowerStart.Source==maker && e.PowerStart.TriggerKeyword==(int)GAME_TAG.DEATHRATTLE);
+                int restore=log.FindIndex(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.BOARD_VISUAL_STATE &&
+                    e.TagChange.Value==(int)TAG_BOARD_VISUAL_STATE.SHOP);
+                Require(death>attacking && log.IndexOf(gifts[1])>death && log.IndexOf(gifts[1])<restore && painter.Rows("H").Count==3,
+                    "Deathrattle grant must precede tavern restoration");
+            }
+            if(round==13)Require(painter.Done && painter.M(9)==1 && painter.rounds.Rounds.Last().Combats.Count==2,
+                "Final duel and first place");
+        }
+        Console.WriteLine("Five rally spells and one deathrattle spell, ordered through first place OK");
+        var song=new LocalLobby{seed=1892366853,matchRules=Seven|FreeCards|Immortal|EndlessGold};
+        foreach(int a in new[]{-4,30,4,3,3,3,3,3,3,1,13,62,47,24,30,13,46,31,11,47,10,47,1})song.ReadStep(a);
+        song.StartTable();song.Verify();
+        int singer=song.cards.Single(a=>a.zone=="S" && a.row[2]=="BG26_814").id;
+        Require(song.Value(singer,numberTags[1])==142,"Spent gold in shop");
+        song.Do("buy",2);
+        Require(song.Value(singer,numberTags[1])==148 && song.Value(singer,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,
+            "Spent gold after purchase");
+        song.Do("roll");
+        Require(song.Value(singer,numberTags[1])==150 && song.M(2)==99,"Refilling gold must not hide spending");
+        var custom=new LocalLobby{matchRules=Seven|FreeCards|Immortal|EndlessGold};
+        custom.ReadStep(-4);custom.ReadStep(custom.ActionId("pick","0"));
+        custom.StartTable();custom.Verify();
+        Require(custom.M(2)==99 && custom.MaxTier==7,"Custom opening");
+        var pool=custom.PoolRows().Select(x=>x.Split('|')).ToList();
+        int minion=int.Parse(pool.First(x=>x[0]=="M")[1]);
+        int gallerySpell=int.Parse(pool.First(x=>x[0]=="S")[1]);
+        foreach(int pick in new[]{minion,minion,minion,gallerySpell}){
+            custom.Apply(new Command{key="grant",move=0,grant=pick});
+            custom.Verify();
+        }
+        Require(custom.Rows("H").Count==2 && custom.M(2)==99,"Generated triple and tavern spell");
+        for(int i=2;i<=7;i++){
+            custom.Do("up");Require(custom.M(3)==i && custom.M(2)==99,"Custom upgrade");
+        }
+        Require(custom.ActionId("up")<0,"No upgrade past seven");
         foreach(int hero in new[]{0,1}){
             var t=Begin(hero);
             Require(t.cards.Count==4 && t.M(2)==3,"Opening");
@@ -228,7 +1084,8 @@ public sealed partial class LocalLobby {
         }
         var d=Begin(0);
         Require(d.names[10]==d.names[12],"Seed duplicates");
-        d.Do("buy",2);Require(d.Value(10,GAME_TAG.CONTROLLER)==2 && d.Value(12,GAME_TAG.ZONE)==3,"Duplicate buy");
+        d.Do("buy",2);d.VerifyPurchase(12,1);
+        Require(d.Value(10,GAME_TAG.CONTROLLER)==2 && d.Value(12,GAME_TAG.ZONE)==3,"Duplicate buy");
         d.Do("play");d.Do("play");
         var stale=d.revision;
         d.Choose(stale-1,new List<int>{12});
@@ -334,6 +1191,7 @@ public sealed partial class LocalLobby {
         Console.WriteLine("Independent minion and spell options, crossed targets, refresh, target mode and gold OK");
         var cast=Begin(0);
         cast.Do("buy",3);
+        cast.VerifyPurchase(13,1);
         var coin=cast.latest.Single(x=>x.HasSubSpellStart).SubSpellStart;
         Require(coin.SourceEntityId==4 && coin.TargetEntityIds.Count==0,"Purchase effect");
         Require(cast.latest.Count(x=>x.HasTagChange && x.TagChange.Entity==13 && x.TagChange.Tag==(int)GAME_TAG.ZONE)==1,"Double zone change");
@@ -357,9 +1215,11 @@ public sealed partial class LocalLobby {
         replay.NativeOption(version,mv.Key,0,-1,1);
         Require(replay.revision==version,"Invalid swap");
         replay.NativeOption(version,mv.Key,0,-1,2);replay.Verify();
+        Require(!replay.latest.Any(TransferEvent),"Reposition is not a transfer");
         Require(replay.Value(first.id,GAME_TAG.ZONE_POSITION)==2 && replay.M(2)==1,"Reposition");
         var sell=replay.commands.Single(a=>a.key=="sell" && a.piece.id==first.id);
         replay.NativeOption(replay.revision,sell.option,first.id,-1,0);replay.Verify();
+        Require(!replay.latest.Any(TransferEvent),"Selling is not a transfer");
         coin=replay.latest.Single(x=>x.HasSubSpellStart).SubSpellStart;
         Require(coin.SourceEntityId==5 && coin.TargetEntityIds.Single()==4 && replay.M(2)==2,"Sell effect and gold");
         Require(replay.Value(first.id,GAME_TAG.ZONE)==6 && replay.Value(first.id,GAME_TAG.TRANSIENT_ENTITY)==1,"Sale cleanup");
@@ -482,6 +1342,12 @@ public sealed partial class LocalLobby {
                     mag.Value(target.id,GAME_TAG.ATK)==4 && mag.Value(target.id,GAME_TAG.HEALTH)==2,"Host inheritance");
                 Require(mag.latest.Where(e=>e.HasTagChange && e.TagChange.Entity==source.id && e.TagChange.Tag==(int)GAME_TAG.ZONE)
                     .Select(e=>e.TagChange.Value).SequenceEqual(new[]{1,6}),"Magnetic landing and merge");
+                if(HasDefinition("BG_DEEP_015e")){
+                    int link=mag.attachments[target.id].Single().id;
+                    Require(mag.Value(link,GAME_TAG.CREATOR)==source.id && mag.Value(link,GAME_TAG.ATTACHED)==target.id &&
+                        mag.Value(link,GAME_TAG.MAGNETIC)==1 && mag.Value(link,numberTags[0])==source.Attack &&
+                        mag.Value(link,numberTags[1])==source.Health,"One magnetic enchantment");
+                }
                 mag.Do("sell",2);
                 Require(mag.attachments.Count==0,"Cleanup magnetic attachments");
             }else{
@@ -498,7 +1364,9 @@ public sealed partial class LocalLobby {
         trip.StartTable();trip.Verify();
         var candidate=trip.cards.Single(x=>x.zone=="S" && x.Position==1);
         Require(trip.Value(candidate.id,GAME_TAG.BACON_TRIPLE_CANDIDATE)==1,"Triple candidate");
+        int arrival=trip.cards.Count(c=>c.zone=="H")+1;
         trip.Do("buy");
+        trip.VerifyPurchase(candidate.id,arrival);
         var merged=trip.latest.Where(x=>x.HasSubSpellStart).Select(x=>x.SubSpellStart).ToList();
         Require(merged.Count==3 && merged[1].TargetEntityIds.Count==3 &&
             merged[1].TargetEntityIds.All(id=>trip.Value(id,GAME_TAG.ZONE)==6) &&
@@ -631,7 +1499,17 @@ public sealed partial class LocalLobby {
         season.Do("gift");season.BuyGift(offerRev);
         Require(season.M(2)==2 && season.Rows("J").Count==3 && season.choiceSlots.Count==3,"Gift offer and single payment");
         Require(season.choice.Entities.All(id=>season.Value(id,GAME_TAG.DARK_GIFT_ENTITY)>0),"Three gift previews");
-        season.Pick(0);season.Verify();Require(!season.Pending && season.ActionId("gift")<0,"Gift claimed");
+        int reveal=season.choice.Source,offerVersion=season.revision;
+        var pickedGift=new List<int>{season.choice.Entities[0]};
+        season.Choose(offerVersion,new List<int>());season.Choose(offerVersion-1,pickedGift);
+        Require(season.giftOfferSource==reveal && season.Value(reveal,GAME_TAG.CREATOR)==GiftButton &&
+            season.revision==offerVersion && season.Value(reveal,GAME_TAG.ZONE)==(int)TAG_ZONE.PLAY,"Cancel and stale gift pick");
+        season.Choose(offerVersion,pickedGift);season.Choose(offerVersion,pickedGift);season.Verify();
+        var receipt=season.latest.Where(e=>e.HasTagChange && e.TagChange.Entity==reveal).Select(e=>e.TagChange).ToList();
+        Require(receipt.Count==3 && receipt[0].Tag==(int)GAME_TAG.LINKED_ENTITY && receipt[0].Value==pickedGift[0] &&
+            receipt[1].Tag==(int)GAME_TAG.ZONE && receipt[1].Value==(int)TAG_ZONE.GRAVEYARD &&
+            receipt[2].Tag==(int)GAME_TAG.LINKED_ENTITY && receipt[2].Value==0 &&
+            season.giftOfferSource==0 && !season.Pending && season.ActionId("gift")<0,"Gift linked and closed once");
         season.Do("end");season.Do("end");season.Do("end");
         Require(season.M(1)==6 && season.Pending && season.choiceSlots.Count==5,"Minor timewarp");
         season.Verify();
@@ -655,22 +1533,28 @@ public sealed partial class LocalLobby {
         int finished=split.latest.FindIndex(e=>e.HasTagChange && e.TagChange.Tag==(int)GAME_TAG.BACON_ALT_TAVERN_IN_PROGRESS && e.TagChange.Value==0);
         Require(finished>=0 && split.latest.FindIndex(e=>e.HasFullEntity && split.cards.Any(c=>c.zone=="S" && c.id==e.FullEntity.Entity))>finished,"Second shelf projected too early");
         Console.WriteLine("Restoration order, eight player profiles, second game, gifts, time currency and early exit OK");
-        foreach(int slot in new[]{0,1}){
+        foreach(int slot in new[]{0,1,2,3}){
+            int other=slot^1;
             var game=new LocalLobby{drafting=true,seed=851};
             game.ReadStep(-4);game.StartTable();
             int v=game.draftId;
             Require(game.Rows("C").Select(r=>r[2]).Distinct().Count()==4 && game.Rows("S").Count==0,"Four unique heroes before shop");
             for(int i=0;i<4;i++){
-                Require(game.Value(HeroFirst+i,GAME_TAG.BACON_LOCKED_MULLIGAN_HERO)==(i<2?0:1),"Locked slots");
+                Require(game.Value(HeroFirst+i,GAME_TAG.BACON_LOCKED_MULLIGAN_HERO)==0 &&
+                    game.Value(HeroFirst+i,GAME_TAG.BACON_HERO_CAN_BE_DRAFTED)==1 && game.LegalSlot(i),"Four valid slots");
                 Require(game.Value(HeroFirst+i,GAME_TAG.ZONE)==(int)TAG_ZONE.HAND,"Offer in hand");
             }
             var funds=new PlayerBook();
             string file=Path.Combine(Path.GetTempPath(),"draft-"+Guid.NewGuid().ToString("N"));
             var firstSet=game.Rows("C").Select(r=>r[2]).ToArray();
             try{
-                game.RerollHero(v,HeroFirst+2,funds,file);
+                game.RerollHero(v,HeroFirst+4,funds,file);
+                game.RerollHero(v,HeroFirst-1,funds,file);
+                bool failed=false;
+                try{game.RerollHero(v,HeroFirst,funds,Path.Combine(file,"absent"));}catch(IOException){failed=true;}
+                Require(failed && funds.list[0].coins==100 && !game.rolled.Any(x=>x),"Wallet write failure");
                 game.RerollHero(v-1,HeroFirst,funds,file);
-                Require(!File.Exists(file),"No locked or stale charge");
+                Require(!File.Exists(file),"No invalid or stale charge");
                 game.RerollHero(v,HeroFirst+slot,funds,file);
                 game.RerollHero(v,HeroFirst+slot,funds,file);
                 var changed=game.Rows("C").Select(r=>r[2]).ToArray();
@@ -678,22 +1562,27 @@ public sealed partial class LocalLobby {
                     firstSet.Where((r,k)=>k!=slot).SequenceEqual(changed.Where((r,k)=>k!=slot)) &&
                     game.Value(HeroFirst+slot,GAME_TAG.BACON_NUM_MULLIGAN_REFRESH_USED)==1 &&
                     game.names[HeroFirst+slot]==changed[slot],"Independent reroll once for one token");
-                funds.list[0].coins=0;game.RerollHero(v,HeroFirst+1-slot,funds,file);
-                Require(game.Rows("C")[1-slot][2]==firstSet[1-slot],"Empty balance");
+                funds.list[0].coins=0;game.RerollHero(v,HeroFirst+other,funds,file);
+                Require(game.Rows("C")[other][2]==firstSet[other],"Empty balance");
                 funds=PlayerBook.Read(file);
-                game.RerollHero(v,HeroFirst+1-slot,funds,file);
+                game.RerollHero(v,HeroFirst+other,funds,file);
                 Require(PlayerBook.Read(file).list[0].coins==98 && game.Rows("C").Select(r=>r[2]).Concat(firstSet).Distinct().Count()==6 &&
                     game.Value(2,GAME_TAG.BACON_NUM_PAID_REROLLS_USED)==2,"Two distinct replacements from same legal pool");
+                foreach(int remaining in Enumerable.Range(0,4).Where(k=>!game.rolled[k]).ToList())
+                    game.RerollHero(v,HeroFirst+remaining,funds,file);
+                Require(PlayerBook.Read(file).list[0].coins==96 && game.Rows("C").Select(r=>r[2]).Concat(firstSet).Distinct().Count()==8 &&
+                    game.Value(2,GAME_TAG.BACON_NUM_PAID_REROLLS_USED)==4,"Four distinct replacements");
             }finally{if(File.Exists(file))File.Delete(file);if(File.Exists(file+".bak"))File.Delete(file+".bak");}
-            game.TakeHero(v,new List<int>{HeroFirst+2});game.TakeHero(v,new List<int>{HeroFirst+3});
+            game.TakeHero(v,new List<int>{HeroFirst-1});game.TakeHero(v,new List<int>{HeroFirst+4});
+            game.TakeHero(v,new List<int>());game.TakeHero(v,null);
             game.TakeHero(v-1,new List<int>{HeroFirst});game.TakeHero(v,new List<int>{HeroFirst,HeroFirst+1});
-            Require(game.drafting && game.M(1)==0,"No stale, double or locked draft");
+            Require(game.drafting && game.M(1)==0,"No stale, double or invalid draft");
             game.TakeHero(v,new List<int>{HeroFirst+slot});game.Verify();
             Require(!game.drafting && game.ourHero==HeroFirst+slot && game.M(1)==1 && game.M(2)==3 &&
                 game.Value(2,GAME_TAG.HERO_ENTITY)==HeroFirst+slot,"Commit chosen hero and deal shop");
             game.Do("buy");game.Do("play");game.Do("end");
         }
-        Console.WriteLine("In-game mulligan, locked picks, independent rerolls, 100 -> 99 -> 98, zero balance and 3 gold OK");
+        Console.WriteLine("In-game mulligan, four picks, independent rerolls, 100 -> 96, zero balance and 3 gold OK");
         var cariel=new LocalLobby{seed=3389840848};
         foreach(int a in new[]{-4,-11,31,11,46,10,46})cariel.ReadStep(a);
         cariel.StartTable();
@@ -710,7 +1599,10 @@ public sealed partial class LocalLobby {
             cariel.Value(rallyHistory[token].FullEntity.Entity,GAME_TAG.CREATOR)==rallyHistory[rally].PowerStart.Source,"Rally before strike and damage");
         Require(cariel.Value(6,GAME_TAG.EXHAUSTED)==0 && cariel.Value(2,GAME_TAG.HEROPOWER_ACTIVATIONS_THIS_TURN)==0,"Power reset");
         cariel.Pick(2);
-        Require(cariel.Value(6,numberTags[2])==2 && cariel.commands.Any(a=>a.key=="power"),"Improved Conviction and rearm");
+        // The third upgrade is health. The client reads (count, attack, health)
+        // from slots (3,1,2), while the engine emits the numbers in text order.
+        Require(cariel.Value(6,numberTags[NumberSlots("BG21_HERO_000p",NumberTemplate("BG21_HERO_000p"),3,false)[2]])==2 &&
+            cariel.commands.Any(a=>a.key=="power"),"Improved Conviction and rearm");
         var free=new LocalLobby{seed=3389840848};
         foreach(int a in new[]{-4,-11,31,11,46,10,46,4,0,32,3,4,0,31,10,46,16,8,54,47,4,0,30,10,47,9,4,50,217,0,31,11,49,3,4,233,0,30,34,46,31,3,46,21,18,9,4,58,54,30,59,52,0,32,13,1,13,54})free.ReadStep(a);
         free.StartTable();

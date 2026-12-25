@@ -11,12 +11,10 @@ using UnityEngine;
 [BepInPlugin("practice.tavern.board","Practice Board","0.2.1")]
 [BepInDependency("solostone.plugin")]
 public sealed class PracticeBoard : BaseUnityPlugin {
-    const string FileName = @"__LAB_FILE__";
-    const string Expected = "__HASH__";
-    [DllImport(FileName, CallingConvention=CallingConvention.Cdecl,ExactSpelling=true)]
-    static extern int board_step(ulong seed,int move,IntPtr buffer,UIntPtr capacity);
+    static PortableEngine.Step cached_board_step;
+    static PortableEngine.Step board_step {get{return cached_board_step ?? (cached_board_step=PortableEngine.Bind<PortableEngine.Step>("board_step"));}}
     ulong seed=722;
-    bool ready,verified,confirm;
+    bool ready,confirm;
     GameObject blocker;
     int queued=-9;
     string sel="",error="",hint="";
@@ -45,7 +43,7 @@ public sealed class PracticeBoard : BaseUnityPlugin {
     }
 
     void Awake(){
-        ready=string.Equals(Path.GetFullPath(Paths.GameRootPath).TrimEnd('\\'),@"__OFFLINE_ROOT__",StringComparison.OrdinalIgnoreCase);
+        ready=PortableEngine.Configure(Paths.GameRootPath,Info.Location);
         Logger.LogInfo("Practice board F9 ready="+ready);
     }
     bool Home(){
@@ -104,13 +102,6 @@ public sealed class PracticeBoard : BaseUnityPlugin {
         }catch(Exception){ /* Use the simulator's short label on unsupported client builds. */ }
     }
     void Step(int move){
-        if(!verified){
-            using(var sha=SHA256.Create())using(var stream=File.OpenRead(FileName)){
-                if(BitConverter.ToString(sha.ComputeHash(stream)).Replace("-","")!=Expected)
-                    throw new InvalidDataException("Practice board version mismatch");
-            }
-            verified=true;
-        }
         const int cap=65536;
         var ptr=Marshal.AllocHGlobal(cap);
         string data;
