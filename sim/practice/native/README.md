@@ -68,7 +68,7 @@ python -B -X utf8 replay_consume.py $lib
 
 ## 新用户入口
 
-见[Windows 本地安装预览](../../../TAVERN_INSTALL.md)。本次新增的双击入口与下方手动开发流程共用模拟库、模板和引用清单。入口只在用户输入 INSTALL 后调用安装步骤，预检模式不会启动游戏或写入离线副本。旧源码预览 1 不含这个入口。
+见[Windows 本地安装预览](../../../TAVERN_INSTALL.md)。本次新增的双击入口与下方手动开发流程共用模拟库、模板和引用清单。入口只在用户输入 INSTALL 后调用安装步骤，预检模式不会启动游戏或写入离线副本。源码预览 2 新增 Install-Tavern.cmd 和 Start-Tavern.cmd。后者在客户端启动前取得配置文件的只读共享句柄，传给启动器并等待其退出，检测到 HDT 等记牌器时提示。用 `python -B -X utf8 sim/practice/native/test_setup.py` 在 Windows 上检查写入冲突、异常配置、备份和退出释放。
 
 ## 源码预览的本地构建
 

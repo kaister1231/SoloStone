@@ -75,6 +75,88 @@ class SetupTests(unittest.TestCase):
             self.assertRaises(RuntimeError, setup.deploy, *self.args, self.stage)
         self.assertFalse((self.plugins/"LocalTavern").exists())
 
+    def test_tracker_detection(self):
+        self.assertEqual(setup.detect_trackers(b'"HearthstoneDeckTracker.exe","123"'),
+                         ["HearthstoneDeckTracker.exe"])
+        self.assertEqual(setup.detect_trackers(b'"OtherAgent.exe","1"'), [])
+
+    def test_guard_allows_read_denies_write_and_replace_then_releases(self):
+        cfg = self.client/"client.config"
+        other = self.home/"replacement"
+        other.write_bytes(b"replace")
+        with setup.open_config(cfg):
+            self.assertEqual(cfg.read_bytes(), b"local fixture")
+            self.assertRaises(PermissionError, cfg.write_bytes, b"bad")
+            self.assertRaises(PermissionError, other.replace, cfg)
+        other.replace(cfg)
+        self.assertEqual(cfg.read_bytes(), b"replace")
+
+    def test_no_linked_config(self):
+        cfg = self.client/"client.config"
+        (self.home/"linked").hardlink_to(cfg)
+        with self.assertRaises(RuntimeError):
+            with setup.open_config(cfg, repair=True):
+                self.fail("hard link was accepted")
+
+    def test_protected_launch_repairs_only_known_tracker_output(self):
+        app = self.home/"launcher"
+        (app/"payload").mkdir(parents=True)
+        exe = app/"SoloStone.exe"
+        exe.touch()
+        good = app/"payload/client.config"
+        good.write_bytes(b"local fixture")
+        cfg = self.client/"client.config"
+        previous = b"[Log]\nFileSizeLimit.Int=-1"
+        with patch.object(setup, "TOOLS", self.home), \
+             patch.object(setup, "EXE_HASH", setup.digest(exe)), \
+             patch.object(setup, "CONFIG_HASH", setup.digest(good)), \
+             patch.object(setup.subprocess, "Popen") as run:
+            def while_running():
+                self.assertEqual(cfg.read_bytes(), good.read_bytes())
+                self.assertRaises(PermissionError, cfg.write_bytes, previous)
+                return 0
+            run.return_value.wait.side_effect = while_running
+            for modded in (True, False):
+                cfg.write_bytes(previous)
+                setup.protected_launch(self.client, app, modded)
+                self.assertEqual(run.call_args.args[0], [exe, "launch"] + (["--modded"] if modded else []))
+                self.assertEqual(len(run.call_args.kwargs["startupinfo"].lpAttributeList["handle_list"]), 1)
+            backups = list((self.home/"config-backups").glob("*.bak"))
+            self.assertEqual(len(backups), 2)
+            self.assertTrue(all(f.read_bytes() == previous for f in backups))
+            run.reset_mock()
+            for raw in (b"unrecognized", previous + b"\nlocal", previous + b"\n"*5000 + b"user"):
+                cfg.write_bytes(raw)
+                self.assertRaises(RuntimeError, setup.protected_launch, self.client, app, False)
+                self.assertEqual(cfg.read_bytes(), raw)
+            cfg.write_bytes(previous)
+            good.write_bytes(b"wrong payload")
+            self.assertRaises(RuntimeError, setup.protected_launch, self.client, app, False)
+            self.assertEqual(cfg.read_bytes(), previous)
+            run.assert_not_called()
+
+    def test_child_inherits_guard_after_parent_closes(self):
+        import sys
+        import msvcrt
+        import os
+        import subprocess
+        cfg = self.client/"client.config"
+        with setup.open_config(cfg) as f:
+            handle = msvcrt.get_osfhandle(f.fileno())
+            startup = subprocess.STARTUPINFO(lpAttributeList={"handle_list": [handle]})
+            os.set_handle_inheritable(handle, True)
+            try:
+                proc = subprocess.Popen([sys.executable, "-I", "-c", "import sys; sys.stdin.read()"],
+                                        stdin=subprocess.PIPE, startupinfo=startup, close_fds=True)
+            finally:
+                os.set_handle_inheritable(handle, False)
+        with proc:
+            try:
+                self.assertRaises(PermissionError, cfg.write_bytes, b"bad")
+            finally:
+                proc.communicate(timeout=10)
+        cfg.write_bytes(b"released")
+
     def test_cancel(self):
         with patch.object(setup, "BASE", self.root), patch("builtins.input", return_value=""), \
              patch.object(setup.subprocess, "run") as run:
