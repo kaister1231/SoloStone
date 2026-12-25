@@ -13,10 +13,11 @@
   Build decks, open packs, climb the ladder or take on Dungeon Run. Your progress stays on your PC.
 </p>
 
-<p align="center">
-  <a href="https://github.com/KeyStarr/SoloStone/releases/latest"><img alt="Download SoloStone" height="36" src="https://img.shields.io/badge/Download%20SoloStone-F5B942?style=for-the-badge"></a><br>
-  <a href="#just-want-to-play">Windows setup</a> · <a href="docs/LINUX.md">Linux setup</a> · <a href="#how-it-works">How it works</a> · <a href="#contributing">Contributing</a>
-</p>
+## 离线酒馆战棋 · Windows 本地安装预览
+
+**首次安装请先看[战棋安装说明](TAVERN_INSTALL.md)**，再从完整解压目录双击 \`Install-Tavern.cmd\`。脚本调用上游离线安装程序，在本机编译战棋插件，不会自动开局。仅做准备可使用 \`--prepare-only\`。
+
+下方为上游 SoloStone 的基础玩法和说明。**上游安装包不含本分支的战棋组件。** 请勿将上游发布页当作战棋插件的下载入口。
 
 > [!WARNING]
 > **Alpha 0.6.0.** Bugs can block progress. Report problems on [Discord](https://discord.gg/e45QgKHmC2) or

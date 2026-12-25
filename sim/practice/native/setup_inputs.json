@@ -1,0 +1,26 @@
+{
+  "base.zip": [
+    "https://github.com/KeyStarr/SoloStone/releases/download/v0.7.0/SoloStone-0.7.0.zip",
+    "35636676b2f79b93e4d29996c765580e53db9b4f7c98e23383f63edd26f5a283"
+  ],
+  "auto.zip": [
+    "https://codeload.github.com/MCG-NJU/AutoTavern/zip/1c2086a997afde46d68c6c5992cab194ddcfce88",
+    "f506e40177869b4f6d56a831f99cd534186f13a21eaf4f18e8503319ccc738bc"
+  ],
+  "cargo-1.98.1-x86_64-pc-windows-gnu.tar.xz": [
+    "https://static.rust-lang.org/dist/2026-09-03/cargo-1.98.1-x86_64-pc-windows-gnu.tar.xz",
+    "4bd77f16bd2a26db6eacf9320414d3a792d9998cb5e9ac122280ba56126f2a44"
+  ],
+  "rust-mingw-1.98.1-x86_64-pc-windows-gnu.tar.xz": [
+    "https://static.rust-lang.org/dist/2026-09-03/rust-mingw-1.98.1-x86_64-pc-windows-gnu.tar.xz",
+    "75d898804789c12ca969365f0a86d85c3bca1fdb070f0be615ca513a986b2674"
+  ],
+  "rust-std-1.98.1-x86_64-pc-windows-gnu.tar.xz": [
+    "https://static.rust-lang.org/dist/2026-09-03/rust-std-1.98.1-x86_64-pc-windows-gnu.tar.xz",
+    "5bb599a541fcb9c0edc00e512570f60d2262623f1e2a19a44cce3a7a97208788"
+  ],
+  "rustc-1.98.1-x86_64-pc-windows-gnu.tar.xz": [
+    "https://static.rust-lang.org/dist/2026-09-03/rustc-1.98.1-x86_64-pc-windows-gnu.tar.xz",
+    "f0e8e33973771acc4d2f87891b19d4f3f2d3827e2e7848c091d7c070bd63479c"
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "references": [
+    "blizzard.bgsclient",
+    "blizzard.bgssdk",
+    "Blizzard.T5.Core",
+    "Blizzard.T5.UI.Core",
+    "Blizzard.T5.UberText.Runtime",
+    "Blizzard.T5.ServiceLocator",
+    "Assembly-CSharp",
+    "Assembly-CSharp-firstpass",
+    "PlayMaker",
+    "Blizzard.T5.Game",
+    "UnityEngine",
+    "UnityEngine.CoreModule",
+    "UnityEngine.TextRenderingModule",
+    "UnityEngine.IMGUIModule",
+    "UnityEngine.InputLegacyModule",
+    "UnityEngine.PhysicsModule"
+  ],
+  "parts": [
+    "LobbySession",
+    "UnityDiagnostics",
+    "TableState",
+    "Combat",
+    "PlayerBook",
+    "Players",
+    "CustomRules"
+  ]
+}

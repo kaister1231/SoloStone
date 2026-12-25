@@ -11,9 +11,8 @@ $core = Join-Path $root 'BepInEx\core'
 $managed = Join-Path $root 'Hearthstone_Data\Managed'
 if (!$ReferencesOnly -and !(Test-Path -LiteralPath "$root\BepInEx\plugins\SoloStone.Plugin.dll")) {throw "SoloStone client required"}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
-$refs = @('blizzard.bgsclient','blizzard.bgssdk','Blizzard.T5.Core','Blizzard.T5.UI.Core','Blizzard.T5.UberText.Runtime','Blizzard.T5.ServiceLocator','Assembly-CSharp','Assembly-CSharp-firstpass','PlayMaker','Blizzard.T5.Game',
-    'UnityEngine','UnityEngine.CoreModule','UnityEngine.TextRenderingModule','UnityEngine.IMGUIModule',
-    'UnityEngine.InputLegacyModule','UnityEngine.PhysicsModule') | ForEach-Object {"/r:$managed\$_.dll"}
+$inputs = Get-Content "$PSScriptRoot\plugin_inputs.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+$refs = $inputs.references | ForEach-Object {"/r:$managed\$_.dll"}
 $lib = (Resolve-Path -LiteralPath $BoardLibrary).Path
 if (!(Test-Path -LiteralPath (Join-Path (Split-Path $lib) 'cards.json') -PathType Leaf)) {throw "Missing local cards.json"}
 $loader = (Get-Content "$PSScriptRoot\PortableEngine.cs.in" -Raw -Encoding UTF8).Replace('__HASH__',(Get-FileHash -LiteralPath $lib).Hash)
@@ -24,7 +23,7 @@ $OutputDirectory = (Resolve-Path -LiteralPath $OutputDirectory).Path
 foreach ($name in 'LocalLobby','PracticeBoard') {
     $source = (Get-Content "$PSScriptRoot\$name.cs.in" -Raw -Encoding UTF8)
     if ($name -eq 'LocalLobby') {
-        foreach ($part in 'LobbySession','UnityDiagnostics','TableState','Combat','PlayerBook','Players','CustomRules') {
+        foreach ($part in $inputs.parts) {
             $source += [Environment]::NewLine + (Get-Content "$PSScriptRoot\$part.cs.in" -Raw -Encoding UTF8)
         }
     }

@@ -66,6 +66,10 @@ python -B -X utf8 replay_consume.py $lib
 
 单局排查可去掉 --handoff。缺少原版参照时去掉 --reference 和它的值。缺模拟库和卡库时一并去掉 --library 与 --cards。只查启动变量用 check_handoff.py --preflight。专项测试进程只消费首个回放，退出后按普通选将处理。正常启动不设置 SOLOSTONE_LOBBY_TEST、SOLOSTONE_LOBBY_TEST_MOVES 和 SOLOSTONE_LOBBY_SEED。使用 --watch 3 时调用 lint_match.py。
 
+## 新用户入口
+
+见[Windows 本地安装预览](../../../TAVERN_INSTALL.md)。本次新增的双击入口与下方手动开发流程共用模拟库、模板和引用清单。入口只在用户输入 INSTALL 后调用安装步骤，预检模式不会启动游戏或写入离线副本。旧源码预览 1 不含这个入口。
+
 ## 源码预览的本地构建
 
 本版只发布源码。请先阅读[版权、许可和免责声明](NOTICE.md)。老版本编译记录中的固定路径不适用于本版。使用 Windows x64、PowerShell 7、Python 3.10+、仓库 `global.json` 指定的 .NET SDK、Rust 1.98 或更新的 GNU Windows 工具链。在本目录执行。将 `$auto` 指向自己合法取得的干净 AutoTavern 检出（提交 `1c2086a997afde46d68c6c5992cab194ddcfce88`，含所需本地数据），`$client` 指向独立的 SoloStone 离线副本。不要选择正式客户端。

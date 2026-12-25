@@ -1,3 +1,4 @@
 * text=auto eol=lf
 # Omit upstream card tables from source downloads, keep their notices.
 /facts/**/*.json export-ignore
+/Install-Tavern.cmd text eol=crlf
